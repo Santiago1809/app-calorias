@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><!-- synthetic stand-in for a user photo -->
+<rect width="400" height="300" fill="#3a2a1f"/><rect y="230" width="400" height="70" fill="#2b1f17"/>
+<circle cx="190" cy="160" r="128" fill="#e9e4da"/><circle cx="190" cy="160" r="104" fill="#f4f0e8"/>
+<ellipse cx="160" cy="150" rx="70" ry="64" fill="#e2b75d"/><ellipse cx="160" cy="150" rx="70" ry="64" fill="none" stroke="#b9862f" stroke-width="5"/>
+<circle cx="140" cy="132" r="5" fill="#9c6c25"/><circle cx="178" cy="168" r="4" fill="#9c6c25"/><circle cx="150" cy="178" r="3" fill="#9c6c25"/>
+<ellipse cx="232" cy="185" rx="52" ry="40" fill="#fffaf0"/><circle cx="238" cy="182" r="19" fill="#f2a93b"/>
+<circle cx="335" cy="95" r="44" fill="#d9d2c4"/><circle cx="335" cy="95" r="34" fill="#c9a27a"/><ellipse cx="327" cy="88" rx="14" ry="6" fill="#e8d2b4" opacity=".7"/>
+</svg>

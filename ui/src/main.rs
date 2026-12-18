@@ -1,0 +1,2016 @@
+use leptos::html;
+use leptos::prelude::*;
+use leptos::tachys::view::any_view::{AnyView, IntoAny};
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+
+mod bridge;
+mod logic;
+
+use bridge::{
+    AnalyzeErrorDto, MealDto, MeasurementDto, NutrientsDto, PlanOverviewDto, ProfileDto,
+    SaveItemPayload, SettingsDto, TodayDto, UpdateCheckDto,
+};
+use logic::{
+    adjusted_note, breakdown_rows, chart_layout, detail_macros, error_code_line, error_copy,
+    error_screen, fmt_debit, fmt_decimal, fmt_number, foods_summary, goal_headline,
+    goal_progress_line, indicator_rows, items_caption, ledger_rows, macro_line, measurement_meta,
+    newest_first, next_meal_foot, parse_decimal_text, parse_optional_decimal_text, plan_error_field,
+    plan_goal_summary, progress_weight_label, qualifier, retry_source, review_hint,
+    can_start_update, install_outcome_view, settings_update_status, short_date,
+    should_show_update_card, signed_weight, source_from_photo, source_from_text, today_variant,
+    update_action_label, update_card_body, update_error_view, update_heading, validate_model,
+    version_label,
+    waist_summary_line, weekly_average_line, DraftItem, ErrorScreen, MealSource, Nutrients,
+    PlanField, TodayVariant, CAPTURE_GALLERY_LABEL, CAPTURE_PHOTO_LABEL, CAPTURE_TEXT_LABEL,
+    NO_PHOTO_BODY, NO_PHOTO_LABEL, TEXT_DESCRIPTION_HELP, TEXT_DESCRIPTION_LABEL,
+    TEXT_DESCRIPTION_PLACEHOLDER, TEXT_QUOTE_LABEL, TEXT_SUBMIT_LABEL, UPDATE_DISMISS_LABEL,
+    UPDATE_DOWNLOADING_LABEL, UPDATE_FALLBACK_LABEL, UPDATE_OPENING_MESSAGE,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Hoy,
+    Analizando,
+    SinRed,
+    Api,
+    Ilegible,
+    Revisar,
+    Detalle,
+    Ajustes,
+    Plan,
+    Progreso,
+    Texto,
+}
+
+/// Fields of the plan and measurement forms (both share one state, see `BodyForm`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Field {
+    Birth,
+    Height,
+    Weight,
+    Waist,
+    Neck,
+    Hip,
+    Target,
+    Date,
+    Form,
+}
+
+#[derive(Clone, Debug)]
+struct BodyForm {
+    sex: String,
+    birth: String,
+    height: String,
+    weight: String,
+    waist: String,
+    neck: String,
+    hip: String,
+    target: String,
+    activity: String,
+    goal: String,
+    pace: f64,
+    date: String,
+    error: Option<(Field, String)>,
+}
+
+impl BodyForm {
+    fn blank(today: &str) -> Self {
+        Self {
+            sex: "male".into(),
+            birth: String::new(),
+            height: String::new(),
+            weight: String::new(),
+            waist: String::new(),
+            neck: String::new(),
+            hip: String::new(),
+            target: String::new(),
+            activity: "moderate".into(),
+            goal: "lose".into(),
+            pace: 0.5,
+            date: today.into(),
+            error: None,
+        }
+    }
+
+    fn from_overview(o: &PlanOverviewDto, today: &str) -> Self {
+        let mut f = Self::blank(today);
+        if let Some(p) = &o.profile {
+            f.sex = p.sex.clone();
+            f.birth = p.birth_date.clone();
+            f.height = fmt_decimal(p.height_cm, 1);
+            f.activity = p.activity_level.clone();
+            f.goal = p.goal.clone();
+            f.pace = if p.goal == "maintain" {
+                0.0
+            } else if p.pace_kg_per_week > 0.0 {
+                p.pace_kg_per_week
+            } else {
+                0.5
+            };
+            f.target = p.target_weight_kg.map(|v| fmt_decimal(v, 1)).unwrap_or_default();
+        }
+        if let Some(m) = &o.latest_measurement {
+            f.weight = fmt_decimal(m.weight_kg, 1);
+            f.waist = m.waist_cm.map(|v| fmt_decimal(v, 1)).unwrap_or_default();
+            f.neck = m.neck_cm.map(|v| fmt_decimal(v, 1)).unwrap_or_default();
+            f.hip = m.hip_cm.map(|v| fmt_decimal(v, 1)).unwrap_or_default();
+        }
+        f
+    }
+
+    fn text(&self, field: Field) -> String {
+        match field {
+            Field::Birth => self.birth.clone(),
+            Field::Height => self.height.clone(),
+            Field::Weight => self.weight.clone(),
+            Field::Waist => self.waist.clone(),
+            Field::Neck => self.neck.clone(),
+            Field::Hip => self.hip.clone(),
+            Field::Target => self.target.clone(),
+            Field::Date => self.date.clone(),
+            Field::Form => String::new(),
+        }
+    }
+
+    fn set_text(&mut self, field: Field, value: String) {
+        match field {
+            Field::Birth => self.birth = value,
+            Field::Height => self.height = value,
+            Field::Weight => self.weight = value,
+            Field::Waist => self.waist = value,
+            Field::Neck => self.neck = value,
+            Field::Hip => self.hip = value,
+            Field::Target => self.target = value,
+            Field::Date => self.date = value,
+            Field::Form => {}
+        }
+        self.error = None;
+    }
+}
+
+/// Maps a core validation message to the field that should show it.
+fn backend_field(message: &str, measurement_form: bool) -> Field {
+    match plan_error_field(message) {
+        PlanField::Height => Field::Height,
+        PlanField::Weight => Field::Weight,
+        PlanField::Waist => Field::Waist,
+        PlanField::Neck => Field::Neck,
+        PlanField::Hip => Field::Hip,
+        PlanField::TargetWeight => Field::Target,
+        PlanField::BirthDate if measurement_form => Field::Date,
+        PlanField::BirthDate => Field::Birth,
+        PlanField::Pace | PlanField::Form => Field::Form,
+    }
+}
+
+fn field_error(form: &BodyForm, field: Field) -> Option<String> {
+    form.error
+        .as_ref()
+        .filter(|(f, _)| *f == field)
+        .map(|(_, msg)| msg.clone())
+}
+
+fn form_error(form: &BodyForm) -> Option<String> {
+    field_error(form, Field::Form)
+}
+
+fn required_number(text: &str, field: Field, message: &str) -> Result<f64, (Field, String)> {
+    parse_decimal_text(text).ok_or_else(|| (field, message.to_string()))
+}
+
+fn optional_number(text: &str, field: Field) -> Result<Option<f64>, (Field, String)> {
+    parse_optional_decimal_text(text).map_err(|msg| (field, msg.to_string()))
+}
+
+fn plan_payloads(f: &BodyForm, today: &str) -> Result<(ProfileDto, MeasurementDto), (Field, String)> {
+    if f.birth.trim().is_empty() {
+        return Err((Field::Birth, "Escribe tu fecha de nacimiento.".into()));
+    }
+    let height = required_number(&f.height, Field::Height, "Escribe tu estatura.")?;
+    let weight = required_number(&f.weight, Field::Weight, "Escribe tu peso.")?;
+    let waist = optional_number(&f.waist, Field::Waist)?;
+    let neck = optional_number(&f.neck, Field::Neck)?;
+    let hip = optional_number(&f.hip, Field::Hip)?;
+    let target = optional_number(&f.target, Field::Target)?;
+    let pace = if f.goal == "maintain" { 0.0 } else { f.pace };
+    Ok((
+        ProfileDto {
+            sex: f.sex.clone(),
+            birth_date: f.birth.trim().to_string(),
+            height_cm: height,
+            activity_level: f.activity.clone(),
+            goal: f.goal.clone(),
+            pace_kg_per_week: pace,
+            target_weight_kg: target,
+        },
+        MeasurementDto {
+            date: today.to_string(),
+            weight_kg: weight,
+            waist_cm: waist,
+            neck_cm: neck,
+            hip_cm: hip,
+        },
+    ))
+}
+
+fn measurement_payload(f: &BodyForm) -> Result<MeasurementDto, (Field, String)> {
+    let weight = required_number(&f.weight, Field::Weight, "Escribe tu peso.")?;
+    Ok(MeasurementDto {
+        date: f.date.trim().to_string(),
+        weight_kg: weight,
+        waist_cm: optional_number(&f.waist, Field::Waist)?,
+        neck_cm: optional_number(&f.neck, Field::Neck)?,
+        hip_cm: optional_number(&f.hip, Field::Hip)?,
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+struct SettingsForm {
+    api_key: String,
+    model: String,
+    reveal: bool,
+    model_error: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Ctx {
+    screen: RwSignal<Screen>,
+    loaded: RwSignal<bool>,
+    today: RwSignal<TodayDto>,
+    source: RwSignal<Option<MealSource>>,
+    draft: RwSignal<Vec<DraftItem>>,
+    error: RwSignal<Option<AnalyzeErrorDto>>,
+    detail: RwSignal<Option<MealDto>>,
+    form: RwSignal<SettingsForm>,
+    body: RwSignal<BodyForm>,
+    overview: RwSignal<PlanOverviewDto>,
+    plan_note: RwSignal<Option<String>>,
+    saving: RwSignal<bool>,
+    landing_id: RwSignal<Option<i64>>,
+    request_seq: RwSignal<u64>,
+    save_error: RwSignal<Option<String>>,
+    app_version: RwSignal<String>,
+    update_check: RwSignal<Option<UpdateCheckDto>>,
+    update_dismissed: RwSignal<bool>,
+    update_busy: RwSignal<bool>,
+    update_status: RwSignal<Option<String>>,
+    update_failed: RwSignal<bool>,
+    settings_check_busy: RwSignal<bool>,
+    settings_update_msg: RwSignal<Option<String>>,
+    settings_update_error: RwSignal<Option<String>>,
+}
+
+fn run_update(ctx: Ctx) {
+    if !can_start_update(ctx.update_busy.get_untracked()) {
+        return;
+    }
+    ctx.update_busy.set(true);
+    ctx.update_failed.set(false);
+    ctx.update_status.set(Some(UPDATE_DOWNLOADING_LABEL.to_string()));
+    spawn_local(async move {
+        match bridge::download_update().await {
+            Ok(path) => {
+                ctx.update_status.set(Some(UPDATE_OPENING_MESSAGE.to_string()));
+                match bridge::install_update(&path).await {
+                    Ok(outcome) => {
+                        let (failed, status) = install_outcome_view(outcome.needs_permission);
+                        ctx.update_failed.set(failed);
+                        ctx.update_status.set(Some(status.to_string()));
+                    }
+                    Err(message) => {
+                        let (failed, status) = update_error_view(&message);
+                        ctx.update_failed.set(failed);
+                        ctx.update_status.set(Some(status));
+                    }
+                }
+            }
+            Err(message) => {
+                let (failed, status) = update_error_view(&message);
+                ctx.update_failed.set(failed);
+                ctx.update_status.set(Some(status));
+            }
+        }
+        ctx.update_busy.set(false);
+    });
+}
+
+fn open_update_browser(ctx: Ctx) {
+    spawn_local(async move {
+        match bridge::open_update_url().await {
+            Ok(()) => ctx
+                .update_status
+                .set(Some("Abriendo el navegador…".to_string())),
+            Err(message) => ctx.update_status.set(Some(message)),
+        }
+    });
+}
+
+fn check_update_for_settings(ctx: Ctx) {
+    if ctx.settings_check_busy.get_untracked() {
+        return;
+    }
+    ctx.settings_check_busy.set(true);
+    ctx.settings_update_msg.set(None);
+    ctx.settings_update_error.set(None);
+    spawn_local(async move {
+        match bridge::check_update().await {
+            Ok(info) => {
+                ctx.app_version.set(info.current_version.clone());
+                ctx.settings_update_msg.set(Some(settings_update_status(
+                    info.available,
+                    &info.latest_version,
+                )));
+                if info.available {
+                    ctx.update_dismissed.set(false);
+                    ctx.update_check.set(Some(info));
+                } else {
+                    ctx.update_check.set(None);
+                }
+            }
+            Err(message) => {
+                ctx.settings_update_error.set(Some(message));
+            }
+        }
+        ctx.settings_check_busy.set(false);
+    });
+}
+
+fn update_card_view(ctx: Ctx) -> AnyView {
+    view! {
+        <div class="update-card" role="status">
+            <div class="update-head">
+                <svg><use href="#i-download"></use></svg>
+                <div>
+                    <h2>{move || ctx.update_check.with(|c| c.as_ref().map(|i| update_heading(&i.latest_version)).unwrap_or_default())}</h2>
+                    <p>{move || ctx.update_check.with(|c| c.as_ref().map(|i| update_card_body(i.notes.as_deref(), i.size_bytes)).unwrap_or_default())}</p>
+                </div>
+            </div>
+            {move || ctx.update_status.get().map(|msg| view! { <p class="help" role="status">{msg}</p> })}
+            <div class="update-actions">
+                <button
+                    class="btn btn-primary"
+                    type="button"
+                    class:loading=move || ctx.update_busy.get()
+                    disabled=move || ctx.update_busy.get()
+                    on:click=move |_| run_update(ctx)
+                >
+                    {move || if ctx.update_busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                    {move || update_action_label(ctx.update_busy.get())}
+                </button>
+                <button
+                    class="btn btn-secondary"
+                    type="button"
+                    disabled=move || ctx.update_busy.get()
+                    on:click=move |_| {
+                        ctx.update_dismissed.set(true);
+                        ctx.update_status.set(None);
+                        ctx.update_failed.set(false);
+                    }
+                >{UPDATE_DISMISS_LABEL}</button>
+            </div>
+            {move || if ctx.update_failed.get() { Some(view! {
+                <button class="btn btn-secondary" type="button" on:click=move |_| open_update_browser(ctx)>
+                    {UPDATE_FALLBACK_LABEL}
+                </button>
+            }) } else { None }}
+        </div>
+    }
+    .into_any()
+}
+
+fn update_slot(ctx: Ctx) -> AnyView {
+    view! {
+        {move || {
+            let available = ctx
+                .update_check
+                .with(|c| c.as_ref().is_some_and(|i| i.available));
+            if should_show_update_card(available, ctx.update_dismissed.get()) {
+                Some(update_card_view(ctx))
+            } else {
+                None
+            }
+        }}
+    }
+    .into_any()
+}
+
+fn refresh_today(ctx: Ctx) {
+    spawn_local(async move {
+        let date = bridge::today_local_ymd();
+        if let Ok(today) = bridge::load_today(&date).await {
+            ctx.today.set(today);
+        }
+    });
+}
+
+fn next_request(ctx: Ctx) -> u64 {
+    let seq = ctx.request_seq.get_untracked() + 1;
+    ctx.request_seq.set(seq);
+    seq
+}
+
+fn event_value(ev: &web_sys::Event) -> String {
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .map(|input| input.value())
+        .unwrap_or_default()
+}
+
+fn event_select_value(ev: &web_sys::Event) -> String {
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
+        .map(|select| select.value())
+        .unwrap_or_default()
+}
+
+fn event_input(ev: &web_sys::Event) -> Option<web_sys::HtmlInputElement> {
+    ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+}
+
+fn event_textarea_value(ev: &web_sys::Event) -> String {
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlTextAreaElement>().ok())
+        .map(|el| el.value())
+        .unwrap_or_default()
+}
+
+fn start_analysis(ctx: Ctx, input: web_sys::HtmlInputElement) {
+    spawn_local(async move {
+        if let Some(data_url) = bridge::read_file_data_url(&input).await
+            && let Some(source) = source_from_photo(data_url)
+        {
+            begin_analysis(ctx, source);
+        }
+    });
+}
+
+fn begin_analysis(ctx: Ctx, source: MealSource) {
+    let seq = next_request(ctx);
+    ctx.source.set(Some(source.clone()));
+    ctx.error.set(None);
+    ctx.draft.set(vec![]);
+    ctx.save_error.set(None);
+    ctx.screen.set(Screen::Analizando);
+    spawn_local(async move {
+        let outcome = match source {
+            MealSource::Photo(data_url) => bridge::analyze_photo(&data_url).await,
+            MealSource::Text(description) => bridge::analyze_text(&description).await,
+        };
+        if ctx.request_seq.get_untracked() != seq {
+            return;
+        }
+        match outcome {
+            Ok(items) => {
+                let draft: Vec<DraftItem> = items
+                    .into_iter()
+                    .map(|item| {
+                        DraftItem::new(item.name, item.grams, item.nutrients.into())
+                    })
+                    .collect();
+                if draft.is_empty() {
+                    ctx.error.set(Some(AnalyzeErrorDto {
+                        kind: "badResponse".into(),
+                        message: "Respuesta sin lista de alimentos".into(),
+                    }));
+                    ctx.screen.set(Screen::Ilegible);
+                } else {
+                    ctx.draft.set(draft);
+                    ctx.screen.set(Screen::Revisar);
+                }
+            }
+            Err(err) => match error_screen(&err.kind) {
+                ErrorScreen::PrimeraVez => {
+                    ctx.source.set(None);
+                    ctx.error.set(None);
+                    ctx.today.update(|t| t.has_api_key = false);
+                    ctx.screen.set(Screen::Hoy);
+                }
+                ErrorScreen::SinRed => {
+                    ctx.error.set(Some(err));
+                    ctx.screen.set(Screen::SinRed);
+                }
+                ErrorScreen::Api => {
+                    ctx.error.set(Some(err));
+                    ctx.screen.set(Screen::Api);
+                }
+                ErrorScreen::Ilegible => {
+                    ctx.error.set(Some(err));
+                    ctx.screen.set(Screen::Ilegible);
+                }
+            },
+        }
+    });
+}
+
+fn retry_analysis(ctx: Ctx) {
+    if let Some(source) = ctx.source.get_untracked() {
+        begin_analysis(ctx, retry_source(&source));
+    }
+}
+
+fn cancel_analysis(ctx: Ctx) {
+    next_request(ctx);
+    ctx.source.set(None);
+    ctx.error.set(None);
+    ctx.screen.set(Screen::Hoy);
+}
+
+fn open_text_screen(ctx: Ctx) {
+    next_request(ctx);
+    ctx.source.set(None);
+    ctx.error.set(None);
+    ctx.screen.set(Screen::Texto);
+}
+
+fn open_settings(ctx: Ctx) {
+    spawn_local(async move {
+        let date = bridge::today_local_ymd();
+        if let Ok(overview) = bridge::load_plan_overview(&date).await {
+            ctx.overview.set(overview);
+        }
+        let (api_key, model) = match bridge::load_settings().await {
+            Ok(SettingsDto { api_key, model, .. }) => (api_key, model),
+            Err(_) => (String::new(), String::new()),
+        };
+        ctx.form.set(SettingsForm {
+            api_key,
+            model: if model.is_empty() {
+                "gemini-3.8-flash".into()
+            } else {
+                model
+            },
+            reveal: false,
+            model_error: None,
+        });
+        ctx.screen.set(Screen::Ajustes);
+    });
+}
+
+fn open_plan(ctx: Ctx) {
+    spawn_local(async move {
+        let date = bridge::today_local_ymd();
+        if let Ok(overview) = bridge::load_plan_overview(&date).await {
+            ctx.overview.set(overview);
+        }
+        let overview = ctx.overview.get_untracked();
+        ctx.body.set(BodyForm::from_overview(&overview, &date));
+        ctx.screen.set(Screen::Plan);
+    });
+}
+
+fn open_progress(ctx: Ctx) {
+    spawn_local(async move {
+        let date = bridge::today_local_ymd();
+        if let Ok(overview) = bridge::load_plan_overview(&date).await {
+            ctx.overview.set(overview);
+        }
+        let overview = ctx.overview.get_untracked();
+        ctx.body.set(BodyForm::from_overview(&overview, &date));
+        ctx.screen.set(Screen::Progreso);
+    });
+}
+
+fn save_plan_form(ctx: Ctx) {
+    if ctx.saving.get_untracked() {
+        return;
+    }
+    let date = bridge::today_local_ymd();
+    let form = ctx.body.get_untracked();
+    let (profile, measurement) = match plan_payloads(&form, &date) {
+        Ok(payloads) => payloads,
+        Err((field, msg)) => {
+            ctx.body.update(|f| f.error = Some((field, msg)));
+            return;
+        }
+    };
+    ctx.saving.set(true);
+    spawn_local(async move {
+        match bridge::save_plan(&profile, &measurement, &date).await {
+            Ok(overview) => {
+                let note = overview.plan.as_ref().and_then(|plan| {
+                    adjusted_note(
+                        plan.floor_applied,
+                        plan.cap_applied,
+                        &plan.goal,
+                        plan.safety_floor_kcal,
+                    )
+                });
+                ctx.plan_note.set(note);
+                ctx.overview.set(overview);
+                refresh_today(ctx);
+                ctx.screen.set(Screen::Hoy);
+            }
+            Err(msg) => {
+                let field = backend_field(&msg, false);
+                ctx.body.update(|f| f.error = Some((field, msg)));
+            }
+        }
+        ctx.saving.set(false);
+    });
+}
+
+fn save_measurement_form(ctx: Ctx) {
+    if ctx.saving.get_untracked() {
+        return;
+    }
+    let date = bridge::today_local_ymd();
+    let form = ctx.body.get_untracked();
+    let measurement = match measurement_payload(&form) {
+        Ok(m) => m,
+        Err((field, msg)) => {
+            ctx.body.update(|f| f.error = Some((field, msg)));
+            return;
+        }
+    };
+    ctx.saving.set(true);
+    spawn_local(async move {
+        match bridge::save_measurement(&measurement, &date).await {
+            Ok(overview) => {
+                ctx.overview.set(overview);
+                refresh_today(ctx);
+                ctx.body.update(|f| f.error = None);
+                ctx.screen.set(Screen::Progreso);
+            }
+            Err(msg) => {
+                let field = backend_field(&msg, true);
+                ctx.body.update(|f| f.error = Some((field, msg)));
+            }
+        }
+        ctx.saving.set(false);
+    });
+}
+
+fn open_detail(ctx: Ctx, meal: MealDto) {
+    ctx.detail.set(Some(meal));
+    ctx.screen.set(Screen::Detalle);
+}
+
+fn save_draft(ctx: Ctx) {
+    if ctx.saving.get_untracked() {
+        return;
+    }
+    let items: Vec<SaveItemPayload> = ctx.draft.with(|items| {
+        items
+            .iter()
+            .map(|item| {
+                let n = item.base_nutrients;
+                SaveItemPayload {
+                    name: item.name.clone(),
+                    grams: item.grams(),
+                    original_grams: item.base_grams,
+                    nutrients: NutrientsDto {
+                        kcal: n.kcal,
+                        protein_g: n.protein_g,
+                        carbs_g: n.carbs_g,
+                        fat_g: n.fat_g,
+                    },
+                }
+            })
+            .collect()
+    });
+    if items.is_empty() {
+        return;
+    }
+    let date = bridge::today_local_ymd();
+    let eaten_at_unix = bridge::now_unix_secs();
+    let photo = ctx
+        .source
+        .get_untracked()
+        .and_then(|source| source.photo_data_url().map(str::to_string));
+    ctx.saving.set(true);
+    ctx.save_error.set(None);
+    spawn_local(async move {
+        match bridge::save_meal(&date, eaten_at_unix, photo.as_deref(), &items).await {
+            Ok(id) => {
+                let date = bridge::today_local_ymd();
+                if let Ok(today) = bridge::load_today(&date).await {
+                    ctx.today.set(today);
+                }
+                ctx.landing_id.set(Some(id));
+                ctx.draft.set(vec![]);
+                ctx.source.set(None);
+                ctx.save_error.set(None);
+                ctx.screen.set(Screen::Hoy);
+            }
+            Err(_) => {
+                ctx.save_error
+                    .set(Some("No pude guardar la comida. Inténtalo de nuevo.".into()));
+            }
+        }
+        ctx.saving.set(false);
+    });
+}
+
+fn delete_detail_meal(ctx: Ctx) {
+    let Some(meal) = ctx.detail.get_untracked() else {
+        return;
+    };
+    if ctx.saving.get_untracked() {
+        return;
+    }
+    ctx.saving.set(true);
+    spawn_local(async move {
+        if bridge::delete_meal(meal.id).await.is_ok() {
+            let date = bridge::today_local_ymd();
+            if let Ok(today) = bridge::load_today(&date).await {
+                ctx.today.set(today);
+            }
+            ctx.detail.set(None);
+            ctx.landing_id.set(None);
+            ctx.screen.set(Screen::Hoy);
+        }
+        ctx.saving.set(false);
+    });
+}
+
+fn save_settings_form(ctx: Ctx) {
+    if ctx.saving.get_untracked() {
+        return;
+    }
+    let form = ctx.form.get_untracked();
+    let model = validate_model(&form.model);
+    let Ok(model) = model else {
+        ctx.form.update(|f| f.model_error = model.err().map(|s| s.to_string()));
+        return;
+    };
+    let api_key = form.api_key.trim().to_string();
+    ctx.saving.set(true);
+    spawn_local(async move {
+        if bridge::save_settings(&api_key, &model).await.is_ok() {
+            let date = bridge::today_local_ymd();
+            if let Ok(today) = bridge::load_today(&date).await {
+                ctx.today.set(today);
+            }
+            ctx.landing_id.set(None);
+            ctx.screen.set(Screen::Hoy);
+        }
+        ctx.saving.set(false);
+    });
+}
+
+fn capture_dock(ctx: Ctx, cam: NodeRef<html::Input>, gal: NodeRef<html::Input>) -> AnyView {
+    view! {
+        <nav class="dock">
+            <button
+                class="btn btn-primary"
+                on:click=move |_| {
+                    if let Some(input) = cam.get() {
+                        input.click();
+                    }
+                }
+            >
+                <svg><use href="#i-camera"></use></svg>{CAPTURE_PHOTO_LABEL}
+            </button>
+            <button
+                class="btn btn-secondary btn-square"
+                aria-label=CAPTURE_GALLERY_LABEL
+                on:click=move |_| {
+                    if let Some(input) = gal.get() {
+                        input.click();
+                    }
+                }
+            >
+                <svg><use href="#i-gallery"></use></svg>
+            </button>
+            <button
+                class="btn btn-secondary btn-square"
+                aria-label=CAPTURE_TEXT_LABEL
+                title=CAPTURE_TEXT_LABEL
+                on:click=move |_| open_text_screen(ctx)
+            >
+                <svg><use href="#i-pencil"></use></svg>
+            </button>
+        </nav>
+    }
+    .into_any()
+}
+
+fn ledger_view(ctx: Ctx, t: &TodayDto) -> AnyView {
+    let meal_kcals: Vec<f64> = t.meals.iter().map(|m| m.totals.kcal).collect();
+    let rows = ledger_rows(t.goal_kcal, &meal_kcals);
+    let landing_id = ctx.landing_id.get_untracked();
+    let items = t
+        .meals
+        .iter()
+        .zip(rows.iter())
+        .map(|(meal, row)| {
+            let landing = landing_id == Some(meal.id);
+            let time = bridge::local_hhmm(meal.eaten_at_unix);
+            let names: Vec<String> = meal.items.iter().map(|i| i.name.clone()).collect();
+            let foods = foods_summary(&names);
+            let photo = match meal.photo.clone() {
+                Some(src) => view! { <img class="thumb" src=src alt="" /> }.into_any(),
+                None => view! {
+                    <div class="thumb placeholder" aria-hidden="true">
+                        <svg><use href="#i-pencil"></use></svg>
+                    </div>
+                }
+                .into_any(),
+            };
+            let meal_click = meal.clone();
+            view! {
+                <li>
+                    <button
+                        type="button"
+                        class="line"
+                        class:landing=landing
+                        on:click=move |_| open_detail(ctx, meal_click.clone())
+                    >
+                        {photo}
+                        <div>
+                            <div class="time">{time}</div>
+                            <div class="foods">{foods}</div>
+                        </div>
+                        <div class="amounts">
+                            <div class="debit">{fmt_debit(row.debit_kcal)}</div>
+                            <div class="after">
+                                {fmt_number(row.after_kcal)} " "
+                                <small>{qualifier(row.last)}</small>
+                            </div>
+                        </div>
+                    </button>
+                </li>
+            }
+        })
+        .collect_view();
+    view! { <ul class="ledger">{items}</ul> }.into_any()
+}
+
+fn today_body(
+    ctx: Ctx,
+    cam_click: NodeRef<html::Input>,
+    gal_click: NodeRef<html::Input>,
+) -> AnyView {
+    let t = ctx.today.get();
+    let variant = today_variant(t.has_api_key, t.has_plan, t.meals.len(), t.remaining_kcal);
+    let goal = fmt_number(t.goal_kcal);
+    let consumed = fmt_number(t.consumed.kcal);
+    let remaining = fmt_number(t.remaining_kcal);
+
+    match variant {
+        TodayVariant::PrimeraVez => view! {
+            <section class="balance" aria-label="Balance del día">
+                <div class="label">"Te quedan hoy"</div>
+                <div class="figure"><span>{goal.clone()}</span><span class="unit">"kcal"</span></div>
+                <p class="of">{format!("Meta provisional: {goal} kcal")}</p>
+            </section>
+            <div class="notice" role="status">
+                <svg><use href="#i-key"></use></svg>
+                <div>
+                    <h2>"Falta tu clave de Gemini"</h2>
+                    <p>"sôma usa tu propia clave para reconocer la comida. Pégala en Ajustes; solo se guarda en este teléfono."</p>
+                </div>
+            </div>
+            <nav class="dock">
+                <button class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Ir a Ajustes"</button>
+            </nav>
+        }
+        .into_any(),
+        TodayVariant::SinPlan => view! {
+            <section class="balance" aria-label="Balance del día">
+                <div class="label">"Te quedan hoy"</div>
+                <div class="figure"><span>{goal.clone()}</span><span class="unit">"kcal"</span></div>
+                <p class="of">{format!("Llevas {consumed} de {goal} kcal")}</p>
+                <p class="macros">
+                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
+                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
+                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
+                </p>
+            </section>
+            {update_slot(ctx)}
+            <div class="notice" role="status">
+                <svg><use href="#i-target"></use></svg>
+                <div>
+                    <h2>"Crea tu plan personalizado"</h2>
+                    <p>{format!("sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de {goal} kcal.")}</p>
+                    <button class="btn btn-secondary" on:click=move |_| open_plan(ctx)>"Crear mi plan"</button>
+                </div>
+            </div>
+            {capture_dock(ctx, cam_click, gal_click)}
+        }
+        .into_any(),
+        TodayVariant::Vacio => view! {
+            <section class="balance" aria-label="Balance del día">
+                <div class="label">"Te quedan hoy"</div>
+                <div class="figure"><span>{remaining}</span><span class="unit">"kcal"</span></div>
+                <p class="of">{format!("Llevas 0 de {goal} kcal")}</p>
+                <p class="macros">
+                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
+                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
+                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
+                </p>
+            </section>
+            {update_slot(ctx)}
+            <div class="empty">
+                <h2>"Día en blanco"</h2>
+                <p>"Toma una foto de tu plato antes de comer. sôma identifica los alimentos y resta sus calorías de este saldo."</p>
+            </div>
+            {capture_dock(ctx, cam_click, gal_click)}
+        }
+        .into_any(),
+        TodayVariant::Excedido => view! {
+            <section class="balance over" aria-label="Balance del día">
+                <div class="label">"Pasaste tu meta por"</div>
+                <div class="figure">
+                    <span>{fmt_number(t.remaining_kcal.abs())}</span>
+                    <span class="unit">"kcal"</span>
+                </div>
+                <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
+                <p class="macros">
+                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
+                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
+                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
+                </p>
+            </section>
+            {update_slot(ctx)}
+            <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
+            {ledger_view(ctx, &t)}
+            {capture_dock(ctx, cam_click, gal_click)}
+        }
+        .into_any(),
+        TodayVariant::Normal => view! {
+            <section class="balance" aria-label="Balance del día">
+                <div class="label">"Te quedan hoy"</div>
+                <div class="figure"><span>{remaining}</span><span class="unit">"kcal"</span></div>
+                <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
+                <p class="macros">
+                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
+                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
+                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
+                </p>
+            </section>
+            {update_slot(ctx)}
+            <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
+            {ledger_view(ctx, &t)}
+            <p class="ledger-foot">{next_meal_foot(t.remaining_kcal)}</p>
+            {capture_dock(ctx, cam_click, gal_click)}
+        }
+        .into_any(),
+    }
+}
+
+#[component]
+fn HoyView(ctx: Ctx) -> impl IntoView {
+    let camera_input = NodeRef::<html::Input>::new();
+    let gallery_input = NodeRef::<html::Input>::new();
+    let date_label = bridge::today_spanish();
+
+    let body = move || today_body(ctx, camera_input, gallery_input);
+
+    let on_camera = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            start_analysis(ctx, input);
+        }
+    };
+    let on_gallery = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            start_analysis(ctx, input);
+        }
+    };
+
+    view! {
+        <main class="screen">
+            <header class="topbar">
+                <div>
+                    <img class="brand-logo" src="img/logo.svg" alt="sôma" />
+                    <div class="date">{date_label}</div>
+                </div>
+                <button class="icon-btn" aria-label="Ajustes" on:click=move |_| open_settings(ctx)>
+                    <svg><use href="#i-settings"></use></svg>
+                </button>
+            </header>
+            {move || ctx.plan_note.get().map(|note| view! {
+                <div class="notice" role="status">
+                    <svg><use href="#i-target"></use></svg>
+                    <div><h2>"Plan actualizado"</h2><p>{note}</p></div>
+                </div>
+            })}
+            {body}
+            <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                class="visually-hidden"
+                node_ref=camera_input
+                on:change=on_camera
+            />
+            <input
+                type="file"
+                accept="image/*"
+                class="visually-hidden"
+                node_ref=gallery_input
+                on:change=on_gallery
+            />
+        </main>
+    }
+}
+
+#[component]
+fn TextView(ctx: Ctx) -> impl IntoView {
+    let text = RwSignal::new(String::new());
+    let error = RwSignal::new(Option::<String>::None);
+    let on_input = move |ev: web_sys::Event| {
+        text.set(event_textarea_value(&ev));
+        error.set(None);
+    };
+    let submit = move |_| match source_from_text(&text.get_untracked()) {
+        Ok(source) => begin_analysis(ctx, source),
+        Err(message) => error.set(Some(message.to_string())),
+    };
+    let back = move |_| {
+        ctx.source.set(None);
+        ctx.error.set(None);
+        ctx.screen.set(Screen::Hoy);
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Cancelar" on:click=back>
+                    <svg><use href="#i-close"></use></svg>
+                </button>
+                <div class="title">"Nueva comida"</div>
+            </header>
+            <div class="describe">
+                <label class="describe-label" for="meal-text">{TEXT_DESCRIPTION_LABEL}</label>
+                <textarea
+                    id="meal-text"
+                    class="textarea"
+                    rows="4"
+                    placeholder=TEXT_DESCRIPTION_PLACEHOLDER
+                    on:input=on_input
+                ></textarea>
+                {move || error.get().map(|message| view! {
+                    <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                })}
+                <p class="help">{TEXT_DESCRIPTION_HELP}</p>
+            </div>
+            <nav class="dock">
+                <button class="btn btn-primary" on:click=submit>{TEXT_SUBMIT_LABEL}</button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn AnalyzingView(ctx: Ctx) -> impl IntoView {
+    let source = ctx.source.get_untracked();
+    let source_view = if let Some(description) = source.as_ref().and_then(MealSource::description) {
+        view! {
+            <div class="quote">
+                <div class="label">{TEXT_QUOTE_LABEL}</div>
+                <p>{description}</p>
+            </div>
+        }
+        .into_any()
+    } else if let Some(src) = source.as_ref().and_then(MealSource::photo_data_url) {
+        let src = src.to_string();
+        view! { <div class="photo scanning"><img src=src alt="Foto del plato" /></div> }.into_any()
+    } else {
+        view! { <div class="photo scanning"></div> }.into_any()
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_analysis(ctx)>
+                    <svg><use href="#i-close"></use></svg>
+                </button>
+                <div class="title">"Nueva comida"</div>
+            </header>
+            {source_view}
+            <div class="status" role="status" aria-live="polite">
+                <h2>"Identificando alimentos…"</h2>
+                <p>"Gemini está estimando porciones y calorías."</p>
+            </div>
+            <div class="skeleton"><i></i><i></i></div>
+            <div class="skeleton"><i style="width:70%"></i><i></i></div>
+            <div class="skeleton"><i style="width:55%"></i><i></i></div>
+        </main>
+    }
+}
+
+#[component]
+fn ErrorView(ctx: Ctx, kind: &'static str) -> impl IntoView {
+    let source = ctx.source.get_untracked();
+    let is_text = source.as_ref().map(MealSource::is_text).unwrap_or(false);
+    let source_view = if let Some(description) = source.as_ref().and_then(MealSource::description) {
+        view! {
+            <div class="quote">
+                <div class="label">{TEXT_QUOTE_LABEL}</div>
+                <p>{description}</p>
+            </div>
+        }
+        .into_any()
+    } else if let Some(src) = source.as_ref().and_then(MealSource::photo_data_url) {
+        let src = src.to_string();
+        view! { <div class="photo"><img src=src alt="Foto del plato" /></div> }.into_any()
+    } else {
+        view! { <div class="photo"></div> }.into_any()
+    };
+    let err = ctx.error.get_untracked();
+    let copy = error_copy(kind, is_text);
+    let icon = copy.icon;
+    let title = copy.title;
+    let body = copy.body;
+    let message = err.as_ref().map(|e| e.message.as_str()).unwrap_or("");
+    let code = error_code_line(kind, message);
+    let show_code = kind != "network" && !code.is_empty();
+    let is_api = kind == "api";
+    let close_label = if is_api { "Descartar" } else { "Cancelar" };
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label=close_label on:click=move |_| cancel_analysis(ctx)>
+                    <svg><use href="#i-close"></use></svg>
+                </button>
+                <div class="title">"Nueva comida"</div>
+            </header>
+            {source_view}
+            <div class="notice" role="alert">
+                <svg><use href=icon></use></svg>
+                <div>
+                    <h2>{title}</h2>
+                    <p>{body}</p>
+                    {if show_code { Some(view! { <code>{code}</code> }) } else { None }}
+                </div>
+            </div>
+            <nav class="dock">
+                {if is_api {
+                    view! {
+                        <button class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Abrir Ajustes"</button>
+                        <button class="btn btn-secondary" on:click=move |_| retry_analysis(ctx)>"Reintentar"</button>
+                    }.into_any()
+                } else {
+                    view! {
+                        <button class="btn btn-primary" on:click=move |_| retry_analysis(ctx)>"Reintentar"</button>
+                        <button class="btn btn-secondary" on:click=move |_| cancel_analysis(ctx)>"Descartar"</button>
+                    }.into_any()
+                }}
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn ReviewView(ctx: Ctx) -> impl IntoView {
+    let source = ctx.source.get_untracked();
+
+    let caption = move || ctx.draft.with(|items| items_caption(items.len()));
+    let debit = move || {
+        ctx.draft
+            .with(|items| items.iter().map(|i| i.nutrients().kcal).sum::<f64>())
+    };
+    let after = move || ctx.today.with(|t| t.goal_kcal - t.consumed.kcal) - debit();
+    let any_changed = move || ctx.draft.with(|items| items.iter().any(|i| i.is_changed()));
+    let hint = move || {
+        if let Some(message) = ctx.save_error.get() {
+            message
+        } else {
+            review_hint(any_changed()).to_string()
+        }
+    };
+
+    let items_view = move || {
+        ctx.draft.with(|items| {
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let changed = item.is_changed();
+                    let nutrients = item.nutrients();
+                    let name = item.name.clone();
+                    let grams_text = item.grams_text.clone();
+                    let on_input = move |ev: web_sys::Event| {
+                        let text = event_value(&ev);
+                        ctx.draft.update(|items| {
+                            if let Some(it) = items.get_mut(index) {
+                                it.set_grams_text(text);
+                            }
+                        });
+                    };
+                    let on_change = move |ev: web_sys::Event| {
+                        let text = event_value(&ev);
+                        ctx.draft.update(|items| {
+                            if let Some(it) = items.get_mut(index) {
+                                it.set_grams_text(text);
+                                it.normalize_grams_text();
+                            }
+                        });
+                    };
+                    view! {
+                        <div class=if changed { "item changed" } else { "item" }>
+                            <div>
+                                <div class="name">{name.clone()}</div>
+                                <div class="macro">{macro_line(&nutrients)}</div>
+                            </div>
+                            <label class="grams">
+                                <span class="visually-hidden">{format!("Gramos de {name}")}</span>
+                                <input
+                                    inputmode="numeric"
+                                    prop:value=grams_text
+                                    on:input=on_input
+                                    on:change=on_change
+                                />
+                                <span>"g"</span>
+                            </label>
+                            <div class="kcal">{fmt_number(nutrients.kcal)}</div>
+                        </div>
+                    }
+                })
+                .collect_view()
+        })
+    };
+
+    let source_view = match source {
+        Some(MealSource::Text(description)) => view! {
+            <div class="quote">
+                <div class="label">{TEXT_QUOTE_LABEL}</div>
+                <p>{description}</p>
+            </div>
+        }
+        .into_any(),
+        Some(MealSource::Photo(src)) => view! {
+            <div class="review-photo">
+                <img src=src alt="Foto del plato" />
+                <p><strong>{caption}</strong>"Toca los gramos solo si algo no cuadra."</p>
+            </div>
+        }
+        .into_any(),
+        None => view! { <div class="review-photo"></div> }.into_any(),
+    };
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Descartar comida" on:click=move |_| cancel_analysis(ctx)>
+                    <svg><use href="#i-close"></use></svg>
+                </button>
+                <div class="title">"Revisa y guarda"</div>
+            </header>
+            {source_view}
+            <div class="items-head" aria-hidden="true">
+                <span>"Alimento"</span><span>"Porción"</span><span>"kcal"</span>
+            </div>
+            {items_view}
+            <dl class="summary">
+                <div><dt>"Resta"</dt><dd class="debit-total">{move || fmt_debit(debit())}</dd></div>
+                <div>
+                    <dt>"Te quedarán"</dt>
+                    <dd class="after-total">
+                        <span>{move || fmt_number(after())}</span>" "
+                        <span style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">"kcal"</span>
+                    </dd>
+                </div>
+            </dl>
+            <p class="hint">{hint}</p>
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    class:loading=move || ctx.saving.get()
+                    disabled=move || ctx.saving.get()
+                    on:click=move |_| save_draft(ctx)
+                >
+                    <svg><use href="#i-check"></use></svg>"Guardar comida"
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn DetailView(ctx: Ctx) -> AnyView {
+    let Some(meal) = ctx.detail.get_untracked() else {
+        return view! { <main class="screen"></main> }.into_any();
+    };
+    let time = bridge::local_hhmm(meal.eaten_at_unix);
+    let totals = Nutrients::from(meal.totals);
+    let photo_view = match meal.photo.clone() {
+        Some(src) => view! { <div class="photo detail-photo"><img src=src alt="Foto de la comida" /></div> }.into_any(),
+        None => view! {
+            <div class="quote">
+                <div class="label">{NO_PHOTO_LABEL}</div>
+                <p>{NO_PHOTO_BODY}</p>
+            </div>
+        }
+        .into_any(),
+    };
+    let item_rows = meal
+        .items
+        .iter()
+        .map(|item| {
+            view! {
+                <div class="item">
+                    <div><div class="name">{item.name.clone()}</div></div>
+                    <div style="text-align:right;color:var(--text-2)">{format!("{} g", fmt_number(item.grams))}</div>
+                    <div class="kcal">{fmt_number(item.nutrients.kcal)}</div>
+                </div>
+            }
+        })
+        .collect_view();
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Volver" on:click=move |_| ctx.screen.set(Screen::Hoy)>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">{time}</div>
+            </header>
+            {photo_view}
+            <section class="detail-head">
+                <div class="label" style="color:var(--text-3);font-size:var(--t-sm)">"Restó"</div>
+                <div class="figure">
+                    <span>{fmt_debit(totals.kcal)}</span>" "
+                    <span style="font:500 var(--t-md) var(--font-ui);color:var(--text-3)">"kcal"</span>
+                </div>
+                <p>{detail_macros(&totals)}</p>
+            </section>
+            {item_rows}
+            <div class="danger-zone">
+                <p>{format!("Borrar devuelve {} kcal a tu saldo de hoy.", fmt_number(totals.kcal))}</p>
+                <button
+                    class="btn btn-danger"
+                    class:loading=move || ctx.saving.get()
+                    disabled=move || ctx.saving.get()
+                    on:click=move |_| delete_detail_meal(ctx)
+                >
+                    <svg><use href="#i-trash"></use></svg>"Borrar esta comida"
+                </button>
+            </div>
+        </main>
+    }
+    .into_any()
+}
+
+fn plan_card_sub(o: &PlanOverviewDto) -> String {
+    match (&o.profile, &o.plan) {
+        (Some(p), Some(_)) => plan_goal_summary(&p.goal, p.pace_kg_per_week),
+        (Some(_), None) => "Falta una medición para calcular tu meta".into(),
+        (None, _) => "Sin plan: meta provisional".into(),
+    }
+}
+
+#[component]
+fn SettingsView(ctx: Ctx) -> impl IntoView {
+    let back = move |_| ctx.screen.set(Screen::Hoy);
+    let key_input = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.form.update(|f| f.api_key = text);
+    };
+    let model_input = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.form.update(|f| {
+            f.model = text;
+            f.model_error = None;
+        });
+    };
+    let toggle_reveal = move |_| {
+        ctx.form.update(|f| f.reveal = !f.reveal);
+    };
+    let model_help = move || {
+        ctx.form.with(|f| {
+            f.model_error
+                .clone()
+                .unwrap_or_else(|| "Cámbialo solo si Google retira este modelo.".into())
+        })
+    };
+    let plan_figure = move || {
+        let o = ctx.overview.get();
+        let kcal = o.plan.as_ref().map(|p| p.target_kcal).unwrap_or(o.fallback_goal_kcal);
+        fmt_number(kcal)
+    };
+    let has_plan = move || ctx.overview.with(|o| o.plan.is_some());
+    let current_version = move || {
+        let version = ctx.app_version.get();
+        if !version.trim().is_empty() {
+            version
+        } else {
+            ctx.update_check
+                .with(|c| c.as_ref().map(|i| i.current_version.clone()).unwrap_or_default())
+        }
+    };
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">"Ajustes"</div>
+            </header>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                <section class="plan-card" aria-label="Tu plan">
+                    <div class="label">"Tu plan"</div>
+                    <div class="plan-card-figure">{plan_figure}<span class="unit">"kcal/día"</span></div>
+                    <div class="plan-card-sub">{move || ctx.overview.with(plan_card_sub)}</div>
+                    <div class="plan-card-actions">
+                        <button type="button" class="btn btn-secondary" on:click=move |_| open_plan(ctx)>
+                            {move || if has_plan() { "Editar mi plan" } else { "Crear mi plan" }}
+                        </button>
+                        <button type="button" class="btn btn-secondary" on:click=move |_| open_progress(ctx)>
+                            "Ver progreso"
+                        </button>
+                    </div>
+                </section>
+                <div class="field">
+                    <label for="key">"Clave de Gemini"</label>
+                    <div class="input">
+                        <input
+                            id="key"
+                            type=move || if ctx.form.with(|f| f.reveal) { "text" } else { "password" }
+                            prop:value=move || ctx.form.with(|f| f.api_key.clone())
+                            autocomplete="off"
+                            autocapitalize="off"
+                            spellcheck="false"
+                            on:input=key_input
+                        />
+                        <button type="button" on:click=toggle_reveal>
+                            {move || ctx.form.with(|f| if f.reveal { "Ocultar" } else { "Mostrar" })}
+                        </button>
+                    </div>
+                    <p class="help">"Créala en aistudio.google.com. Se guarda solo en este teléfono."</p>
+                </div>
+                <div class="field" class:invalid=move || ctx.form.with(|f| f.model_error.is_some())>
+                    <label for="model">"Modelo"</label>
+                    <div class="input">
+                        <input
+                            id="model"
+                            prop:value=move || ctx.form.with(|f| f.model.clone())
+                            autocapitalize="off"
+                            spellcheck="false"
+                            on:input=model_input
+                        />
+                    </div>
+                    <p class="help">{model_help}</p>
+                </div>
+                <div class="field">
+                    <label>"Actualizaciones"</label>
+                    <div class="update-card">
+                        <div class="update-head">
+                            <svg><use href="#i-download"></use></svg>
+                            <div>
+                                <h2>{move || version_label(&current_version())}</h2>
+                                <p>"Comprueba si hay una versión nueva publicada."</p>
+                            </div>
+                        </div>
+                        {move || ctx.settings_update_msg.get().map(|msg| view! { <p role="status">{msg}</p> })}
+                        {move || ctx.settings_update_error.get().map(|msg| view! { <p class="help" role="alert" style="color:var(--danger)">{msg}</p> })}
+                        {move || ctx.update_status.get().map(|msg| view! { <p class="help" role="status">{msg}</p> })}
+                        {move || {
+                            let available = ctx
+                                .update_check
+                                .with(|c| c.as_ref().is_some_and(|i| i.available));
+                            if available {
+                                view! {
+                                    <button
+                                        class="btn btn-primary"
+                                        type="button"
+                                        class:loading=move || ctx.update_busy.get()
+                                        disabled=move || ctx.update_busy.get()
+                                        on:click=move |_| run_update(ctx)
+                                    >
+                                        {move || if ctx.update_busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                                        {move || update_action_label(ctx.update_busy.get())}
+                                    </button>
+                                    {move || if ctx.update_failed.get() { Some(view! {
+                                        <button class="btn btn-secondary" type="button" on:click=move |_| open_update_browser(ctx)>
+                                            {UPDATE_FALLBACK_LABEL}
+                                        </button>
+                                    }) } else { None }}
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <button
+                                        class="btn btn-secondary"
+                                        type="button"
+                                        class:loading=move || ctx.settings_check_busy.get()
+                                        disabled=move || ctx.settings_check_busy.get()
+                                        on:click=move |_| check_update_for_settings(ctx)
+                                    >
+                                        {move || if ctx.settings_check_busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                                        {move || if ctx.settings_check_busy.get() { "Buscando…" } else { "Buscar actualización" }}
+                                    </button>
+                                }
+                                .into_any()
+                            }
+                        }}
+                    </div>
+                    <p class="help">"Si hay una nueva versión, sôma la descarga y abre el instalador de Android."</p>
+                </div>
+            </form>
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    class:loading=move || ctx.saving.get()
+                    disabled=move || ctx.saving.get()
+                    on:click=move |_| save_settings_form(ctx)
+                >
+                    "Guardar ajustes"
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+/// Text input bound to one `BodyForm` field, with its inline error or help copy.
+fn body_input(
+    ctx: Ctx,
+    field: Field,
+    id: &'static str,
+    label: &'static str,
+    help: &'static str,
+    inputmode: &'static str,
+    suffix: &'static str,
+) -> impl IntoView {
+    let on_input = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.body.update(|f| f.set_text(field, text));
+    };
+    let invalid = move || ctx.body.with(|f| field_error(f, field).is_some());
+    let help_text = move || {
+        ctx.body
+            .with(|f| field_error(f, field))
+            .unwrap_or_else(|| help.to_string())
+    };
+    view! {
+        <div class="field" class:invalid=invalid>
+            <label for=id>{label}</label>
+            <div class="input">
+                <input
+                    id=id
+                    inputmode=inputmode
+                    prop:value=move || ctx.body.with(|f| f.text(field))
+                    on:input=on_input
+                />
+                {if suffix.is_empty() {
+                    None
+                } else {
+                    Some(view! { <span class="suffix">{suffix}</span> })
+                }}
+            </div>
+            <p class="help" role=move || if invalid() { "alert" } else { "" }>{help_text}</p>
+        </div>
+    }
+}
+
+fn seg_button(
+    ctx: Ctx,
+    label: &'static str,
+    selected: fn(&BodyForm) -> bool,
+    pick: fn(&mut BodyForm),
+    disabled: fn(&BodyForm) -> bool,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            class:on=move || ctx.body.with(selected)
+            aria-pressed=move || if ctx.body.with(selected) { "true" } else { "false" }
+            disabled=move || ctx.body.with(disabled)
+            on:click=move |_| ctx.body.update(|f| {
+                pick(f);
+                f.error = None;
+            })
+        >
+            {label}
+        </button>
+    }
+}
+
+#[component]
+fn PlanView(ctx: Ctx) -> impl IntoView {
+    let back = move |_| ctx.screen.set(Screen::Ajustes);
+    let headline = move || {
+        let f = ctx.body.get();
+        goal_headline(&f.goal, f.pace)
+    };
+    let activity_change = move |ev: web_sys::Event| {
+        let value = event_select_value(&ev);
+        ctx.body.update(|f| {
+            f.activity = value;
+            f.error = None;
+        });
+    };
+    let figure = move || {
+        ctx.overview
+            .with(|o| o.plan.as_ref().map(|p| fmt_number(p.target_kcal)))
+            .unwrap_or_else(|| "—".into())
+    };
+    let breakdown = move || {
+        ctx.overview.with(|o| {
+            o.plan.as_ref().map(|p| {
+                breakdown_rows(
+                    &p.goal,
+                    p.bmr_kcal,
+                    p.activity_factor,
+                    p.tdee_kcal,
+                    p.applied_daily_adjustment_kcal,
+                )
+            })
+        })
+    };
+    let indicators = move || {
+        ctx.overview.with(|o| {
+            o.plan.as_ref().map(|p| {
+                indicator_rows(
+                    p.bmi,
+                    &p.bmi_category,
+                    p.waist_to_height_ratio,
+                    p.waist_to_height_category.as_deref(),
+                    p.body_fat_percent,
+                )
+            })
+        })
+    };
+    let note = move || {
+        ctx.overview.with(|o| {
+            o.plan.as_ref().and_then(|p| {
+                adjusted_note(p.floor_applied, p.cap_applied, &p.goal, p.safety_floor_kcal)
+            })
+        })
+    };
+    let is_maintain = move |f: &BodyForm| f.goal == "maintain";
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Volver a Ajustes" on:click=back>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">"Mi plan"</div>
+            </header>
+            <section class="balance" aria-label="Meta diaria calculada">
+                <div class="label">"Tu meta diaria"</div>
+                <div class="figure"><span>{figure}</span><span class="unit">"kcal"</span></div>
+                <p class="of">{headline}</p>
+            </section>
+            {move || breakdown().map(|rows| view! {
+                <dl class="summary">
+                    {rows.into_iter().map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}
+                </dl>
+            })}
+            {move || indicators().map(|rows| view! {
+                <dl class="summary">
+                    {rows.into_iter().map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}
+                </dl>
+            })}
+            {move || note().map(|msg| view! { <p class="hint" role="status">{msg}</p> })}
+            <p class="hint">"Estimación orientativa con la fórmula Mifflin-St Jeor; no reemplaza una evaluación médica."</p>
+            <h2 class="subhead">"Tu perfil y medidas"</h2>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                {move || form_error(&ctx.body.get()).map(|msg| view! { <p class="help" role="alert">{msg}</p> })}
+                <div class="field">
+                    <span id="sex-label" class="field-label">"Sexo"</span>
+                    <div class="seg" role="group" aria-labelledby="sex-label">
+                        {seg_button(ctx, "Hombre", |f| f.sex == "male", |f| f.sex = "male".into(), |_| false)}
+                        {seg_button(ctx, "Mujer", |f| f.sex == "female", |f| f.sex = "female".into(), |_| false)}
+                    </div>
+                </div>
+                {body_input(ctx, Field::Birth, "birth", "Fecha de nacimiento", "Formato AAAA-MM-DD.", "text", "")}
+                <div class="field-grid">
+                    {body_input(ctx, Field::Height, "height", "Estatura", "", "decimal", "cm")}
+                    {body_input(ctx, Field::Weight, "weight", "Peso", "", "decimal", "kg")}
+                </div>
+                <div class="field-grid">
+                    {body_input(ctx, Field::Waist, "waist", "Cintura al ombligo", "Mide a la altura del ombligo, sin apretar.", "decimal", "cm")}
+                    {body_input(ctx, Field::Neck, "neck", "Cuello", "Opcional; mejora la estimación de grasa.", "decimal", "cm")}
+                </div>
+                <div class="field-grid">
+                    {body_input(ctx, Field::Hip, "hip", "Cadera", "Opcional; solo mejora la estimación en mujeres.", "decimal", "cm")}
+                    {body_input(ctx, Field::Target, "target", "Peso objetivo", "Opcional.", "decimal", "kg")}
+                </div>
+                <div class="field">
+                    <label for="activity">"Actividad"</label>
+                    <div class="input">
+                        <select id="activity" on:change=activity_change>
+                            <option value="sedentary" selected=move || ctx.body.with(|f| f.activity == "sedentary")>"Sedentaria — poco o ningún ejercicio"</option>
+                            <option value="light" selected=move || ctx.body.with(|f| f.activity == "light")>"Ligera — ejercicio 1–3 días"</option>
+                            <option value="moderate" selected=move || ctx.body.with(|f| f.activity == "moderate")>"Moderada — ejercicio 3–5 días"</option>
+                            <option value="active" selected=move || ctx.body.with(|f| f.activity == "active")>"Activa — ejercicio 6–7 días"</option>
+                            <option value="very_active" selected=move || ctx.body.with(|f| f.activity == "very_active")>"Muy activa — trabajo físico o doble turno"</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="field">
+                    <span id="goal-label" class="field-label">"Objetivo"</span>
+                    <div class="seg" role="group" aria-labelledby="goal-label">
+                        {seg_button(ctx, "Perder grasa", |f| f.goal == "lose", |f| f.goal = "lose".into(), |_| false)}
+                        {seg_button(ctx, "Mantener", |f| f.goal == "maintain", |f| f.goal = "maintain".into(), |_| false)}
+                        {seg_button(ctx, "Ganar músculo", |f| f.goal == "gain", |f| f.goal = "gain".into(), |_| false)}
+                    </div>
+                </div>
+                <div class="field">
+                    <span id="pace-label" class="field-label">"Ritmo (kg por semana)"</span>
+                    <div class="seg" role="group" aria-labelledby="pace-label">
+                        {seg_button(ctx, "0,25", |f| f.pace == 0.25, |f| f.pace = 0.25, is_maintain)}
+                        {seg_button(ctx, "0,5", |f| f.pace == 0.5, |f| f.pace = 0.5, is_maintain)}
+                        {seg_button(ctx, "0,75", |f| f.pace == 0.75, |f| f.pace = 0.75, is_maintain)}
+                    </div>
+                    <p class="help">{move || if ctx.body.with(|f| f.goal == "maintain") { "Mantener no usa ritmo.".to_string() } else { "Ritmo recomendado: 0,5 kg por semana.".to_string() }}</p>
+                </div>
+            </form>
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    class:loading=move || ctx.saving.get()
+                    disabled=move || ctx.saving.get()
+                    on:click=move |_| save_plan_form(ctx)
+                >
+                    "Guardar plan"
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+fn trend_svg(ctx: Ctx) -> AnyView {
+    let weights = ctx.overview.with(|o| {
+        o.measurements
+            .iter()
+            .map(|m| (m.date.clone(), m.weight_kg))
+            .collect::<Vec<_>>()
+    });
+    let target = ctx.overview.with(|o| o.profile.as_ref().and_then(|p| p.target_weight_kg));
+    let chart = chart_layout(&weights, target);
+    if chart.empty {
+        return view! {
+            <div class="empty">
+                <h2>"Sin mediciones todavía"</h2>
+                <p>"Guarda tu primera medición abajo para empezar la gráfica."</p>
+            </div>
+        }
+        .into_any();
+    }
+    let polyline = chart
+        .points
+        .iter()
+        .map(|p| format!("{:.1},{:.1}", p.x, p.y))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let show_line = chart.points.len() > 1;
+    let last = chart.points.len().saturating_sub(1);
+    let target_line = chart.target_y.map(|ty| {
+        let label = chart.target_label.clone().unwrap_or_default();
+        view! {
+            <line x1="36" y1=format!("{ty:.1}") x2="300" y2=format!("{ty:.1}") stroke="#A3A3A3" stroke-dasharray="4 4"/>
+            <text x="36" y=format!("{:.1}", ty - 8.0)>{label}</text>
+        }
+    });
+    view! {
+        <div class="trend-head"><span>"Peso"</span><span>{format!("{} – {}", chart.first_date.clone().unwrap_or_default(), chart.last_date.clone().unwrap_or_default())}</span></div>
+        <svg viewBox="0 0 320 150" aria-hidden="true">
+            {chart.ticks.iter().map(|t| view! {
+                <line x1="36" y1=format!("{:.1}", t.y) x2="300" y2=format!("{:.1}", t.y) stroke="#2E2E2E"/>
+                <text x="28" y=format!("{:.1}", t.y + 4.0) text-anchor="end">{t.label.clone()}</text>
+            }).collect_view()}
+            {target_line}
+            {if show_line {
+                Some(view! { <polyline points=polyline fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/> })
+            } else {
+                None
+            }}
+            {chart.points.iter().enumerate().map(|(i, p)| {
+                let (r, fill) = if i == last { ("4", "#FFFFFF") } else { ("2.5", "#1A1A1A") };
+                view! { <circle cx=format!("{:.1}", p.x) cy=format!("{:.1}", p.y) r=r fill=fill stroke="#FFFFFF" stroke-width="1.5"/> }
+            }).collect_view()}
+        </svg>
+    }
+    .into_any()
+}
+
+#[component]
+fn ProgressView(ctx: Ctx) -> impl IntoView {
+    let back = move |_| ctx.screen.set(Screen::Ajustes);
+    let current = move || {
+        ctx.overview
+            .with(|o| o.latest_measurement.as_ref().map(|m| fmt_decimal(m.weight_kg, 1)))
+            .unwrap_or_else(|| "—".into())
+    };
+    let of_line = move || {
+        ctx.overview.with(|o| {
+            let (Some(latest), Some(profile)) = (&o.latest_measurement, &o.profile) else {
+                return "Crea tu plan para ver tu objetivo.".to_string();
+            };
+            let weeks = o.plan.as_ref().and_then(|p| p.weeks_to_target);
+            goal_progress_line(profile.target_weight_kg, latest.weight_kg, &profile.goal, weeks)
+        })
+    };
+    let summary = move || {
+        ctx.overview.with(|o| {
+            let (change, avg, waist) = match &o.progress {
+                Some(p) => (
+                    Some(p.weight_change_kg),
+                    p.average_weekly_weight_change_kg,
+                    Some((p.latest_measurement.waist_cm, p.waist_change_cm)),
+                ),
+                None => (None, None, None),
+            };
+            let first_date = o
+                .progress
+                .as_ref()
+                .map(|p| p.first_measurement.date.clone())
+                .unwrap_or_default();
+            let waist_text = match waist {
+                Some((latest_waist, change)) => waist_summary_line(latest_waist, change),
+                None => "—".into(),
+            };
+            (
+                progress_weight_label(&first_date),
+                change.map(|c| signed_weight(c, 1)).unwrap_or_else(|| "—".into()),
+                weekly_average_line(avg),
+                waist_text,
+            )
+        })
+    };
+    let history = move || {
+        ctx.overview.with(|o| {
+            let dates: Vec<String> = o.measurements.iter().map(|m| m.date.clone()).collect();
+            let today = bridge::today_local_ymd();
+            newest_first(&dates)
+                .into_iter()
+                .enumerate()
+                .map(|(desc, idx)| {
+                    let m = &o.measurements[idx];
+                    let meta = measurement_meta(desc, dates.len(), &m.date, &today);
+                    let waist = m
+                        .waist_cm
+                        .map(|w| format!("Cintura {} cm", fmt_decimal(w, 1)))
+                        .unwrap_or_else(|| "Sin cintura".into());
+                    (
+                        short_date(&m.date),
+                        meta,
+                        format!("{} kg", fmt_decimal(m.weight_kg, 1)),
+                        waist,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let trend_dates = move || {
+        ctx.overview.with(|o| {
+            let first = o.measurements.first().map(|m| short_date(&m.date)).unwrap_or_default();
+            let last = o.measurements.last().map(|m| short_date(&m.date)).unwrap_or_default();
+            (first, last)
+        })
+    };
+    let aria = move || {
+        ctx.overview.with(|o| {
+            let weights: Vec<(String, f64)> =
+                o.measurements.iter().map(|m| (m.date.clone(), m.weight_kg)).collect();
+            let target = o.profile.as_ref().and_then(|p| p.target_weight_kg);
+            chart_layout(&weights, target).aria_label
+        })
+    };
+    let on_date = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.body.update(|f| f.set_text(Field::Date, text));
+    };
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Volver a Ajustes" on:click=back>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">"Progreso"</div>
+            </header>
+            <section class="balance" aria-label="Peso actual">
+                <div class="label">"Peso actual"</div>
+                <div class="figure"><span>{current}</span><span class="unit">"kg"</span></div>
+                <p class="of">{of_line}</p>
+            </section>
+            <dl class="summary">
+                <div><dt>{move || summary().0}</dt><dd>{move || summary().1}</dd></div>
+                <div><dt>"Promedio semanal"</dt><dd>{move || summary().2}</dd></div>
+                <div><dt>"Cintura"</dt><dd>{move || summary().3}</dd></div>
+            </dl>
+            <div class="trend" role="img" aria-label=aria>
+                {trend_svg(ctx)}
+                <div class="trend-dates"><span>{move || trend_dates().0}</span><span>{move || trend_dates().1}</span></div>
+            </div>
+            <div class="ledger-head" aria-hidden="true"><span>"Mediciones"</span><span>"Peso · cintura"</span></div>
+            <div class="measures">
+                {move || history().into_iter().map(|(date, meta, weight, waist)| view! {
+                    <div class="measure">
+                        <div><div class="date">{date}</div><div class="meta">{meta}</div></div>
+                        <div class="vals"><div class="weight">{weight}</div><div class="waist">{waist}</div></div>
+                    </div>
+                }).collect_view()}
+            </div>
+            <h2 class="subhead">"Nueva medición"</h2>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                {move || form_error(&ctx.body.get()).map(|msg| view! { <p class="help" role="alert">{msg}</p> })}
+                <div class="field" class:invalid=move || ctx.body.with(|f| field_error(f, Field::Date).is_some())>
+                    <label for="m-date">"Fecha"</label>
+                    <div class="input">
+                        <input id="m-date" type="date" prop:value=move || ctx.body.with(|f| f.date.clone()) on:input=on_date/>
+                    </div>
+                    <p class="help">{move || ctx.body.with(|f| field_error(f, Field::Date)).unwrap_or_default()}</p>
+                </div>
+                <div class="field-grid">
+                    {body_input(ctx, Field::Weight, "m-weight", "Peso", "", "decimal", "kg")}
+                    {body_input(ctx, Field::Waist, "m-waist", "Cintura", "", "decimal", "cm")}
+                </div>
+                <div class="field-grid">
+                    {body_input(ctx, Field::Neck, "m-neck", "Cuello", "", "decimal", "cm")}
+                    {body_input(ctx, Field::Hip, "m-hip", "Cadera", "", "decimal", "cm")}
+                </div>
+            </form>
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    class:loading=move || ctx.saving.get()
+                    disabled=move || ctx.saving.get()
+                    on:click=move |_| save_measurement_form(ctx)
+                >
+                    "Guardar medición"
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn App() -> impl IntoView {
+    let ctx = Ctx {
+        screen: RwSignal::new(Screen::Hoy),
+        loaded: RwSignal::new(false),
+        today: RwSignal::new(TodayDto::default()),
+        source: RwSignal::new(None),
+        draft: RwSignal::new(Vec::new()),
+        error: RwSignal::new(None),
+        detail: RwSignal::new(None),
+        form: RwSignal::new(SettingsForm::default()),
+        body: RwSignal::new(BodyForm::blank(&bridge::today_local_ymd())),
+        overview: RwSignal::new(PlanOverviewDto::default()),
+        plan_note: RwSignal::new(None),
+        saving: RwSignal::new(false),
+        landing_id: RwSignal::new(None),
+        request_seq: RwSignal::new(0),
+        save_error: RwSignal::new(None),
+        app_version: RwSignal::new(String::new()),
+        update_check: RwSignal::new(None),
+        update_dismissed: RwSignal::new(false),
+        update_busy: RwSignal::new(false),
+        update_status: RwSignal::new(None),
+        update_failed: RwSignal::new(false),
+        settings_check_busy: RwSignal::new(false),
+        settings_update_msg: RwSignal::new(None),
+        settings_update_error: RwSignal::new(None),
+    };
+
+    spawn_local(async move {
+        let date = bridge::today_local_ymd();
+        match bridge::load_today(&date).await {
+            Ok(today) => ctx.today.set(today),
+            Err(_) => ctx.today.set(TodayDto {
+                goal_kcal: 2000.0,
+                remaining_kcal: 2000.0,
+                ..Default::default()
+            }),
+        }
+        if let Ok(overview) = bridge::load_plan_overview(&date).await {
+            ctx.overview.set(overview);
+        }
+        ctx.loaded.set(true);
+    });
+
+    spawn_local(async move {
+        if let Ok(version) = bridge::app_version().await {
+            ctx.app_version.set(version);
+        }
+        if let Ok(info) = bridge::check_update().await {
+            ctx.app_version.set(info.current_version.clone());
+            if info.available {
+                ctx.update_check.set(Some(info));
+            }
+        }
+    });
+
+    view! {
+        {move || {
+            if !ctx.loaded.get() {
+                return view! { <main class="screen"></main> }.into_any();
+            }
+            match ctx.screen.get() {
+                Screen::Hoy => view! { <HoyView ctx=ctx /> }.into_any(),
+                Screen::Texto => view! { <TextView ctx=ctx /> }.into_any(),
+                Screen::Analizando => view! { <AnalyzingView ctx=ctx /> }.into_any(),
+                Screen::SinRed => view! { <ErrorView ctx=ctx kind="network" /> }.into_any(),
+                Screen::Api => view! { <ErrorView ctx=ctx kind="api" /> }.into_any(),
+                Screen::Ilegible => view! { <ErrorView ctx=ctx kind="badResponse" /> }.into_any(),
+                Screen::Revisar => view! { <ReviewView ctx=ctx /> }.into_any(),
+                Screen::Detalle => view! { <DetailView ctx=ctx /> }.into_any(),
+                Screen::Ajustes => view! { <SettingsView ctx=ctx /> }.into_any(),
+                Screen::Plan => view! { <PlanView ctx=ctx /> }.into_any(),
+                Screen::Progreso => view! { <ProgressView ctx=ctx /> }.into_any(),
+            }
+        }}
+    }
+}
+
+fn main() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(App);
+}

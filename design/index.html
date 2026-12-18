@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0D0D">
+<title>sôma</title>
+<link rel="preload" href="fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="soma.css">
+<style>
+  /* prototype only: one screen visible at a time */
+  [data-screen] { display: none; }
+  [data-screen].active { display: block; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-gallery" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 9"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/><path d="M3 3l18 18"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r=".8"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol>
+</svg>
+
+<!-- ============ HOY ============ -->
+<main data-screen="hoy" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+  </header>
+  <section class="balance" aria-label="Balance del día">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure"><span data-bind="balance">1.135</span><span class="unit">kcal</span></div>
+    <p class="of">Llevas <b data-bind="eaten">865</b> de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b data-bind="p">52 g</b></span><span>Carbos <b data-bind="c">98 g</b></span><span>Grasa <b data-bind="f">27 g</b></span></p>
+  </section>
+  <div class="ledger-head" aria-hidden="true"><span>Comidas</span><span>Resta · saldo</span></div>
+  <ul class="ledger" data-bind="ledger">
+    <li><a class="line" href="#detalle">
+      <img class="thumb" src="img/arepa.svg" alt="">
+      <div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div>
+      <div class="amounts"><div class="debit">−410</div><div class="after">1.590 <small>quedaban</small></div></div>
+    </a></li>
+    <li><a class="line" href="#detalle">
+      <img class="thumb" src="img/almuerzo.svg" alt="">
+      <div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div>
+      <div class="amounts"><div class="debit">−455</div><div class="after">1.135 <small>quedan</small></div></div>
+    </a></li>
+  </ul>
+  <p class="ledger-foot" data-bind="foot">La próxima comida saldrá de 1.135</p>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ HOY · nueva versión disponible ============ -->
+<main data-screen="hoy-actualizar" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+  </header>
+  <section class="balance" aria-label="Balance del día">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure"><span>1.135</span><span class="unit">kcal</span></div>
+    <p class="of">Llevas <b>865</b> de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>52 g</b></span><span>Carbos <b>98 g</b></span><span>Grasa <b>27 g</b></span></p>
+  </section>
+  <div class="update-card" role="status">
+    <div class="update-head">
+      <svg><use href="#i-download"/></svg>
+      <div><h2>Nueva versión 0.3.0</h2>
+        <p>Mejoras de velocidad y registro por texto. 182 MB.</p></div>
+    </div>
+    <div class="update-actions">
+      <button class="btn btn-primary" type="button" data-action="do-update">Actualizar</button>
+      <button class="btn btn-secondary" type="button" data-action="dismiss-update">Ahora no</button>
+    </div>
+  </div>
+  <p class="hint">Al actualizar se conservan tus datos y comidas.</p>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ HOY · día vacío ============ -->
+<main data-screen="vacio" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Sábado 19 de diciembre</div></div>
+    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+  </header>
+  <section class="balance">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Llevas 0 de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>0 g</b></span><span>Carbos <b>0 g</b></span><span>Grasa <b>0 g</b></span></p>
+  </section>
+  <div class="empty">
+    <h2>Día en blanco</h2>
+    <p>Toma una foto de tu plato o escribe lo que comiste. sôma identifica los alimentos y resta sus calorías de este saldo.</p>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ HOY · sin API key (primera vez) ============ -->
+<main data-screen="primera-vez" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+  </header>
+  <section class="balance">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Meta provisional: 2.000 kcal</p>
+  </section>
+  <div class="notice" role="status">
+    <svg><use href="#i-key"/></svg>
+    <div><h2>Falta tu clave de Gemini</h2>
+      <p>sôma usa tu propia clave para reconocer la comida. Pégala en Ajustes; solo se guarda en este teléfono.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#ajustes">Ir a Ajustes</a>
+  </nav>
+</main>
+
+<!-- ============ HOY · sin plan personalizado ============ -->
+<main data-screen="sin-plan" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+  </header>
+  <section class="balance">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Llevas 0 de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>0 g</b></span><span>Carbos <b>0 g</b></span><span>Grasa <b>0 g</b></span></p>
+  </section>
+  <div class="notice" role="status">
+    <svg><use href="#i-target"/></svg>
+    <div><h2>Crea tu plan personalizado</h2>
+      <p>sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de 2.000 kcal.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#plan">Crear mi plan</a>
+  </nav>
+</main>
+
+<!-- ============ HOY · meta superada ============ -->
+<main data-screen="excedido" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+  </header>
+  <section class="balance over">
+    <div class="label">Pasaste tu meta por</div>
+    <div class="figure">120<span class="unit">kcal</span></div>
+    <p class="of">Llevas <b>2.120</b> de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>84 g</b></span><span>Carbos <b>262 g</b></span><span>Grasa <b>73 g</b></span></p>
+  </section>
+  <div class="ledger-head" aria-hidden="true"><span>Comidas</span><span>Resta · saldo</span></div>
+  <ul class="ledger">
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/arepa.svg" alt=""><div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div><div class="amounts"><div class="debit">−410</div><div class="after">1.590 <small>quedaban</small></div></div></a></li>
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/almuerzo.svg" alt=""><div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div><div class="amounts"><div class="debit">−455</div><div class="after">1.135 <small>quedaban</small></div></div></a></li>
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">20:10</div><div class="foods">Pizza hawaiana, gaseosa</div></div><div class="amounts"><div class="debit">−1.255</div><div class="after">−120 <small>quedan</small></div></div></a></li>
+  </ul>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ NUEVA COMIDA · TEXTO ============ -->
+<main data-screen="texto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="describe">
+    <label class="describe-label" for="meal-text">Describe lo que comiste</label>
+    <textarea id="meal-text" class="textarea" rows="4" placeholder="Ej.: batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml">Batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml</textarea>
+    <p class="help">Incluye cantidades y marcas si las sabes; sôma estima el resto.</p>
+  </div>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="text-analyze">Estimar comida</button>
+  </nav>
+</main>
+
+<!-- ============ ANALIZANDO · TEXTO ============ -->
+<main data-screen="analizando-texto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="quote">
+    <div class="label">Tu descripción</div>
+    <p>Batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml</p>
+  </div>
+  <div class="status" role="status" aria-live="polite">
+    <h2>Identificando alimentos…</h2>
+    <p>Gemini está estimando porciones y calorías.</p>
+  </div>
+  <div class="skeleton"><i></i><i></i></div>
+  <div class="skeleton"><i style="width:70%"></i><i></i></div>
+  <div class="skeleton"><i style="width:55%"></i><i></i></div>
+</main>
+
+<!-- ============ ANALIZANDO ============ -->
+<main data-screen="analizando" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo scanning"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="status" role="status" aria-live="polite">
+    <h2>Identificando alimentos…</h2>
+    <p>Gemini está estimando porciones y calorías.</p>
+  </div>
+  <div class="skeleton"><i></i><i></i></div>
+  <div class="skeleton"><i style="width:70%"></i><i></i></div>
+  <div class="skeleton"><i style="width:55%"></i><i></i></div>
+</main>
+
+<!-- ============ ERROR · sin red ============ -->
+<main data-screen="sin-red" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="notice" role="alert">
+    <svg><use href="#i-wifi"/></svg>
+    <div><h2>Sin conexión</h2>
+      <p>No pude enviar la foto a Gemini. Revisa tu internet y vuelve a intentarlo; la foto sigue aquí.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando">Reintentar</a>
+    <a class="btn btn-secondary" href="#hoy">Descartar</a>
+  </nav>
+</main>
+
+<!-- ============ ERROR · clave rechazada ============ -->
+<main data-screen="api" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="notice" role="alert">
+    <svg><use href="#i-key"/></svg>
+    <div><h2>Gemini rechazó la clave</h2>
+      <p>Tu clave no es válida o se venció. Crea una nueva en AI Studio y pégala en Ajustes.</p>
+      <code>HTTP 400: API key not valid</code></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#ajustes">Abrir Ajustes</a>
+  </nav>
+</main>
+
+<!-- ============ ERROR · respuesta ilegible ============ -->
+<main data-screen="ilegible" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="notice" role="alert">
+    <svg><use href="#i-alert"/></svg>
+    <div><h2>No pude leer la respuesta</h2>
+      <p>Gemini respondió, pero no se pudo entender qué alimentos hay en el plato. La foto sigue aquí; vuelve a intentarlo.</p>
+      <code>Respuesta sin lista de alimentos</code></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando">Reintentar</a>
+    <a class="btn btn-secondary" href="#hoy">Descartar</a>
+  </nav>
+</main>
+
+<!-- ============ REVISAR · TEXTO ============ -->
+<main data-screen="revisar-texto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Descartar comida"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Revisa y guarda</div>
+  </header>
+  <div class="quote">
+    <div class="label">Tu descripción</div>
+    <p>Batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml</p>
+  </div>
+  <div class="items-head" aria-hidden="true"><span>Alimento</span><span>Porción</span><span>kcal</span></div>
+  <div class="item">
+    <div><div class="name">Batido de frutos rojos con yogur griego</div><div class="macro">P 13 · C 24 · G 4 g</div></div>
+    <label class="grams"><span class="visually-hidden">Gramos de Batido de frutos rojos con yogur griego</span><input inputmode="numeric" value="250"><span>g</span></label>
+    <div class="kcal">180</div>
+  </div>
+  <dl class="summary">
+    <div><dt>Resta</dt><dd class="debit-total">−180</dd></div>
+    <div><dt>Te quedarán</dt><dd class="after-total"><span>955</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
+  </dl>
+  <p class="hint">Estimación de Gemini. Puedes corregirla.</p>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="save"><svg><use href="#i-check"/></svg>Guardar comida</button>
+  </nav>
+</main>
+
+<!-- ============ REVISAR ============ -->
+<main data-screen="revisar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Descartar comida"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Revisa y guarda</div>
+  </header>
+  <div class="review-photo">
+    <img src="img/cena.svg" alt="Foto del plato">
+    <p><strong>3 alimentos</strong>Toca los gramos solo si algo no cuadra.</p>
+  </div>
+  <div class="items-head" aria-hidden="true"><span>Alimento</span><span>Porción</span><span>kcal</span></div>
+  <div data-bind="items"></div>
+  <dl class="summary">
+    <div><dt>Resta</dt><dd class="debit-total" data-bind="debit">−665</dd></div>
+    <div><dt>Te quedarán</dt><dd class="after-total"><span data-bind="after">470</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
+  </dl>
+  <p class="hint" data-bind="hint">Estimación de Gemini. Puedes corregirla.</p>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="save"><svg><use href="#i-check"/></svg>Guardar comida</button>
+  </nav>
+</main>
+
+<!-- ============ DETALLE ============ -->
+<main data-screen="detalle" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">12:55</div>
+  </header>
+  <div class="photo detail-photo"><img src="img/almuerzo.svg" alt="Foto del almuerzo"></div>
+  <section class="detail-head">
+    <div class="label" style="color:var(--text-3);font-size:var(--t-sm)">Restó</div>
+    <div class="figure">−455 <span style="font:500 var(--t-md) var(--font-ui);color:var(--text-3)">kcal</span></div>
+    <p>Proteína 34 g · Carbos 58 g · Grasa 9 g</p>
+  </section>
+  <div class="item"><div><div class="name">Arroz blanco</div></div><div style="text-align:right;color:var(--text-2)">150 g</div><div class="kcal">195</div></div>
+  <div class="item"><div><div class="name">Pollo a la plancha</div></div><div style="text-align:right;color:var(--text-2)">100 g</div><div class="kcal">165</div></div>
+  <div class="item"><div><div class="name">Ensalada de tomate</div></div><div style="text-align:right;color:var(--text-2)">60 g</div><div class="kcal">15</div></div>
+  <div class="item"><div><div class="name">Jugo de mora</div></div><div style="text-align:right;color:var(--text-2)">250 ml</div><div class="kcal">80</div></div>
+  <div class="danger-zone">
+    <p>Borrar devuelve 455 kcal a tu saldo de hoy.</p>
+    <button class="btn btn-danger" data-action="delete"><svg><use href="#i-trash"/></svg>Borrar esta comida</button>
+  </div>
+</main>
+
+<!-- ============ AJUSTES ============ -->
+<main data-screen="ajustes" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Ajustes</div>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="plan-card">
+      <div class="label">Tu plan</div>
+      <div class="plan-card-figure">2.000<span class="unit">kcal/día</span></div>
+      <div class="plan-card-sub">Perder grasa · 0,5 kg por semana</div>
+      <div class="plan-card-actions">
+        <a class="btn btn-secondary" href="#plan">Editar plan</a>
+        <a class="btn btn-secondary" href="#progreso">Ver progreso</a>
+      </div>
+    </div>
+    <div class="field">
+      <label for="key">Clave de Gemini</label>
+      <div class="input"><input id="key" type="password" value="AIzaSyD-ejemplo-de-clave" autocomplete="off"><button type="button" data-action="reveal">Mostrar</button></div>
+      <p class="help">Créala en aistudio.google.com. Se guarda solo en este teléfono.</p>
+    </div>
+    <div class="field">
+      <label for="model">Modelo</label>
+      <div class="input"><input id="model" value="gemini-3.8-flash" autocapitalize="off" spellcheck="false"></div>
+      <p class="help">Cámbialo solo si Google retira este modelo.</p>
+    </div>
+    <div class="field">
+      <label>Actualizaciones</label>
+      <div class="update-card">
+        <div class="update-head">
+          <svg><use href="#i-download"/></svg>
+          <div><h2>Versión 0.2.0</h2>
+            <p>Comprueba si hay una versión nueva publicada.</p></div>
+        </div>
+        <button class="btn btn-secondary" type="button" data-action="check-update">Buscar actualización</button>
+      </div>
+      <p class="help">Si hay una nueva versión, sôma la descarga y abre el instalador de Android.</p>
+    </div>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="settings-save">Guardar ajustes</button>
+  </nav>
+</main>
+
+<!-- ============ MI PLAN ============ -->
+<main data-screen="plan" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Mi plan</div>
+  </header>
+  <section class="balance" aria-label="Meta diaria calculada">
+    <div class="label">Tu meta diaria</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Para perder 0,5 kg por semana</p>
+  </section>
+  <dl class="summary">
+    <div><dt>Metabolismo basal</dt><dd>1.855 kcal</dd></div>
+    <div><dt>Gasto con actividad (×1,375)</dt><dd>2.550 kcal</dd></div>
+    <div><dt>Déficit diario</dt><dd>−550 kcal</dd></div>
+  </dl>
+  <dl class="summary">
+    <div><dt>IMC</dt><dd>28,0 · Sobrepeso</dd></div>
+    <div><dt>Cintura / estatura</dt><dd>0,56 · Elevada</dd></div>
+    <div><dt>Grasa estimada</dt><dd>24,9 %</dd></div>
+  </dl>
+  <p class="hint">Estimación orientativa con la fórmula Mifflin-St Jeor; no reemplaza una evaluación médica.</p>
+  <h2 class="subhead">Tu perfil y medidas</h2>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label id="sex-label">Sexo</label>
+      <div class="seg" role="group" aria-labelledby="sex-label">
+        <button type="button" class="on">Hombre</button>
+        <button type="button">Mujer</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="birth">Fecha de nacimiento</label>
+      <div class="input"><input id="birth" type="date" value="1996-03-14"></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="height">Estatura</label><div class="input"><input id="height" inputmode="decimal" value="178"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="weight">Peso</label><div class="input"><input id="weight" inputmode="decimal" value="88,7"><span class="suffix">kg</span></div></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="waist">Cintura</label><div class="input"><input id="waist" inputmode="decimal" value="99"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="neck">Cuello</label><div class="input"><input id="neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="hip">Cadera</label><div class="input"><input id="hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="target">Peso objetivo</label><div class="input"><input id="target" inputmode="decimal" value="82"><span class="suffix">kg</span></div></div>
+    </div>
+    <p class="help">Cuello y cadera son opcionales; mejoran la estimación de grasa corporal.</p>
+    <div class="field">
+      <label for="activity">Actividad</label>
+      <div class="input"><select id="activity">
+        <option>Sedentaria — poco o ningún ejercicio</option>
+        <option selected>Ligera — ejercicio 1–3 días</option>
+        <option>Moderada — ejercicio 3–5 días</option>
+        <option>Activa — ejercicio 6–7 días</option>
+        <option>Muy activa — trabajo físico o doble turno</option>
+      </select><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></div>
+    </div>
+    <div class="field">
+      <label id="goal-label">Objetivo</label>
+      <div class="seg" role="group" aria-labelledby="goal-label">
+        <button type="button" class="on">Perder grasa</button>
+        <button type="button">Mantener</button>
+        <button type="button">Ganar músculo</button>
+      </div>
+    </div>
+    <div class="field">
+      <label id="pace-label">Ritmo (kg por semana)</label>
+      <div class="seg" role="group" aria-labelledby="pace-label">
+        <button type="button">0,25</button>
+        <button type="button" class="on">0,5</button>
+        <button type="button">0,75</button>
+      </div>
+    </div>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="plan-save">Guardar plan</button>
+  </nav>
+</main>
+
+<!-- ============ PROGRESO ============ -->
+<main data-screen="progreso" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Progreso</div>
+  </header>
+  <section class="balance" aria-label="Peso actual">
+    <div class="label">Peso actual</div>
+    <div class="figure">88,7<span class="unit">kg</span></div>
+    <p class="of">Objetivo 82 kg · faltan 6,7 kg (≈ 13 semanas)</p>
+  </section>
+  <dl class="summary">
+    <div><dt>Cambio desde el 18 nov</dt><dd>−2,2 kg</dd></div>
+    <div><dt>Promedio semanal</dt><dd>−0,51 kg</dd></div>
+    <div><dt>Cintura</dt><dd>99 cm · −2 cm</dd></div>
+  </dl>
+  <div class="trend" role="img" aria-label="Peso de 90,9 kg el 18 de noviembre a 88,7 kg el 18 de diciembre; objetivo 82 kg">
+    <div class="trend-head"><span>Peso</span><span>18 nov – 18 dic</span></div>
+    <svg viewBox="0 0 320 150" aria-hidden="true">
+      <line x1="36" y1="16" x2="300" y2="16" stroke="#2E2E2E"/>
+      <line x1="36" y1="52" x2="300" y2="52" stroke="#2E2E2E"/>
+      <line x1="36" y1="88" x2="300" y2="88" stroke="#2E2E2E"/>
+      <line x1="36" y1="124" x2="300" y2="124" stroke="#2E2E2E"/>
+      <text x="28" y="20" text-anchor="end">91</text>
+      <text x="28" y="56" text-anchor="end">88</text>
+      <text x="28" y="92" text-anchor="end">85</text>
+      <text x="28" y="128" text-anchor="end">82</text>
+      <line x1="36" y1="124" x2="300" y2="124" stroke="#A3A3A3" stroke-dasharray="4 4"/>
+      <text x="36" y="116">Objetivo 82 kg</text>
+      <polyline points="40,17.2 105,24.4 170,30.4 235,37.6 300,43.6" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="40" cy="17.2" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="105" cy="24.4" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="170" cy="30.4" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="235" cy="37.6" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="300" cy="43.6" r="4" fill="#FFFFFF"/>
+    </svg>
+    <div class="trend-dates"><span>18 nov</span><span>18 dic</span></div>
+  </div>
+  <div class="ledger-head" aria-hidden="true"><span>Mediciones</span><span>Peso · cintura</span></div>
+  <div class="measures">
+    <div class="measure"><div><div class="date">18 dic</div><div class="meta">Hoy</div></div><div class="vals"><div class="weight">88,7 kg</div><div class="waist">Cintura 99 cm</div></div></div>
+    <div class="measure"><div><div class="date">9 dic</div><div class="meta">Semana 4</div></div><div class="vals"><div class="weight">89,2 kg</div><div class="waist">Cintura 99,5 cm</div></div></div>
+    <div class="measure"><div><div class="date">2 dic</div><div class="meta">Semana 3</div></div><div class="vals"><div class="weight">89,8 kg</div><div class="waist">Cintura 100 cm</div></div></div>
+    <div class="measure"><div><div class="date">25 nov</div><div class="meta">Semana 2</div></div><div class="vals"><div class="weight">90,3 kg</div><div class="waist">Cintura 100,5 cm</div></div></div>
+    <div class="measure"><div><div class="date">18 nov</div><div class="meta">Inicio</div></div><div class="vals"><div class="weight">90,9 kg</div><div class="waist">Cintura 101 cm</div></div></div>
+  </div>
+  <h2 class="subhead">Nueva medición</h2>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label for="m-date">Fecha</label>
+      <div class="input"><input id="m-date" type="date" value="2026-12-18"></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="m-weight">Peso</label><div class="input"><input id="m-weight" inputmode="decimal" value="88,7"><span class="suffix">kg</span></div></div>
+      <div class="field"><label for="m-waist">Cintura</label><div class="input"><input id="m-waist" inputmode="decimal" value="99"><span class="suffix">cm</span></div></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="m-neck">Cuello</label><div class="input"><input id="m-neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="m-hip">Cadera</label><div class="input"><input id="m-hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div></div>
+    </div>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="measure-save">Guardar medición</button>
+  </nav>
+</main>
+
+<script>
+/* prototype behaviour only — the Leptos UI owns the real logic */
+const fmt = n => new Intl.NumberFormat('es-CO').format(Math.round(n)).replace('-', '−');
+const goal = 2000, eaten = 865;
+const draft = [
+  { name: 'Arroz con pollo', g: 300, kcal: 450, p: 27, c: 54, f: 12 },
+  { name: 'Tajadas de maduro', g: 80, kcal: 190, p: 1, c: 38, f: 5 },
+  { name: 'Ensalada de repollo', g: 60, kcal: 25, p: 1, c: 5, f: 0 },
+].map(i => ({ ...i, g0: i.g }));
+
+function renderItems() {
+  const host = document.querySelector('[data-bind="items"]');
+  host.innerHTML = draft.map((i, n) => {
+    const k = i.kcal * i.g / i.g0, changed = i.g !== i.g0;
+    return `<div class="item${changed ? ' changed' : ''}">
+      <div><div class="name">${i.name}</div><div class="macro">P ${fmt(i.p*i.g/i.g0)} · C ${fmt(i.c*i.g/i.g0)} · G ${fmt(i.f*i.g/i.g0)} g</div></div>
+      <label class="grams"><span class="visually-hidden">Gramos de ${i.name}</span><input inputmode="numeric" value="${i.g}" data-i="${n}"><span>g</span></label>
+      <div class="kcal">${fmt(k)}</div></div>`;
+  }).join('');
+  const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0);
+  document.querySelector('[data-bind="debit"]').textContent = '−' + fmt(debit);
+  document.querySelector('[data-bind="after"]').textContent = fmt(goal - eaten - debit);
+  document.querySelector('[data-bind="hint"]').textContent = draft.some(i => i.g !== i.g0)
+    ? 'Los valores en naranja son tus correcciones; se aplican al guardar.' : 'Estimación de Gemini. Puedes corregirla.';
+}
+document.addEventListener('change', e => {
+  const n = e.target.dataset.i; if (n === undefined) return;
+  draft[n].g = Math.max(0, parseInt(e.target.value, 10) || 0); renderItems();
+});
+
+function show() {
+  const id = (location.hash || '#hoy').slice(1);
+  document.querySelectorAll('[data-screen]').forEach(s => s.classList.toggle('active', s.dataset.screen === id));
+  if (id === 'revisar') renderItems();
+  if (id === 'analizando' && !location.search.includes('static')) setTimeout(() => { if (location.hash === '#analizando') location.hash = 'revisar'; }, 2200);
+  if (id === 'analizando-texto' && !location.search.includes('static')) setTimeout(() => { if (location.hash === '#analizando-texto') location.hash = 'revisar-texto'; }, 2200);
+  window.scrollTo(0, 0);
+}
+addEventListener('hashchange', show); show();
+
+document.addEventListener('click', e => {
+  const seg = e.target.closest('.seg button');
+  if (seg) { seg.parentElement.querySelectorAll('button').forEach(x => x.classList.remove('on')); seg.classList.add('on'); }
+  const a = e.target.closest('[data-action]'); if (!a) return;
+  if (a.dataset.action === 'reveal') { const k = document.getElementById('key'); k.type = k.type === 'password' ? 'text' : 'password'; a.textContent = k.type === 'password' ? 'Mostrar' : 'Ocultar'; }
+  if (a.dataset.action === 'plan-save') location.hash = 'hoy';
+  if (a.dataset.action === 'measure-save') location.hash = 'progreso';
+  if (a.dataset.action === 'text-analyze') location.hash = 'analizando-texto';
+  if (a.dataset.action === 'check-update') { a.textContent = 'Estás al día'; }
+  if (a.dataset.action === 'dismiss-update' || a.dataset.action === 'do-update') location.hash = 'hoy';
+  if (a.dataset.action === 'save') {
+    const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0), left = goal - eaten - debit;
+    const li = document.createElement('li');
+    li.innerHTML = `<a class="line landing" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">19:30</div><div class="foods">${draft.map(i => i.name).join(', ')}</div></div><div class="amounts"><div class="debit">−${fmt(debit)}</div><div class="after">${fmt(left)} <small>quedan</small></div></div></a>`;
+    const ledger = document.querySelector('[data-bind="ledger"]');
+    ledger.querySelector('li:last-child small').textContent = 'quedaban';
+    ledger.append(li);
+    document.querySelector('[data-bind="balance"]').textContent = fmt(left);
+    document.querySelector('[data-bind="eaten"]').textContent = fmt(eaten + debit);
+    document.querySelector('[data-bind="foot"]').textContent = 'La próxima comida saldrá de ' + fmt(left);
+    location.hash = 'hoy';
+  }
+  if (a.dataset.action === 'delete') location.hash = 'hoy';
+  if (a.dataset.action === 'settings-save') location.hash = 'hoy';
+});
+</script>
+</body>
+</html>

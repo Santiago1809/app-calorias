@@ -1509,7 +1509,7 @@ pub const BARCODE_PHOTO_SIDE: u32 = 2048;
 pub const BARCODE_JPEG_QUALITY: f64 = 0.85;
 pub const BARCODE_AMOUNT_MAX_G: f64 = 5000.0;
 pub const BARCODE_DEFAULT_GRAMS: f64 = 100.0;
-pub const MANUAL_NAME_MAX_CHARS: usize = 120;
+pub const MANUAL_NAME_MAX_CHARS: usize = 200;
 pub const MANUAL_KCAL_MAX: f64 = 950.0;
 pub const MANUAL_MACRO_MAX: f64 = 100.0;
 pub const MANUAL_SERVING_MAX: f64 = 2000.0;
@@ -1556,7 +1556,7 @@ pub const BARCODE_LENGTH_ERROR: &str = "El código de barras debe tener 8, 12, 1
 pub const BARCODE_CHECK_ERROR: &str = "El dígito verificador del código de barras no es válido.";
 pub const MANUAL_NAME_EMPTY: &str = "Escribe el nombre del producto.";
 pub const MANUAL_NAME_LONG: &str =
-    "El nombre del producto no puede superar los 120 caracteres.";
+    "El nombre del producto no puede superar los 200 caracteres.";
 pub const MANUAL_NAME_CONTROL: &str = "El nombre del producto contiene caracteres no válidos.";
 pub const MANUAL_KCAL_REQUIRED: &str = "Las calorías por 100 g son obligatorias.";
 pub const MANUAL_KCAL_RANGE: &str = "Las calorías por 100 g deben estar entre 0 y 950.";
@@ -1965,6 +1965,177 @@ pub fn manual_field_error(errors: &[(ManualField, String)], field: ManualField) 
 
 pub fn can_start_barcode_action(busy: bool) -> bool {
     !busy
+}
+
+// ---------- live barcode scanner (S11) ----------
+
+pub const SCANNER_TIMEOUT_MS: u64 = 8_000;
+pub const SCANNER_POLL_MS: u32 = 250;
+pub const SCANNER_FRAME_MIN_INTERVAL_MS: u64 = 500;
+pub const SCANNER_FRAME_SIDE: u32 = 1024;
+pub const SCANNER_FRAME_JPEG_QUALITY: f64 = 0.8;
+pub const SCANNER_BARCODE_FORMATS: [&str; 4] = ["ean_13", "ean_8", "upc_a", "upc_e"];
+
+pub const SCAN_HINT_LIVE: &str = "Apunta al código de barras del producto";
+pub const SCAN_HINT_STATIC: &str = BARCODE_SCAN_HINT;
+pub const SCAN_HINT_REQUESTING: &str = "Abriendo la cámara…";
+pub const SCAN_TORCH_LABEL: &str = "Linterna";
+pub const SCAN_FAILED_UNKNOWN: &str =
+    "No pude abrir la cámara en vivo. Usa la foto del código.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScannerFailReason {
+    Denied,
+    NoCamera,
+    Timeout,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScannerState {
+    Idle,
+    Requesting,
+    Live,
+    Detected,
+    Failed(ScannerFailReason),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScannerEvent {
+    Start,
+    StreamReady,
+    StreamFailed(ScannerFailReason),
+    Detected,
+    Stop,
+}
+
+/// Pure scanner state machine. `None` means the event is ignored in that state.
+pub fn scanner_step(state: ScannerState, event: ScannerEvent) -> Option<ScannerState> {
+    use ScannerEvent as Ev;
+    use ScannerState as St;
+    match (state, event) {
+        (St::Idle, Ev::Start) | (St::Failed(_), Ev::Start) | (St::Detected, Ev::Start) => {
+            Some(St::Requesting)
+        }
+        (St::Requesting, Ev::StreamReady) => Some(St::Live),
+        (St::Requesting, Ev::StreamFailed(r)) | (St::Live, Ev::StreamFailed(r)) => {
+            Some(St::Failed(r))
+        }
+        (St::Live, Ev::Detected) => Some(St::Detected),
+        (St::Idle, Ev::Stop) => None,
+        (_, Ev::Stop) => Some(St::Idle),
+        _ => None,
+    }
+}
+
+pub fn scan_hint(state: ScannerState) -> &'static str {
+    match state {
+        ScannerState::Live => SCAN_HINT_LIVE,
+        ScannerState::Requesting => SCAN_HINT_REQUESTING,
+        ScannerState::Idle | ScannerState::Detected | ScannerState::Failed(_) => SCAN_HINT_STATIC,
+    }
+}
+
+pub fn scanner_failure_message(reason: ScannerFailReason) -> &'static str {
+    match reason {
+        ScannerFailReason::Denied => {
+            "No pude abrir la cámara en vivo: falta permiso de cámara. Usa la foto del código."
+        }
+        ScannerFailReason::NoCamera => {
+            "No pude abrir la cámara en vivo: no encontré una cámara. Usa la foto del código."
+        }
+        ScannerFailReason::Timeout => {
+            "No pude abrir la cámara en vivo: tardó demasiado. Usa la foto del código."
+        }
+        ScannerFailReason::Unsupported => {
+            "No pude abrir la cámara en vivo: no está disponible aquí. Usa la foto del código."
+        }
+        ScannerFailReason::Unknown => SCAN_FAILED_UNKNOWN,
+    }
+}
+
+pub fn classify_scan_error(name: &str, message: &str) -> ScannerFailReason {
+    let name = name.trim().to_ascii_lowercase();
+    match name.as_str() {
+        "notallowederror" | "permissiondeniederror" | "securityerror" => {
+            ScannerFailReason::Denied
+        }
+        "notfounderror" | "devicesnotfounderror" | "overconstrainederror" => {
+            ScannerFailReason::NoCamera
+        }
+        "notsupportederror" => ScannerFailReason::Unsupported,
+        "timeouterror" => ScannerFailReason::Timeout,
+        _ => {
+            let msg = message.to_ascii_lowercase();
+            if msg.contains("permission") || msg.contains("denied") {
+                ScannerFailReason::Denied
+            } else if msg.contains("not found") || msg.contains("no camera") {
+                ScannerFailReason::NoCamera
+            } else if msg.contains("timed out") || msg.contains("timeout") {
+                ScannerFailReason::Timeout
+            } else if msg.contains("not supported") {
+                ScannerFailReason::Unsupported
+            } else {
+                ScannerFailReason::Unknown
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetectMethod {
+    BarcodeDetector,
+    FrameUpload,
+}
+
+pub fn barcode_detector_usable(has_api: bool, supported_formats: &[String]) -> bool {
+    has_api
+        && SCANNER_BARCODE_FORMATS
+            .iter()
+            .all(|required| supported_formats.iter().any(|f| f == required))
+}
+
+pub fn choose_detect_method(has_api: bool, supported_formats: &[String]) -> DetectMethod {
+    if barcode_detector_usable(has_api, supported_formats) {
+        DetectMethod::BarcodeDetector
+    } else {
+        DetectMethod::FrameUpload
+    }
+}
+
+pub fn can_send_frame(
+    state: ScannerState,
+    in_flight: bool,
+    last_sent_ms: Option<u64>,
+    now_ms: u64,
+) -> bool {
+    if state != ScannerState::Live || in_flight {
+        return false;
+    }
+    match last_sent_ms {
+        None => true,
+        Some(last) => {
+            now_ms < last || now_ms.saturating_sub(last) >= SCANNER_FRAME_MIN_INTERVAL_MS
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScanCodeOutcome {
+    Accept(String),
+    IgnoreInvalid,
+    IgnoreDuplicate,
+}
+
+pub fn accept_scanned_code(last_accepted: Option<&str>, raw: &str) -> ScanCodeOutcome {
+    match validate_barcode_input(raw) {
+        Err(_) => ScanCodeOutcome::IgnoreInvalid,
+        Ok(code) => match last_accepted {
+            Some(prev) if prev == code => ScanCodeOutcome::IgnoreDuplicate,
+            _ => ScanCodeOutcome::Accept(code),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -3258,7 +3429,7 @@ mod tests {
         let long_brand = "M".repeat(500);
         let combined = product_food_name("Nombre", Some(&long_brand));
         assert!(combined.starts_with("Nombre (MMMM"));
-        assert!(combined.chars().count() <= 120 + 3 + 120);
+        assert!(combined.chars().count() <= MANUAL_NAME_MAX_CHARS + 3 + MANUAL_NAME_MAX_CHARS);
         assert!(!combined.chars().any(char::is_control));
     }
 
@@ -3327,15 +3498,15 @@ mod tests {
             ManualField::Name,
             MANUAL_NAME_EMPTY,
         );
-        let long_name = "A".repeat(121);
+        let long_name = "A".repeat(201);
         assert_err(
             ManualFormValues { name: long_name, kcal: "10".into(), ..Default::default() },
             ManualField::Name,
             MANUAL_NAME_LONG,
         );
-        let exactly_120 = "A".repeat(120);
+        let exactly_200 = "A".repeat(200);
         assert!(validate_manual_product(&ManualFormValues {
-            name: exactly_120,
+            name: exactly_200,
             kcal: "10".into(),
             ..Default::default()
         })
@@ -3454,6 +3625,282 @@ mod tests {
         assert!(!can_start_barcode_action(true));
         assert!(label_is_incomplete(false));
         assert!(!label_is_incomplete(true));
+    }
+
+    // ---------- live scanner adversarial tests (S11 / T30) ----------
+
+    #[test]
+    fn scanner_accepts_only_legal_transitions() {
+        use ScannerEvent as Ev;
+        use ScannerState as St;
+        assert_eq!(scanner_step(St::Idle, Ev::Start), Some(St::Requesting));
+        assert_eq!(scanner_step(St::Requesting, Ev::StreamReady), Some(St::Live));
+        assert_eq!(scanner_step(St::Live, Ev::Detected), Some(St::Detected));
+        assert_eq!(
+            scanner_step(St::Requesting, Ev::StreamFailed(ScannerFailReason::Denied)),
+            Some(St::Failed(ScannerFailReason::Denied))
+        );
+        assert_eq!(
+            scanner_step(St::Live, Ev::StreamFailed(ScannerFailReason::NoCamera)),
+            Some(St::Failed(ScannerFailReason::NoCamera))
+        );
+        assert_eq!(scanner_step(St::Live, Ev::Stop), Some(St::Idle));
+        assert_eq!(scanner_step(St::Requesting, Ev::Stop), Some(St::Idle));
+        assert_eq!(scanner_step(St::Detected, Ev::Stop), Some(St::Idle));
+        assert_eq!(scanner_step(St::Detected, Ev::Start), Some(St::Requesting));
+        assert_eq!(
+            scanner_step(St::Failed(ScannerFailReason::Timeout), Ev::Start),
+            Some(St::Requesting)
+        );
+    }
+
+    #[test]
+    fn scanner_ignores_invalid_events_and_double_start() {
+        use ScannerEvent as Ev;
+        use ScannerState as St;
+        let failed = St::Failed(ScannerFailReason::Unsupported);
+        // Un stream que llega tarde no revive una máquina detenida o fallida.
+        assert_eq!(scanner_step(St::Idle, Ev::StreamReady), None);
+        assert_eq!(scanner_step(St::Idle, Ev::Detected), None);
+        assert_eq!(
+            scanner_step(St::Idle, Ev::StreamFailed(ScannerFailReason::Unknown)),
+            None
+        );
+        assert_eq!(scanner_step(St::Idle, Ev::Stop), None);
+        assert_eq!(scanner_step(failed, Ev::StreamReady), None);
+        assert_eq!(scanner_step(failed, Ev::Detected), None);
+        assert_eq!(scanner_step(failed, Ev::Stop), Some(St::Idle));
+        // Doble inicio / inicio mientras vive: no debe abrir un segundo stream.
+        assert_eq!(scanner_step(St::Requesting, Ev::Start), None);
+        assert_eq!(scanner_step(St::Live, Ev::Start), None);
+        assert_eq!(scanner_step(St::Detected, Ev::StreamReady), None);
+        assert_eq!(scanner_step(St::Detected, Ev::Detected), None);
+        assert_eq!(
+            scanner_step(St::Detected, Ev::StreamFailed(ScannerFailReason::Unknown)),
+            None
+        );
+        // Detección después de cancelar o mientras se solicita cámara.
+        assert_eq!(scanner_step(St::Requesting, Ev::Detected), None);
+        assert_eq!(scanner_step(failed, Ev::Detected), None);
+        // Fallar dos veces no cambia la razón ni se acepta StreamReady en vivo.
+        assert_eq!(scanner_step(St::Live, Ev::StreamReady), None);
+        assert_eq!(
+            scanner_step(failed, Ev::StreamFailed(ScannerFailReason::Timeout)),
+            None
+        );
+    }
+
+    #[test]
+    fn scanner_hint_matches_camera_liveness() {
+        use ScannerState as St;
+        assert_eq!(scan_hint(St::Live), SCAN_HINT_LIVE);
+        assert_eq!(scan_hint(St::Live), "Apunta al código de barras del producto");
+        for state in [
+            St::Idle,
+            St::Requesting,
+            St::Detected,
+            St::Failed(ScannerFailReason::Denied),
+            St::Failed(ScannerFailReason::Unknown),
+        ] {
+            assert_ne!(scan_hint(state), SCAN_HINT_LIVE);
+        }
+        assert_eq!(scan_hint(St::Requesting), SCAN_HINT_REQUESTING);
+        assert_eq!(scan_hint(St::Idle), "Apunta al código y toma la foto");
+        assert_eq!(scan_hint(St::Detected), SCAN_HINT_STATIC);
+        assert_eq!(scan_hint(St::Failed(ScannerFailReason::Timeout)), SCAN_HINT_STATIC);
+    }
+
+    #[test]
+    fn frame_gate_requires_live_idle_slot_and_interval() {
+        use ScannerState as St;
+        // Solo en vivo.
+        assert!(!can_send_frame(St::Idle, false, None, 0));
+        assert!(!can_send_frame(St::Requesting, false, None, 10_000));
+        assert!(!can_send_frame(St::Detected, false, None, 10_000));
+        assert!(!can_send_frame(St::Failed(ScannerFailReason::Denied), false, None, 10_000));
+        // Primero siempre (en vivo) sin cuadro en vuelo.
+        assert!(can_send_frame(St::Live, false, None, 0));
+        assert!(!can_send_frame(St::Live, true, None, 0));
+        // Un cuadro en vuelo bloquea aunque haya pasado el intervalo.
+        assert!(!can_send_frame(St::Live, true, Some(1_000), 50_000));
+        // Intervalo mínimo ~2/s.
+        assert!(!can_send_frame(St::Live, false, Some(1_000), 1_000));
+        assert!(!can_send_frame(St::Live, false, Some(1_000), 1_499));
+        assert!(can_send_frame(St::Live, false, Some(1_000), 1_500));
+        assert!(can_send_frame(St::Live, false, Some(1_000), 1_501));
+        // Reloj hacia atrás: no se queda bloqueado para siempre.
+        assert!(can_send_frame(St::Live, false, Some(5_000), 4_000));
+        assert!(can_send_frame(St::Live, false, Some(5_000), 0));
+        // Nunca satura ni entra en pánico con extremos.
+        assert!(can_send_frame(St::Live, false, Some(u64::MAX), 0));
+        assert!(can_send_frame(St::Live, false, Some(0), u64::MAX));
+    }
+
+    #[test]
+    fn detection_method_requires_detector_and_all_formats() {
+        let all: Vec<String> = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(barcode_detector_usable(true, &all));
+        assert_eq!(choose_detect_method(true, &all), DetectMethod::BarcodeDetector);
+        // Sin API o sin alguno de los formatos obligatorios: se cae a cuadros.
+        assert_eq!(choose_detect_method(false, &all), DetectMethod::FrameUpload);
+        for missing in ["ean_13", "ean_8", "upc_a", "upc_e"] {
+            let partial: Vec<String> = all
+                .iter()
+                .filter(|f| f.as_str() != missing)
+                .cloned()
+                .collect();
+            assert!(!barcode_detector_usable(true, &partial), "falta {missing}");
+            assert_eq!(choose_detect_method(true, &partial), DetectMethod::FrameUpload);
+        }
+        assert_eq!(choose_detect_method(true, &[]), DetectMethod::FrameUpload);
+        assert_eq!(choose_detect_method(false, &[]), DetectMethod::FrameUpload);
+        // Una API hostil con mayúsculas o basura no habilita el detector nativo.
+        let hostile: Vec<String> = vec!["EAN_13".into(), "ean_8".into(), "upc_a".into(), "upc_e".into()];
+        assert_eq!(choose_detect_method(true, &hostile), DetectMethod::FrameUpload);
+    }
+
+    #[test]
+    fn failure_copy_covers_each_reason_and_unknown() {
+        let cases = [
+            (ScannerFailReason::Denied, "permiso"),
+            (ScannerFailReason::NoCamera, "cámara"),
+            (ScannerFailReason::Timeout, "tardó"),
+            (ScannerFailReason::Unsupported, "disponible"),
+            (ScannerFailReason::Unknown, "No pude abrir la cámara en vivo"),
+        ];
+        for (reason, needle) in cases {
+            let msg = scanner_failure_message(reason);
+            assert!(msg.contains(needle), "{reason:?}: {msg}");
+            assert!(msg.contains("Usa la foto del código."), "{reason:?}: {msg}");
+        }
+        assert_eq!(
+            scanner_failure_message(ScannerFailReason::Unknown),
+            "No pude abrir la cámara en vivo. Usa la foto del código."
+        );
+    }
+
+    #[test]
+    fn error_classification_maps_known_and_hostile_names() {
+        assert_eq!(classify_scan_error("NotAllowedError", ""), ScannerFailReason::Denied);
+        assert_eq!(classify_scan_error(" PermissionDeniedError ", ""), ScannerFailReason::Denied);
+        assert_eq!(classify_scan_error("NotFoundError", ""), ScannerFailReason::NoCamera);
+        assert_eq!(classify_scan_error("DevicesNotFoundError", ""), ScannerFailReason::NoCamera);
+        assert_eq!(classify_scan_error("OverconstrainedError", ""), ScannerFailReason::NoCamera);
+        assert_eq!(classify_scan_error("NotSupportedError", ""), ScannerFailReason::Unsupported);
+        assert_eq!(classify_scan_error("TimeoutError", ""), ScannerFailReason::Timeout);
+        // Nombres desconocidos o vacíos caen a Unknown; el mensaje puede orientar.
+        assert_eq!(classify_scan_error("", ""), ScannerFailReason::Unknown);
+        assert_eq!(classify_scan_error("WeirdError", "algo raro"), ScannerFailReason::Unknown);
+        assert_eq!(classify_scan_error("???", "!!!"), ScannerFailReason::Unknown);
+        assert_eq!(classify_scan_error("Other", "Permission denied"), ScannerFailReason::Denied);
+        assert_eq!(classify_scan_error("Other", "Requested device not found"), ScannerFailReason::NoCamera);
+        assert_eq!(classify_scan_error("Other", "Operation timed out"), ScannerFailReason::Timeout);
+        assert_eq!(classify_scan_error("Other", "not supported"), ScannerFailReason::Unsupported);
+    }
+
+    #[test]
+    fn scanned_codes_ignore_invalid_and_repeated_codes() {
+        // Válido EAN-13 (Nutella) y UPC-A que se normaliza a EAN-13 con 0.
+        assert_eq!(
+            accept_scanned_code(None, "3017620422003"),
+            ScanCodeOutcome::Accept("3017620422003".into())
+        );
+        assert_eq!(
+            accept_scanned_code(None, " 3017-6204 22003 "),
+            ScanCodeOutcome::Accept("3017620422003".into())
+        );
+        assert_eq!(
+            accept_scanned_code(None, "036000291452"),
+            ScanCodeOutcome::Accept("0036000291452".into())
+        );
+        // El mismo código dos veces seguidas: la segunda no se reenvía.
+        assert_eq!(
+            accept_scanned_code(Some("3017620422003"), "3017620422003"),
+            ScanCodeOutcome::IgnoreDuplicate
+        );
+        assert_eq!(
+            accept_scanned_code(Some("0036000291452"), "036000291452"),
+            ScanCodeOutcome::IgnoreDuplicate
+        );
+        // Otro código válido distinto sí entra.
+        assert_eq!(
+            accept_scanned_code(Some("3017620422003"), "7702004003508"),
+            ScanCodeOutcome::Accept("7702004003508".into())
+        );
+        // Inválidos: vacío, dígito verificador mal, longitud rara, basura.
+        for bad in [
+            "",
+            "   ",
+            "3017620422004",
+            "301762042200",
+            "30176204220031",
+            "1234567",
+            "123456789",
+            "036000291453",
+            "abc",
+            "3017O20422003",
+            "3017620422003\0",
+        ] {
+            assert_eq!(
+                accept_scanned_code(Some("3017620422003"), bad),
+                ScanCodeOutcome::IgnoreInvalid,
+                "{bad:?}"
+            );
+            assert_eq!(accept_scanned_code(None, bad), ScanCodeOutcome::IgnoreInvalid, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn product_names_of_all_supported_lengths_are_kept_without_unsafe_characters() {
+        assert_eq!(product_food_name("A", None), "A");
+        let n120 = "B".repeat(120);
+        assert_eq!(product_food_name(&n120, None), n120);
+        let n200 = "C".repeat(200);
+        assert_eq!(product_food_name(&n200, None), n200);
+        let n201 = "D".repeat(201);
+        assert_eq!(product_food_name(&n201, None), "D".repeat(200));
+
+        assert_eq!(
+            product_food_name("Nombre\ncon\tsaltos", None),
+            "Nombreconsaltos"
+        );
+        let word = "E".repeat(150);
+        assert_eq!(product_food_name(&word, None), word);
+        let emoji = "🍫🥛".repeat(60);
+        assert_eq!(product_food_name(&emoji, None), emoji);
+        assert_eq!(emoji.chars().count(), 120);
+        assert!(!product_food_name("Malo\u{0000}Nombre", None).contains('\u{0000}'));
+    }
+
+    #[test]
+    fn manual_name_form_accepts_up_to_200_and_rejects_201_and_controls() {
+        for valid in ["A", &"B".repeat(120), &"C".repeat(200), "🍫🥛"] {
+            let values = ManualFormValues {
+                name: valid.into(),
+                kcal: "10".into(),
+                ..Default::default()
+            };
+            assert!(validate_manual_product(&values).is_ok(), "{valid:?} should pass");
+        }
+        for (invalid, expected) in [
+            ("D".repeat(201), MANUAL_NAME_LONG),
+            ("A\nB".into(), MANUAL_NAME_CONTROL),
+            ("A\u{0007}B".into(), MANUAL_NAME_CONTROL),
+        ] {
+            let values = ManualFormValues {
+                name: invalid,
+                kcal: "10".into(),
+                ..Default::default()
+            };
+            let errors = validate_manual_product(&values).unwrap_err();
+            assert!(
+                errors.iter().any(|(field, msg)| *field == ManualField::Name && msg == expected),
+                "expected {expected:?}"
+            );
+        }
     }
 
 }

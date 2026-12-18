@@ -14,7 +14,7 @@ use crate::domain::Nutrients;
 
 const BASE_URL: &str = "https://world.openfoodfacts.org/api/v2/product";
 const FIELDS: &str =
-    "code,product_name,product_name_es,brands,quantity,serving_size,serving_quantity,nutriments";
+    "code,product_name,product_name_es,brands,quantity,serving_size,serving_quantity,nutriments,image_front_small_url,image_front_url";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -126,6 +126,7 @@ pub fn parse_product_response(
     let per_100g = parse_nutrition(nutriments);
     let serving_g = parse_serving_quantity(product.get("serving_quantity"));
     let package_g = parse_package_g(product.get("quantity"));
+    let image_url = parse_image_url(product);
 
     let product = Product {
         barcode: barcode.as_str().to_string(),
@@ -134,8 +135,20 @@ pub fn parse_product_response(
         per_100g,
         serving_g,
         package_g,
+        image_url,
     };
     Ok(LookupOutcome::from_product(product))
+}
+
+fn parse_image_url(product: &Map<String, Value>) -> Option<String> {
+    for key in ["image_front_small_url", "image_front_url"] {
+        if let Some(url) = product.get(key).and_then(Value::as_str)
+            && crate::product_image::is_valid_product_image_url(url)
+        {
+            return Some(url.to_string());
+        }
+    }
+    None
 }
 
 fn pick_name(product: &Map<String, Value>) -> Option<String> {
@@ -423,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn names_are_sanitized_trimmed_and_limited_to_120_characters() {
+    fn names_are_sanitized_trimmed_and_limited_to_200_characters() {
         let response = body(json!({
             "product_name_es": "\u{0000}  Jugo\u{0007} de naranja\n  ",
             "nutriments": { "energy-kcal_100g": 45 }
@@ -443,8 +456,8 @@ mod tests {
         else {
             panic!("expected Found");
         };
-        assert_eq!(product.name.chars().count(), 120);
-        assert_eq!(product.name, "x".repeat(120));
+        assert_eq!(product.name.chars().count(), 200);
+        assert_eq!(product.name, "x".repeat(200));
     }
 
     #[test]
@@ -541,10 +554,84 @@ mod tests {
     }
 
     #[test]
+    fn product_image_url_prefers_small_then_front_and_rejects_bad_hosts() {
+        let response = body(json!({
+            "product_name": "Producto",
+            "image_front_url": "https://static.openfoodfacts.org/images/front.jpg",
+            "image_front_small_url": "https://images.openfoodfacts.org/images/small.jpg",
+            "nutriments": { "energy-kcal_100g": 100 }
+        }));
+        let LookupOutcome::Found(product) = parse_product_response(&barcode(), &response).unwrap()
+        else {
+            panic!("expected Found");
+        };
+        assert_eq!(
+            product.image_url.as_deref(),
+            Some("https://images.openfoodfacts.org/images/small.jpg")
+        );
+
+        let response = body(json!({
+            "product_name": "Producto",
+            "image_front_url": "https://static.openfoodfacts.org/images/front.jpg",
+            "nutriments": { "energy-kcal_100g": 100 }
+        }));
+        let LookupOutcome::Found(product) = parse_product_response(&barcode(), &response).unwrap()
+        else {
+            panic!("expected Found");
+        };
+        assert_eq!(
+            product.image_url.as_deref(),
+            Some("https://static.openfoodfacts.org/images/front.jpg")
+        );
+
+        for bad in [
+            "https://images.openfoodfacts.org.evil.com/a.jpg",
+            "https://evil.com/images.openfoodfacts.org/a.jpg",
+            "https://evil@images.openfoodfacts.org/a.jpg",
+            "https://images.openfoodfacts.org:8443/a.jpg",
+            "http://images.openfoodfacts.org/a.jpg",
+            "https://images.openfoodfacts.org/a/../b.jpg",
+            &format!("https://images.openfoodfacts.org/{}", "a".repeat(300)),
+            "https://images.openfoodfacts.org/a.jpg\n",
+        ] {
+            let response = body(json!({
+                "product_name": "Producto",
+                "image_front_small_url": bad,
+                "image_front_url": "https://static.openfoodfacts.org/ok.jpg",
+                "nutriments": { "energy-kcal_100g": 100 }
+            }));
+            let LookupOutcome::Found(product) =
+                parse_product_response(&barcode(), &response).unwrap()
+            else {
+                panic!("expected Found");
+            };
+            assert_eq!(
+                product.image_url.as_deref(),
+                Some("https://static.openfoodfacts.org/ok.jpg"),
+                "{bad:?} should be rejected"
+            );
+        }
+
+        let response = body(json!({
+            "product_name": "Producto",
+            "image_front_small_url": "https://evil.com/a.jpg",
+            "image_front_url": "https://evil.com/b.jpg",
+            "nutriments": { "energy-kcal_100g": 100 }
+        }));
+        let LookupOutcome::Found(product) = parse_product_response(&barcode(), &response).unwrap()
+        else {
+            panic!("expected Found");
+        };
+        assert_eq!(product.image_url, None);
+    }
+
+    #[test]
     fn url_only_carries_code_and_fields_and_user_agent_is_generic() {
         let url = product_url(&barcode());
         assert!(url.starts_with("https://world.openfoodfacts.org/api/v2/product/3017620422003.json?fields="));
         assert!(url.contains("nutriments"));
+        assert!(url.contains("image_front_small_url"));
+        assert!(url.contains("image_front_url"));
         assert_eq!(
             USER_AGENT,
             format!("soma-calorias/{} (app personal)", env!("CARGO_PKG_VERSION"))

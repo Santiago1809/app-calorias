@@ -26,8 +26,13 @@ web-sys = { version = "0.3", features = [
     "HtmlElement",
     "HtmlImageElement",
     "HtmlInputElement",
+    "HtmlMediaElement",
     "HtmlSelectElement",
     "HtmlTextAreaElement",
+    "HtmlVideoElement",
+    "MediaStream",
+    "MediaStreamTrack",
+    "Navigator",
     "Node",
     "Window",
 ] }

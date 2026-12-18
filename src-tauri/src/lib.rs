@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use calorias_core::adapters::gemini::{GeminiRecognizer, LabelReading};
 use calorias_core::adapters::openfoodfacts::OpenFoodFactsLookup;
 use calorias_core::adapters::sqlite::MealLog;
-use calorias_core::barcode::ProductLookup;
+use calorias_core::barcode::{ProductLookup, CachedProductImage};
+use calorias_core::product_image::{fetch_product_image, is_valid_product_image_url};
 use calorias_core::barcode_decode::{DecodeError, decode_barcode_image as decode_barcode_bytes};
 use calorias_core::domain::{FoodItem, Meal, Nutrients};
 use calorias_core::plan::{Measurement, Profile};
@@ -22,6 +23,7 @@ use tauri::{Manager, State};
 
 use backend::{
     AnalyzeError, BarcodeLookupDto, CustomProductInput, PlanOverviewDto, RoutineLogDto,
+    attach_lookup_image, product_image_data_url,
     RoutineStateDto, SaveItemInput, barcode_dto_from_custom, barcode_dto_from_outcome,
     barcode_product_to_cache, build_custom_product, build_meal_items, build_plan_overview,
     build_routine_generation, build_routine_log_state, build_routine_record, build_routine_state,
@@ -498,6 +500,40 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+async fn resolve_product_image_data(
+    state: &AppState,
+    barcode: &calorias_core::barcode::Barcode,
+    image_url: Option<&str>,
+) -> Option<String> {
+    let now = now_unix_secs();
+    let cached = {
+        let log = match state.log.lock() {
+            Ok(log) => log,
+            Err(_) => return None,
+        };
+        log.cached_product_image(barcode).ok().flatten()
+    };
+    let is_fresh = cached.as_ref().is_some_and(|image| image.is_fresh(now));
+    let mut downloaded = None;
+    if !is_fresh
+        && let Some(url) = image_url.filter(|url| is_valid_product_image_url(url))
+        && let Some((mime, bytes)) = fetch_product_image(url).await
+    {
+        let image = CachedProductImage {
+            mime: mime.clone(),
+            bytes: bytes.clone(),
+            fetched_at_unix: now_unix_secs(),
+        };
+        if let Ok(mut log) = state.log.lock() {
+            let _ = log.cache_product_image(barcode, &image.mime, &image.bytes, image.fetched_at_unix);
+        }
+        downloaded = Some((mime, bytes));
+    }
+    let (mime, bytes) =
+        backend::pick_product_image(cached.as_ref(), now, downloaded)?;
+    product_image_data_url(&mime, &bytes)
+}
+
 #[tauri::command]
 async fn lookup_barcode(
     state: State<'_, AppState>,
@@ -513,19 +549,42 @@ async fn lookup_barcode(
         )
     };
     if let Some(dto) = resolve_stored_barcode_lookup(custom, cached.as_ref(), now) {
+        if dto.source == backend::BARCODE_SOURCE_CUSTOM {
+            return Ok(dto);
+        }
+        let mut dto = dto;
+        let image_url = cached.as_ref().and_then(|c| c.product.image_url.clone());
+        let image = resolve_product_image_data(&state, &barcode, image_url.as_deref()).await;
+        attach_lookup_image(&mut dto, image);
         return Ok(dto);
     }
     let lookup = OpenFoodFactsLookup::new();
     match lookup.lookup(&barcode).await {
         Ok(outcome) => {
+            let image_url = match &outcome {
+                calorias_core::barcode::LookupOutcome::Found(product)
+                | calorias_core::barcode::LookupOutcome::FoundWithoutNutrition(product) => {
+                    product.image_url.clone()
+                }
+                calorias_core::barcode::LookupOutcome::NotFound => None,
+            };
             if let Some(product) = barcode_product_to_cache(&outcome) {
                 let mut log = state.log.lock().map_err(|_| lock_err())?;
                 log.cache_product(&product, now_unix_secs())
                     .map_err(store_err)?;
             }
-            Ok(barcode_dto_from_outcome(outcome))
+            let mut dto = barcode_dto_from_outcome(outcome);
+            let image = resolve_product_image_data(&state, &barcode, image_url.as_deref()).await;
+            attach_lookup_image(&mut dto, image);
+            Ok(dto)
         }
-        Err(err) => resolve_failed_barcode_lookup(cached.as_ref(), err),
+        Err(err) => {
+            let mut dto = resolve_failed_barcode_lookup(cached.as_ref(), err)?;
+            let image_url = cached.as_ref().and_then(|c| c.product.image_url.clone());
+            let image = resolve_product_image_data(&state, &barcode, image_url.as_deref()).await;
+            attach_lookup_image(&mut dto, image);
+            Ok(dto)
+        }
     }
 }
 

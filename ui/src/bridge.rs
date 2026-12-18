@@ -208,6 +208,8 @@ pub struct BarcodeProductDto {
     pub per_100g: Option<NutrientsDto>,
     pub serving_g: Option<f64>,
     pub package_g: Option<f64>,
+    #[serde(default)]
+    pub image_data_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

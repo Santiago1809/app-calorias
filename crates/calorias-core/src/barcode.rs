@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{FoodItem, Nutrients};
 
-pub const PRODUCT_NAME_MAX_CHARS: usize = 120;
+pub const PRODUCT_NAME_MAX_CHARS: usize = 200;
 pub const KCAL_MAX_PER_100G: f64 = 950.0;
 pub const MACRO_MAX_G: f64 = 100.0;
 pub const SERVING_MAX_G: f64 = 2000.0;
@@ -123,6 +123,8 @@ pub struct Product {
     pub per_100g: Option<Nutrients>,
     pub serving_g: Option<f64>,
     pub package_g: Option<f64>,
+    #[serde(default)]
+    pub image_url: Option<String>,
 }
 
 impl Product {
@@ -156,6 +158,13 @@ impl Product {
         if self
             .package_g
             .is_some_and(|v| !(v.is_finite() && v > 0.0 && v <= PACKAGE_MAX_G))
+        {
+            return false;
+        }
+        if self
+            .image_url
+            .as_deref()
+            .is_some_and(|url| !crate::product_image::is_valid_product_image_url(url))
         {
             return false;
         }
@@ -202,6 +211,19 @@ pub struct CachedProduct {
 }
 
 impl CachedProduct {
+    pub fn is_fresh(&self, now_unix: i64) -> bool {
+        now_unix.saturating_sub(self.fetched_at_unix) < CACHE_MAX_AGE_SECS
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedProductImage {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub fetched_at_unix: i64,
+}
+
+impl CachedProductImage {
     pub fn is_fresh(&self, now_unix: i64) -> bool {
         now_unix.saturating_sub(self.fetched_at_unix) < CACHE_MAX_AGE_SECS
     }
@@ -304,6 +326,7 @@ mod tests {
             }),
             serving_g: Some(15.0),
             package_g: Some(400.0),
+            image_url: None,
         };
         assert!(product.is_valid());
         let item = product_to_food_item(&product, 30.0).unwrap();
@@ -327,6 +350,7 @@ mod tests {
             per_100g: None,
             serving_g: None,
             package_g: None,
+            image_url: None,
         };
         assert!(!product.has_nutrition());
         assert!(product_to_food_item(&product, 100.0).is_none());
@@ -342,6 +366,7 @@ mod tests {
                 per_100g: None,
                 serving_g: None,
                 package_g: None,
+                image_url: None,
             },
             fetched_at_unix: 1_000_000,
         };
@@ -365,6 +390,7 @@ mod tests {
             }),
             serving_g: Some(30.0),
             package_g: Some(500.0),
+            image_url: None,
         };
         assert!(base.is_valid());
 
@@ -377,7 +403,15 @@ mod tests {
         assert!(!bad.is_valid());
 
         let mut bad = base.clone();
-        bad.name = "x".repeat(121);
+        bad.name = "x".repeat(201);
+        assert!(!bad.is_valid());
+
+        let mut bad = base.clone();
+        bad.name = "x".repeat(200);
+        assert!(bad.is_valid());
+
+        let mut bad = base.clone();
+        bad.image_url = Some("https://evil.com/a.jpg".into());
         assert!(!bad.is_valid());
 
         let mut bad = base.clone();

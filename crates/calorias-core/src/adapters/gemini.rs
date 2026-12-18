@@ -1118,7 +1118,7 @@ mod tests {
 
         let body = label_body(json!({ "name": "x".repeat(500), "per_100g": null, "serving_g": null }));
         let label = parse_label_response(&body).unwrap();
-        assert_eq!(label.name.unwrap().chars().count(), 120);
+        assert_eq!(label.name.unwrap().chars().count(), 200);
 
         let body = label_body(json!({ "name": "\u{0001}\u{0002}", "per_100g": null, "serving_g": null }));
         assert_eq!(parse_label_response(&body).unwrap().name, None);

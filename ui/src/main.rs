@@ -1,10 +1,13 @@
 use leptos::html;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::{AnyView, IntoAny};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::{spawn_local, JsFuture};
 
 mod bridge;
 mod logic;
@@ -50,12 +53,16 @@ use logic::{
     validate_manual_product, ManualField, ManualFormValues, QuantityChoice,
     BARCODE_DEFAULT_GRAMS, BARCODE_JPEG_QUALITY, BARCODE_NUMBER_LABEL,
     BARCODE_NUMBER_TITLE, BARCODE_PHOTO_LABEL, BARCODE_PHOTO_SIDE, BARCODE_RETRY_LABEL,
-    BARCODE_SCAN_HINT, BARCODE_SCAN_TITLE, BARCODE_SEARCHING_BODY, BARCODE_SEARCHING_TITLE,
+    BARCODE_SCAN_TITLE, BARCODE_SEARCHING_BODY, BARCODE_SEARCHING_TITLE,
     BARCODE_SEARCH_LABEL, CAPTURE_BARCODE_LABEL, LABEL_PARTIAL_MESSAGE, LABEL_SCREEN_BODY,
     LABEL_SCREEN_TITLE, MANUAL_DELETE_CONFIRM_LABEL, MANUAL_DELETE_LABEL, MANUAL_SAVE_LABEL,
     MANUAL_TITLE, PRODUCT_CORRECT_LABEL, PRODUCT_LABEL_READ_LABEL, PRODUCT_NOT_FOUND_BODY,
     PRODUCT_NOT_FOUND_TITLE, PRODUCT_REVIEW_LABEL, PRODUCT_WITHOUT_NUTRITION_BODY,
     PRODUCT_WITHOUT_NUTRITION_TITLE, PRODUCT_WRITE_LABEL,
+    accept_scanned_code, choose_detect_method, classify_scan_error, can_send_frame, scan_hint,
+    scanner_failure_message, scanner_step, DetectMethod, ScanCodeOutcome, ScannerEvent,
+    ScannerFailReason, ScannerState, SCANNER_BARCODE_FORMATS, SCANNER_FRAME_JPEG_QUALITY,
+    SCANNER_FRAME_SIDE, SCANNER_POLL_MS, SCANNER_TIMEOUT_MS, SCAN_TORCH_LABEL,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -382,6 +389,10 @@ struct Ctx {
     bc_label_partial: RwSignal<bool>,
     bc_delete_armed: RwSignal<bool>,
     bc_seq: RwSignal<u64>,
+    bc_live: RwSignal<ScannerState>,
+    bc_scan_seq: RwSignal<u64>,
+    bc_torch: RwSignal<bool>,
+    bc_torch_available: RwSignal<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -3284,7 +3295,589 @@ fn next_bc_seq(ctx: Ctx) -> u64 {
     seq
 }
 
+// ---------- live barcode scanner (S11) ----------
+
+struct ScanSession {
+    stream: web_sys::MediaStream,
+    track: web_sys::MediaStreamTrack,
+    torch: bool,
+}
+
+thread_local! {
+    static SCAN_SESSION: RefCell<Option<ScanSession>> = const { RefCell::new(None) };
+    static SCAN_VIDEO: RefCell<Option<web_sys::HtmlVideoElement>> = const { RefCell::new(None) };
+}
+
+fn next_scan_seq(ctx: Ctx) -> u64 {
+    let seq = ctx.bc_scan_seq.get_untracked() + 1;
+    ctx.bc_scan_seq.set(seq);
+    seq
+}
+
+fn stop_stream(stream: &web_sys::MediaStream) {
+    let tracks = stream.get_tracks();
+    for i in 0..tracks.length() {
+        if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+            track.stop();
+        }
+    }
+}
+
+fn stop_stream_value(stream_val: &JsValue) {
+    if let Ok(stream) = stream_val.clone().dyn_into::<web_sys::MediaStream>() {
+        stop_stream(&stream);
+    }
+}
+
+fn release_scan_session() {
+    SCAN_SESSION.with(|cell| {
+        if let Some(session) = cell.borrow_mut().take() {
+            stop_stream(&session.stream);
+            session.track.stop();
+        }
+    });
+    SCAN_VIDEO.with(|cell| {
+        if let Some(video) = cell.borrow().as_ref() {
+            video.set_src_object(None);
+            let _ = video.pause();
+        }
+    });
+}
+
+fn stop_live_scan(ctx: Ctx) {
+    let next = scanner_step(ctx.bc_live.get_untracked(), ScannerEvent::Stop)
+        .unwrap_or(ScannerState::Idle);
+    next_scan_seq(ctx);
+    release_scan_session();
+    ctx.bc_torch.set(false);
+    ctx.bc_torch_available.set(false);
+    ctx.bc_live.set(next);
+}
+
+fn start_live_scan(ctx: Ctx) {
+    let Some(next) = scanner_step(ctx.bc_live.get_untracked(), ScannerEvent::Start) else {
+        return;
+    };
+    // Nunca debe quedar un stream anterior vivo si se reintenta.
+    release_scan_session();
+    ctx.bc_live.set(next);
+    ctx.bc_torch.set(false);
+    ctx.bc_torch_available.set(false);
+    let generation = next_scan_seq(ctx);
+    spawn_local(async move {
+        run_live_camera(ctx, generation).await;
+    });
+}
+
+fn fail_live_scan(ctx: Ctx, generation: u64, reason: ScannerFailReason) {
+    if ctx.bc_scan_seq.get_untracked() != generation {
+        return;
+    }
+    let Some(next) = scanner_step(
+        ctx.bc_live.get_untracked(),
+        ScannerEvent::StreamFailed(reason),
+    ) else {
+        return;
+    };
+    next_scan_seq(ctx);
+    release_scan_session();
+    ctx.bc_torch.set(false);
+    ctx.bc_torch_available.set(false);
+    ctx.bc_live.set(next);
+}
+
+fn scan_constraints() -> JsValue {
+    let video = js_sys::Object::new();
+    let facing_ideal = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &facing_ideal,
+        &JsValue::from_str("ideal"),
+        &JsValue::from_str("environment"),
+    );
+    let _ = js_sys::Reflect::set(&video, &JsValue::from_str("facingMode"), &facing_ideal);
+    let width = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&width, &JsValue::from_str("ideal"), &JsValue::from_f64(1280.0));
+    let _ = js_sys::Reflect::set(&video, &JsValue::from_str("width"), &width);
+    let height = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&height, &JsValue::from_str("ideal"), &JsValue::from_f64(720.0));
+    let _ = js_sys::Reflect::set(&video, &JsValue::from_str("height"), &height);
+    let constraints = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&constraints, &JsValue::from_str("video"), &video);
+    let _ = js_sys::Reflect::set(&constraints, &JsValue::from_str("audio"), &JsValue::FALSE);
+    constraints.into()
+}
+
+fn classify_js_scan_error(err: &JsValue) -> ScannerFailReason {
+    let name = js_sys::Reflect::get(err, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    let message = js_sys::Reflect::get(err, &JsValue::from_str("message"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    classify_scan_error(&name, &message)
+}
+
+async fn sleep_ms(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let cb: js_sys::Function = Closure::once_into_js(move || {
+            let _ = resolve.call0(&JsValue::UNDEFINED);
+        })
+        .unchecked_into();
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&cb, ms);
+        }
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
+fn attach_scan_video() {
+    let stream = SCAN_SESSION.with(|cell| cell.borrow().as_ref().map(|s| s.stream.clone()));
+    let Some(stream) = stream else {
+        return;
+    };
+    SCAN_VIDEO.with(|cell| {
+        if let Some(video) = cell.borrow().as_ref() {
+            video.set_src_object(Some(&stream));
+            let _ = video.play();
+        }
+    });
+}
+
+async fn barcode_detector_formats() -> Option<Vec<String>> {
+    let global = js_sys::global();
+    let ctor = js_sys::Reflect::get(&global, &JsValue::from_str("BarcodeDetector")).ok()?;
+    if !ctor.is_function() {
+        return None;
+    }
+    let func = js_sys::Reflect::get(&ctor, &JsValue::from_str("getSupportedFormats"))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    let promise = func
+        .call0(&ctor)
+        .ok()?
+        .dyn_into::<js_sys::Promise>()
+        .ok()?;
+    let result = JsFuture::from(promise).await.ok()?;
+    let arr: js_sys::Array = result.dyn_into().ok()?;
+    let mut formats = Vec::new();
+    for i in 0..arr.length() {
+        if let Some(format) = arr.get(i).as_string() {
+            formats.push(format);
+        }
+    }
+    Some(formats)
+}
+
+async fn detect_method() -> DetectMethod {
+    match barcode_detector_formats().await {
+        Some(formats) => choose_detect_method(true, &formats),
+        None => choose_detect_method(false, &[]),
+    }
+}
+
+fn barcode_detector_instance() -> Option<JsValue> {
+    let global = js_sys::global();
+    let ctor = js_sys::Reflect::get(&global, &JsValue::from_str("BarcodeDetector")).ok()?;
+    let ctor = ctor.dyn_into::<js_sys::Function>().ok()?;
+    let opts = js_sys::Object::new();
+    let formats = js_sys::Array::new();
+    for format in SCANNER_BARCODE_FORMATS {
+        formats.push(&JsValue::from_str(format));
+    }
+    js_sys::Reflect::set(&opts, &JsValue::from_str("formats"), &formats).ok()?;
+    let args = js_sys::Array::of1(&JsValue::from(opts));
+    js_sys::Reflect::construct(&ctor, &args).ok()
+}
+
+async fn run_live_camera(ctx: Ctx, generation: u64) {
+    let Some(window) = web_sys::window() else {
+        fail_live_scan(ctx, generation, ScannerFailReason::Unsupported);
+        return;
+    };
+    let nav = window.navigator();
+    let media_devices = match js_sys::Reflect::get(&nav, &JsValue::from_str("mediaDevices")) {
+        Ok(v) if !v.is_undefined() && !v.is_null() => v,
+        _ => {
+            fail_live_scan(ctx, generation, ScannerFailReason::Unsupported);
+            return;
+        }
+    };
+    let get_user_media = match js_sys::Reflect::get(&media_devices, &JsValue::from_str("getUserMedia"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+    {
+        Some(f) => f,
+        None => {
+            fail_live_scan(ctx, generation, ScannerFailReason::Unsupported);
+            return;
+        }
+    };
+    let promise_val = match get_user_media.call1(&media_devices, &scan_constraints()) {
+        Ok(v) => v,
+        Err(err) => {
+            fail_live_scan(ctx, generation, classify_js_scan_error(&err));
+            return;
+        }
+    };
+    let promise: js_sys::Promise = match promise_val.dyn_into() {
+        Ok(p) => p,
+        Err(_) => {
+            fail_live_scan(ctx, generation, ScannerFailReason::Unknown);
+            return;
+        }
+    };
+    spawn_local(async move {
+        sleep_ms(SCANNER_TIMEOUT_MS as i32).await;
+        if ctx.bc_scan_seq.get_untracked() == generation
+            && ctx.bc_live.get_untracked() == ScannerState::Requesting
+        {
+            fail_live_scan(ctx, generation, ScannerFailReason::Timeout);
+        }
+    });
+    let stream_val = match JsFuture::from(promise).await {
+        Ok(v) => v,
+        Err(err) => {
+            if ctx.bc_scan_seq.get_untracked() == generation
+                && ctx.bc_live.get_untracked() == ScannerState::Requesting
+            {
+                fail_live_scan(ctx, generation, classify_js_scan_error(&err));
+            }
+            return;
+        }
+    };
+    if ctx.bc_scan_seq.get_untracked() != generation
+        || ctx.bc_live.get_untracked() != ScannerState::Requesting
+    {
+        stop_stream_value(&stream_val);
+        return;
+    }
+    let stream: web_sys::MediaStream = match stream_val.clone().dyn_into() {
+        Ok(s) => s,
+        Err(_) => {
+            fail_live_scan(ctx, generation, ScannerFailReason::Unknown);
+            return;
+        }
+    };
+    let tracks = stream.get_tracks();
+    let mut video_track = None;
+    for i in 0..tracks.length() {
+        if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>()
+            && track.kind() == "video"
+        {
+            video_track = Some(track);
+            break;
+        }
+    }
+    let Some(track) = video_track else {
+        stop_stream(&stream);
+        fail_live_scan(ctx, generation, ScannerFailReason::NoCamera);
+        return;
+    };
+    let torch = track_torch_capable(&track);
+    SCAN_SESSION.with(|cell| {
+        if let Some(old) = cell.borrow_mut().replace(ScanSession {
+            stream: stream.clone(),
+            track: track.clone(),
+            torch,
+        }) {
+            stop_stream(&old.stream);
+        }
+    });
+    attach_scan_video();
+    let Some(next) = scanner_step(ctx.bc_live.get_untracked(), ScannerEvent::StreamReady) else {
+        return;
+    };
+    ctx.bc_live.set(next);
+    ctx.bc_torch_available.set(torch);
+    ctx.bc_torch.set(false);
+    let Some(video) = SCAN_VIDEO.with(|cell| cell.borrow().clone()) else {
+        fail_live_scan(ctx, generation, ScannerFailReason::Unknown);
+        return;
+    };
+    let method = detect_method().await;
+    if ctx.bc_scan_seq.get_untracked() != generation
+        || ctx.bc_live.get_untracked() != ScannerState::Live
+    {
+        return;
+    }
+    let last = Rc::new(RefCell::new(None::<String>));
+    match method {
+        DetectMethod::BarcodeDetector => run_native_detection(ctx, generation, video, last).await,
+        DetectMethod::FrameUpload => run_frame_detection(ctx, generation, video, last).await,
+    }
+}
+
+fn track_torch_capable(track: &web_sys::MediaStreamTrack) -> bool {
+    let track_val = JsValue::from(track.clone());
+    let Ok(get_caps) = js_sys::Reflect::get(&track_val, &JsValue::from_str("getCapabilities"))
+    else {
+        return false;
+    };
+    let Ok(get_caps) = get_caps.dyn_into::<js_sys::Function>() else {
+        return false;
+    };
+    let Ok(caps) = get_caps.call0(&track_val) else {
+        return false;
+    };
+    if caps.is_undefined() || caps.is_null() {
+        return false;
+    }
+    js_sys::Reflect::get(&caps, &JsValue::from_str("torch"))
+        .map(|v| v.is_truthy())
+        .unwrap_or(false)
+}
+
+fn apply_torch(track: &web_sys::MediaStreamTrack, on: bool) -> bool {
+    let track_val = JsValue::from(track.clone());
+    let advanced_item = js_sys::Object::new();
+    if js_sys::Reflect::set(
+        &advanced_item,
+        &JsValue::from_str("torch"),
+        &JsValue::from_bool(on),
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let advanced = js_sys::Array::of1(&JsValue::from(advanced_item));
+    let constraints = js_sys::Object::new();
+    if js_sys::Reflect::set(&constraints, &JsValue::from_str("advanced"), &advanced).is_err() {
+        return false;
+    }
+    let Ok(apply) = js_sys::Reflect::get(&track_val, &JsValue::from_str("applyConstraints")) else {
+        return false;
+    };
+    let Ok(apply) = apply.dyn_into::<js_sys::Function>() else {
+        return false;
+    };
+    apply.call1(&track_val, &JsValue::from(constraints)).is_ok()
+}
+
+fn toggle_torch(ctx: Ctx) {
+    if ctx.bc_live.get_untracked() != ScannerState::Live
+        || !ctx.bc_torch_available.get_untracked()
+    {
+        return;
+    }
+    let next = !ctx.bc_torch.get_untracked();
+    let ok = SCAN_SESSION.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(session) = borrow.as_ref() else {
+            return false;
+        };
+        if !session.torch {
+            return false;
+        }
+        apply_torch(&session.track, next)
+    });
+    if ok {
+        ctx.bc_torch.set(next);
+    }
+}
+
+fn vibrate_short() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.navigator().vibrate_with_duration(60);
+    }
+}
+
+fn create_scan_canvas() -> Option<web_sys::HtmlCanvasElement> {
+    web_sys::window()?
+        .document()?
+        .create_element("canvas")
+        .ok()?
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .ok()
+}
+
+fn capture_video_frame(
+    canvas: &web_sys::HtmlCanvasElement,
+    video: &web_sys::HtmlVideoElement,
+) -> Option<String> {
+    let (width, height) = logic::scaled_dimensions(
+        video.video_width(),
+        video.video_height(),
+        SCANNER_FRAME_SIDE,
+    );
+    if width == 0 || height == 0 {
+        return None;
+    }
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let context = canvas
+        .get_context("2d")
+        .ok()??
+        .dyn_into::<web_sys::CanvasRenderingContext2d>()
+        .ok()?;
+    context
+        .draw_image_with_html_video_element_and_dw_and_dh(
+            video,
+            0.0,
+            0.0,
+            f64::from(width),
+            f64::from(height),
+        )
+        .ok()?;
+    let out = canvas
+        .to_data_url_with_type_and_encoder_options(
+            "image/jpeg",
+            &JsValue::from_f64(SCANNER_FRAME_JPEG_QUALITY),
+        )
+        .ok()?;
+    if out.starts_with("data:image/jpeg;base64,")
+        && out.len() > "data:image/jpeg;base64,".len()
+    {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+async fn native_detect_once(
+    detector: &JsValue,
+    video: &web_sys::HtmlVideoElement,
+) -> Vec<String> {
+    let mut codes = Vec::new();
+    let Ok(detect_fn) = js_sys::Reflect::get(detector, &JsValue::from_str("detect"))
+        .and_then(|v| {
+            v.dyn_into::<js_sys::Function>()
+                .map_err(|_| JsValue::UNDEFINED)
+        })
+    else {
+        return codes;
+    };
+    let Ok(promise_val) = detect_fn.call1(detector, &JsValue::from(video.clone())) else {
+        return codes;
+    };
+    let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>() else {
+        return codes;
+    };
+    let Ok(result) = JsFuture::from(promise).await else {
+        return codes;
+    };
+    let Ok(arr) = result.dyn_into::<js_sys::Array>() else {
+        return codes;
+    };
+    for i in 0..arr.length() {
+        let item = arr.get(i);
+        if let Ok(raw) = js_sys::Reflect::get(&item, &JsValue::from_str("rawValue"))
+            && let Some(raw) = raw.as_string()
+        {
+            codes.push(raw);
+        }
+    }
+    codes
+}
+
+fn handle_detected_raw(
+    ctx: Ctx,
+    generation: u64,
+    last: &Rc<RefCell<Option<String>>>,
+    raw: &str,
+) -> bool {
+    if ctx.bc_scan_seq.get_untracked() != generation
+        || ctx.bc_live.get_untracked() != ScannerState::Live
+    {
+        return true;
+    }
+    let previous = last.borrow().clone();
+    match accept_scanned_code(previous.as_deref(), raw) {
+        ScanCodeOutcome::Accept(code) => {
+            *last.borrow_mut() = Some(code.clone());
+            if let Some(next) = scanner_step(ScannerState::Live, ScannerEvent::Detected) {
+                ctx.bc_live.set(next);
+            }
+            next_scan_seq(ctx);
+            release_scan_session();
+            ctx.bc_torch.set(false);
+            ctx.bc_torch_available.set(false);
+            vibrate_short();
+            start_lookup(ctx, code);
+            true
+        }
+        _ => false,
+    }
+}
+
+async fn run_native_detection(
+    ctx: Ctx,
+    generation: u64,
+    video: web_sys::HtmlVideoElement,
+    last: Rc<RefCell<Option<String>>>,
+) {
+    let Some(detector) = barcode_detector_instance() else {
+        run_frame_detection(ctx, generation, video, last).await;
+        return;
+    };
+    loop {
+        if ctx.bc_scan_seq.get_untracked() != generation
+            || ctx.bc_live.get_untracked() != ScannerState::Live
+        {
+            return;
+        }
+        sleep_ms(SCANNER_POLL_MS as i32).await;
+        if ctx.bc_scan_seq.get_untracked() != generation
+            || ctx.bc_live.get_untracked() != ScannerState::Live
+        {
+            return;
+        }
+        if video.video_width() == 0 || video.video_height() == 0 {
+            continue;
+        }
+        for raw in native_detect_once(&detector, &video).await {
+            if handle_detected_raw(ctx, generation, &last, &raw) {
+                return;
+            }
+        }
+    }
+}
+
+async fn run_frame_detection(
+    ctx: Ctx,
+    generation: u64,
+    video: web_sys::HtmlVideoElement,
+    last: Rc<RefCell<Option<String>>>,
+) {
+    let Some(canvas) = create_scan_canvas() else {
+        return;
+    };
+    let in_flight = Rc::new(Cell::new(false));
+    let mut last_sent: Option<u64> = None;
+    loop {
+        if ctx.bc_scan_seq.get_untracked() != generation
+            || ctx.bc_live.get_untracked() != ScannerState::Live
+        {
+            return;
+        }
+        let state = ctx.bc_live.get_untracked();
+        let now = js_sys::Date::now();
+        let now_ms = if now > 0.0 { now as u64 } else { 0 };
+        if can_send_frame(state, in_flight.get(), last_sent, now_ms)
+            && video.video_width() > 0
+            && video.video_height() > 0
+            && let Some(data_url) = capture_video_frame(&canvas, &video)
+        {
+            in_flight.set(true);
+            last_sent = Some(now_ms);
+            let task_in_flight = in_flight.clone();
+            let task_last = last.clone();
+            spawn_local(async move {
+                let outcome = bridge::decode_barcode_image(&data_url).await;
+                task_in_flight.set(false);
+                if let Ok(raw) = outcome {
+                    let _ = handle_detected_raw(ctx, generation, &task_last, &raw);
+                }
+            });
+        }
+        sleep_ms(SCANNER_POLL_MS as i32).await;
+    }
+}
+
 fn reset_barcode_flow(ctx: Ctx) {
+    stop_live_scan(ctx);
     next_bc_seq(ctx);
     ctx.bc_busy.set(false);
     ctx.bc_error.set(None);
@@ -3311,6 +3904,7 @@ fn cancel_barcode_flow(ctx: Ctx) {
 }
 
 fn open_manual_code(ctx: Ctx) {
+    stop_live_scan(ctx);
     ctx.bc_error.set(None);
     ctx.screen.set(Screen::ManualCodigo);
 }
@@ -3431,6 +4025,7 @@ fn read_barcode_photo_input(ctx: Ctx, input: web_sys::HtmlInputElement) {
     if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
         return;
     }
+    stop_live_scan(ctx);
     spawn_local(async move {
         match bridge::read_file_data_url_sized(
             &input,
@@ -3619,7 +4214,12 @@ fn review_barcode_product(ctx: Ctx) {
     let scaled = scaled_product_nutrients(per_100g.into(), grams);
     let name = product_food_name(&product.name, product.brand.as_deref());
     let item = DraftItem::new(name, grams, scaled);
-    ctx.source.set(None);
+    let photo_source = product
+        .image_data_url
+        .as_deref()
+        .filter(|src| src.starts_with("data:image/"))
+        .and_then(|src| source_from_photo(src.to_string()));
+    ctx.source.set(photo_source);
     ctx.draft.set(vec![item]);
     ctx.save_error.set(None);
     ctx.screen.set(Screen::Revisar);
@@ -3628,12 +4228,14 @@ fn review_barcode_product(ctx: Ctx) {
 #[component]
 fn ScanView(ctx: Ctx) -> impl IntoView {
     let camera_input = NodeRef::<html::Input>::new();
+    let video_ref = NodeRef::<html::Video>::new();
     let on_camera = move |ev: web_sys::Event| {
         if let Some(input) = event_input(&ev) {
             read_barcode_photo_input(ctx, input);
         }
     };
     let open_camera = move |_| {
+        stop_live_scan(ctx);
         if let Some(input) = camera_input.get() {
             input.click();
         }
@@ -3642,9 +4244,26 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
         if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
             return;
         }
+        stop_live_scan(ctx);
         if let Some(input) = camera_input.get() {
             input.click();
         }
+    };
+    Effect::new(move |_| {
+        if let Some(video) = video_ref.get() {
+            SCAN_VIDEO.with(|cell| *cell.borrow_mut() = Some(video));
+            attach_scan_video();
+        }
+    });
+    on_cleanup(move || {
+        stop_live_scan(ctx);
+        SCAN_VIDEO.with(|cell| *cell.borrow_mut() = None);
+    });
+    let live_state = move || ctx.bc_live.get();
+    let is_live = move || live_state() == ScannerState::Live;
+    let failure = move || match live_state() {
+        ScannerState::Failed(reason) => Some(reason),
+        _ => None,
     };
     view! {
         <main class="screen">
@@ -3654,10 +4273,39 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
                 </button>
                 <div class="title">{BARCODE_SCAN_TITLE}</div>
             </header>
-            <div class="viewfinder" aria-label="Guía para enfocar el código de barras">
-                <div class="frame"><i></i><i></i><i></i><i></i></div>
-                <p class="vf-hint">{BARCODE_SCAN_HINT}</p>
+            <div
+                class="viewfinder"
+                class:live=is_live
+                aria-label=move || if is_live() { "Vista de la cámara" } else { "Guía para enfocar el código de barras" }
+            >
+                <video
+                    node_ref=video_ref
+                    class="vf-video"
+                    class:live=is_live
+                    autoplay=true
+                    playsinline=true
+                    muted=true
+                ></video>
+                <div class="frame">
+                    <i></i><i></i><i></i><i></i>
+                    <div class="beam" class:live=is_live></div>
+                </div>
+                <p class="vf-hint">{move || scan_hint(live_state())}</p>
+                {move || (is_live() && ctx.bc_torch_available.get()).then(|| view! {
+                    <button
+                        class="vf-torch"
+                        class:on=move || ctx.bc_torch.get()
+                        type="button"
+                        aria-pressed=move || if ctx.bc_torch.get() { "true" } else { "false" }
+                        on:click=move |_| toggle_torch(ctx)
+                    >
+                        {SCAN_TORCH_LABEL}
+                    </button>
+                })}
             </div>
+            {move || failure().map(|reason| view! {
+                <p class="hint" role="status">{scanner_failure_message(reason)}</p>
+            })}
             {move || ctx.bc_error.get().map(|err| view! {
                 <div class="notice" role="alert">
                     <svg><use href="#i-alert"></use></svg>
@@ -3856,6 +4504,44 @@ fn ProductView(ctx: Ctx) -> AnyView {
         )
     };
     let can_save = move || amount_error().is_none();
+    let product_image = product.image_data_url.clone().filter(|src| !src.trim().is_empty());
+    let product_name = product.name.clone();
+    let product_brand = product.brand.clone().filter(|b| !b.trim().is_empty());
+    let product_code = product.barcode.clone();
+    let head_view = if let Some(src) = product_image {
+        view! {
+            <section class="product-head with-photo">
+                <div class="code-chip">{product_code}</div>
+                <img class="product-photo" src=src alt="Foto del producto" />
+                <div>
+                    <h1>{product_name}</h1>
+                    {product_brand.map(|brand| view! {
+                        <p class="brand">{brand}</p>
+                    })}
+                </div>
+                <p class="per100 per100-wrap">
+                    <b>{product_per100_kcal(&nutrients)}</b>
+                    " kcal por 100 g · " {product_per100_macros(&nutrients)}
+                </p>
+            </section>
+        }
+        .into_any()
+    } else {
+        view! {
+            <section class="product-head">
+                <div class="code-chip">{product_code}</div>
+                <h1>{product_name}</h1>
+                {product_brand.map(|brand| view! {
+                    <p class="brand">{brand}</p>
+                })}
+                <p class="per100">
+                    <b>{product_per100_kcal(&nutrients)}</b>
+                    " kcal por 100 g · " {product_per100_macros(&nutrients)}
+                </p>
+            </section>
+        }
+        .into_any()
+    };
 
     view! {
         <main class="screen">
@@ -3865,17 +4551,7 @@ fn ProductView(ctx: Ctx) -> AnyView {
                 </button>
                 <div class="title">"Producto"</div>
             </header>
-            <section class="product-head">
-                <div class="code-chip">{product.barcode.clone()}</div>
-                <h1>{product.name.clone()}</h1>
-                {product.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
-                    <p class="brand">{brand}</p>
-                })}
-                <p class="per100">
-                    <b>{product_per100_kcal(&nutrients)}</b>
-                    " kcal por 100 g · " {product_per100_macros(&nutrients)}
-                </p>
-            </section>
+            {head_view}
             <div class="field amount">
                 <label id="am-label">"¿Cuánto comiste?"</label>
                 <div class="seg" role="group" aria-labelledby="am-label">
@@ -3970,6 +4646,10 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
     } else {
         (PRODUCT_WITHOUT_NUTRITION_TITLE, PRODUCT_WITHOUT_NUTRITION_BODY)
     };
+    let product_image = product
+        .as_ref()
+        .and_then(|p| p.image_data_url.clone())
+        .filter(|src| !src.trim().is_empty());
     let on_label = move |ev: web_sys::Event| {
         if let Some(input) = event_input(&ev) {
             read_label_photo_input(ctx, input);
@@ -3988,15 +4668,36 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
                 </button>
                 <div class="title">"Producto"</div>
             </header>
-            <section class="product-head">
-                <div class="code-chip">{code}</div>
-                {product.as_ref().map(|p| view! {
-                    <h1>{p.name.clone()}</h1>
-                    {p.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
-                        <p class="brand">{brand}</p>
-                    })}
-                })}
-            </section>
+            {if let Some(src) = product_image {
+                view! {
+                    <section class="product-head with-photo">
+                        <div class="code-chip">{code.clone()}</div>
+                        <img class="product-photo" src=src alt="Foto del producto" />
+                        {product.as_ref().map(|p| view! {
+                            <div>
+                                <h1>{p.name.clone()}</h1>
+                                {p.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
+                                    <p class="brand">{brand}</p>
+                                })}
+                            </div>
+                        })}
+                    </section>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <section class="product-head">
+                        <div class="code-chip">{code.clone()}</div>
+                        {product.as_ref().map(|p| view! {
+                            <h1>{p.name.clone()}</h1>
+                            {p.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
+                                <p class="brand">{brand}</p>
+                            })}
+                        })}
+                    </section>
+                }
+                .into_any()
+            }}
             <div class="notice" role="status">
                 <svg><use href="#i-alert"></use></svg>
                 <div>
@@ -4416,7 +5117,40 @@ fn App() -> impl IntoView {
         bc_label_partial: RwSignal::new(false),
         bc_delete_armed: RwSignal::new(false),
         bc_seq: RwSignal::new(0),
+        bc_live: RwSignal::new(ScannerState::Idle),
+        bc_scan_seq: RwSignal::new(0),
+        bc_torch: RwSignal::new(false),
+        bc_torch_available: RwSignal::new(false),
     };
+
+    Effect::new(move |_| {
+        if ctx.screen.get() == Screen::Escanear {
+            start_live_scan(ctx);
+        } else {
+            stop_live_scan(ctx);
+        }
+    });
+
+    Effect::new(move |_| {
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            let cb = Closure::<dyn FnMut()>::new(move || {
+                let hidden = web_sys::window()
+                    .and_then(|w| w.document())
+                    .map(|d| d.hidden())
+                    .unwrap_or(false);
+                if hidden {
+                    stop_live_scan(ctx);
+                } else if ctx.screen.get_untracked() == Screen::Escanear {
+                    start_live_scan(ctx);
+                }
+            });
+            let _ = doc.add_event_listener_with_callback(
+                "visibilitychange",
+                cb.as_ref().unchecked_ref(),
+            );
+            cb.forget();
+        }
+    });
 
     spawn_local(async move {
         let date = bridge::today_local_ymd();

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use calorias_core::adapters::gemini::DEFAULT_MODEL;
 use calorias_core::adapters::sqlite::StoreError;
 use calorias_core::barcode::{
-    Barcode, CachedProduct, LookupError, LookupOutcome, PRODUCT_NAME_MAX_CHARS, Product,
+    Barcode, CachedProduct, CachedProductImage, LookupError, LookupOutcome,
+    PRODUCT_NAME_MAX_CHARS, Product,
     KCAL_MAX_PER_100G, MACRO_MAX_G, SERVING_MAX_G,
 };
 use calorias_core::domain::{FoodItem, Nutrients};
@@ -182,6 +183,8 @@ pub struct BarcodeProductDto {
     pub per_100g: Option<Nutrients>,
     pub serving_g: Option<f64>,
     pub package_g: Option<f64>,
+    #[serde(default)]
+    pub image_data_url: Option<String>,
 }
 
 impl From<&Product> for BarcodeProductDto {
@@ -193,7 +196,44 @@ impl From<&Product> for BarcodeProductDto {
             per_100g: product.per_100g,
             serving_g: product.serving_g,
             package_g: product.package_g,
+            image_data_url: None,
         }
+    }
+}
+
+/// Builds a data URL from a validated image, ignoring invalid/corrupted payloads.
+pub fn product_image_data_url(mime: &str, bytes: &[u8]) -> Option<String> {
+    if !calorias_core::product_image::valid_product_image(mime, bytes) {
+        return None;
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{encoded}"))
+}
+
+/// Picks the image to show: fresh cache, then a successful download, then stale cache.
+pub fn pick_product_image(
+    cached: Option<&CachedProductImage>,
+    now_unix: i64,
+    downloaded: Option<(String, Vec<u8>)>,
+) -> Option<(String, Vec<u8>)> {
+    if let Some(fresh) = cached.filter(|image| image.is_fresh(now_unix)) {
+        return Some((fresh.mime.clone(), fresh.bytes.clone()));
+    }
+    if let Some((mime, bytes)) = downloaded
+        && calorias_core::product_image::valid_product_image(&mime, &bytes)
+    {
+        return Some((mime, bytes));
+    }
+    cached.map(|image| (image.mime.clone(), image.bytes.clone()))
+}
+
+/// Attaches an image only to non-manual products; manual products never carry a photo.
+pub fn attach_lookup_image(dto: &mut BarcodeLookupDto, image: Option<String>) {
+    if dto.source == BARCODE_SOURCE_CUSTOM {
+        return;
+    }
+    if let Some(product) = dto.product.as_mut() {
+        product.image_data_url = image.filter(|value| value.starts_with("data:image/"));
     }
 }
 
@@ -389,6 +429,7 @@ pub fn build_custom_product(input: CustomProductInput) -> Result<Product, String
         }),
         serving_g: input.serving_g,
         package_g: None,
+        image_url: None,
     };
     if !product.is_valid() {
         return Err("El producto no es válido.".into());
@@ -1657,6 +1698,7 @@ mod tests {
             }),
             serving_g: Some(15.0),
             package_g: Some(400.0),
+            image_url: None,
         }
     }
 
@@ -1780,8 +1822,11 @@ mod tests {
             assert!(build_custom_product(input).is_err(), "name {name:?} should be rejected");
         }
         let mut input = base();
-        input.name = "x".repeat(121);
-        assert!(build_custom_product(input).unwrap_err().contains("120"));
+        input.name = "x".repeat(201);
+        assert!(build_custom_product(input).unwrap_err().contains("200"));
+        let mut input = base();
+        input.name = "x".repeat(200);
+        assert!(build_custom_product(input).is_ok());
         let mut input = base();
         input.serving_g = Some(0.0);
         assert!(build_custom_product(input).is_err());
@@ -1822,6 +1867,95 @@ mod tests {
         // Stale cache yields None so the web lookup can run; if it fails the stale cache is used.
         assert!(resolve_stored_barcode_lookup(None, Some(&cached), 1000 + 31 * 24 * 60 * 60).is_none());
         assert!(resolve_stored_barcode_lookup(None, None, 1001).is_none());
+    }
+
+    #[test]
+    fn product_image_data_url_encodes_valid_bytes_and_rejects_corrupt_ones() {
+        let png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+        let url = product_image_data_url("image/png", &png).unwrap();
+        let prefix = "data:image/png;base64,";
+        assert!(url.starts_with(prefix));
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&url[prefix.len()..])
+            .unwrap();
+        assert_eq!(decoded, png);
+
+        assert!(product_image_data_url("image/jpeg", &png).is_none());
+        assert!(product_image_data_url("image/png", b"<html>").is_none());
+        assert!(product_image_data_url("text/html", b"<html>").is_none());
+        assert!(product_image_data_url("image/png", &[]).is_none());
+    }
+
+    #[test]
+    fn product_image_selection_prefers_fresh_then_download_then_stale() {
+        let png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 2];
+        let stale = CachedProductImage {
+            mime: "image/png".into(),
+            bytes: png.clone(),
+            fetched_at_unix: 1_000,
+        };
+        let now = 1_000 + calorias_core::barcode::CACHE_MAX_AGE_SECS + 10;
+        let fresh = CachedProductImage {
+            mime: "image/jpeg".into(),
+            bytes: jpeg.clone(),
+            fetched_at_unix: now - 1,
+        };
+
+        // Fresh cache wins even if a download also succeeded.
+        let chosen = pick_product_image(Some(&fresh), now, Some(("image/png".into(), png.clone())))
+            .unwrap();
+        assert_eq!(chosen.0, "image/jpeg");
+
+        // Expired cache plus a successful download uses the download.
+        let chosen = pick_product_image(Some(&stale), now, Some(("image/jpeg".into(), jpeg.clone())))
+            .unwrap();
+        assert_eq!(chosen.0, "image/jpeg");
+        assert_eq!(chosen.1, jpeg);
+
+        // Expired cache with network failure (no download) still uses the stale image.
+        let chosen = pick_product_image(Some(&stale), now, None).unwrap();
+        assert_eq!(chosen.0, "image/png");
+        assert_eq!(chosen.1, png);
+
+        // Corrupt downloaded bytes are ignored in favor of the stale cache.
+        let chosen = pick_product_image(
+            Some(&stale),
+            now,
+            Some(("image/jpeg".into(), b"<html>".to_vec())),
+        )
+        .unwrap();
+        assert_eq!(chosen.0, "image/png");
+
+        // No cache and failed download yields no photo.
+        assert!(pick_product_image(None, now, None).is_none());
+    }
+
+    #[test]
+    fn custom_products_never_get_a_photo_and_existing_fields_stay() {
+        let mut dto = barcode_dto_from_custom(&sample_barcode_product(true));
+        let png_url = product_image_data_url(
+            "image/png",
+            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1],
+        );
+        attach_lookup_image(&mut dto, png_url.clone());
+        let product = dto.product.unwrap();
+        assert_eq!(product.image_data_url, None);
+        assert_eq!(product.barcode, "3017620422003");
+        assert_eq!(product.name, "Crema de avellanas");
+        assert_eq!(product.brand.as_deref(), Some("Marca"));
+        assert_eq!(product.per_100g.unwrap().kcal, 539.0);
+        assert_eq!(product.serving_g, Some(15.0));
+        assert_eq!(product.package_g, Some(400.0));
+
+        let mut web = barcode_dto_from_outcome(LookupOutcome::Found(sample_barcode_product(true)));
+        attach_lookup_image(&mut web, png_url.clone());
+        assert_eq!(web.product.unwrap().image_data_url, png_url);
+
+        // Non-image data URLs are dropped.
+        let mut web = barcode_dto_from_outcome(LookupOutcome::Found(sample_barcode_product(true)));
+        attach_lookup_image(&mut web, Some("https://evil.com/a.jpg".into()));
+        assert_eq!(web.product.unwrap().image_data_url, None);
     }
 
 }

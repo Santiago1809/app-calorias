@@ -94,7 +94,7 @@ svg { display: block; }
 .line:active { background: var(--surface); }
 .thumb { width: 44px; height: 44px; border-radius: var(--r-sm); border: 1px solid var(--seam); background: var(--surface); object-fit: cover; display: block; }
 .line .time { font-size: var(--t-xs); color: var(--text-3); }
-.line .foods { font-size: var(--t-md); line-height: 1.3; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.line .foods { font-size: var(--t-md); line-height: 1.3; margin-top: 2px; overflow-wrap: anywhere; }
 .amounts { text-align: right; min-width: 72px; }
 .debit { font-weight: 600; color: var(--orange); font-size: var(--t-lg); }
 .after { font-size: var(--t-sm); color: var(--text-2); margin-top: 2px; }
@@ -353,3 +353,11 @@ svg { display: block; }
 .grams-note { color: var(--text-3); font-size: var(--t-sm); }
 .trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }
 .trio .input { padding: 0 var(--s-3); }
+
+/* producto: foto y nombre completo */
+.product-head.with-photo { display: grid; grid-template-columns: 88px 1fr; gap: var(--s-4); align-items: start; }
+.product-head.with-photo .code-chip { grid-column: 1 / -1; justify-self: start; }
+.product-head .product-photo { width: 88px; height: 88px; border-radius: var(--r-md); border: 1px solid var(--seam); background: var(--surface); object-fit: contain; padding: var(--s-1); }
+.product-head.with-photo h1 { margin-top: 0; font-size: var(--t-xl); overflow-wrap: anywhere; }
+.product-head .per100-wrap { grid-column: 1 / -1; }
+.product-head h1 { overflow-wrap: anywhere; }

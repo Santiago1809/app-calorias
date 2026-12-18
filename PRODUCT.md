@@ -28,7 +28,7 @@ At the table or the counter, often one-handed, sometimes in a dim kitchen or res
 
 ## Capabilities and Constraints
 
-- Photo → list of foods, each with name (Spanish), estimated grams, kcal, protein, carbs, fat (Gemini API, model configurable, default `gemini-3.8-flash`).
+- Photo → list of foods, each with name (Spanish), estimated grams, kcal, protein, carbs, fat (Gemini API, model configurable, default `gemini-3.5-flash-lite`).
 - Speed over precision: the AI estimate is accepted most of the time; correcting grams (nutrients rescale) is the exception, not a mandatory step.
 - Daily log by local date, total kcal and macros vs. a single kcal goal; delete a meal.
 - Settings: kcal goal, Gemini API key, model.

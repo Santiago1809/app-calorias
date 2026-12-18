@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::domain::{FoodItem, Nutrients};
 use crate::recognition::{FoodRecognizer, RecognizeError};
 
-pub const DEFAULT_MODEL: &str = "gemini-3.8-flash";
+pub const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 const ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

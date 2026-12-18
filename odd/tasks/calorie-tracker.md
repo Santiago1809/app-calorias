@@ -16,7 +16,7 @@ Cuentas, backend propio, sincronización en la nube, metas de macros, base de da
 
 ## Restricciones
 
-- Reconocimiento con Gemini API (decisión del usuario), API key propia del usuario, modelo configurable, por defecto `gemini-3.8-flash`.
+- Reconocimiento con Gemini API (decisión del usuario), API key propia del usuario, modelo configurable, por defecto `gemini-3.5-flash-lite`.
 - Datos solo en el dispositivo (SQLite).
 - Arquitectura hexagonal: el dominio no conoce HTTP ni SQL.
 - Plataforma asumida: Android, APK instalado a mano.
@@ -69,7 +69,7 @@ Construir la app real en el repo, con Tauri 2 (shell Android) + Leptos CSR compi
   - Errores distintos con la foto visible y acciones de recuperación: `sin-red` (red), `api` (rechazo de Gemini, muestra el mensaje de Google en la línea `code`), `ilegible` (respuesta sin alimentos). Botones: «Reintentar» y «Descartar»; `api` ofrece «Abrir Ajustes».
   - `revisar`: foto, lista de alimentos (nombre, macros, gramos editables, kcal), total «Resta», «Te quedarán», «Guardar comida». Editar gramos recalcula nutrientes en proporción (`FoodItem::with_grams`) y marca la fila en naranja hasta guardar; el hint lo explica. Guardar añade la comida al final del extracto y vuelve a Hoy con el saldo actualizado.
   - `detalle`: foto 16:9, «Restó», macros, alimentos y «Borrar esta comida» completo sobre el pliegue; borrar devuelve las kcal a Hoy.
-  - `ajustes`: meta diaria (kcal), clave de Gemini (campo password con «Mostrar»/«Ocultar», hit ≥48px), modelo (default `gemini-3.8-flash`); «Guardar ajustes» persiste en SQLite y vuelve a Hoy.
+  - `ajustes`: meta diaria (kcal), clave de Gemini (campo password con «Mostrar»/«Ocultar», hit ≥48px), modelo (default `gemini-3.5-flash-lite`); «Guardar ajustes» persiste en SQLite y vuelve a Hoy.
 - **Foto:** usar el camino validado en L11: `<input type="file" accept="image/*" capture="environment">` para cámara y `<input type="file" accept="image/*">` para galería, leídos con FileReader; conservar la foto (preview) en analizando y errores. Sin plugins de cámara nativos.
 - **Puente Tauri (comandos en `src-tauri`):** llamar a `calorias-core`; abrir `MealLog::open` en el directorio de datos de la app; mapear `RecognizeError::{Network, Api, BadResponse}` a las tres pantallas de error; settings `goal_kcal`, `api_key`, `model`; `meals_on(fecha local YYYY-MM-DD)`, `daily_summary`, `add_meal`, `delete_meal`; fecha local del teléfono.
 - **Sin tocar `crates/calorias-core`:** si falta una API en el núcleo, Pi reporta el hueco exacto al orquestador en vez de ampliar superficies.
@@ -144,3 +144,4 @@ src-tauri/**
 - L34 (2026-12-18) T16 completado y spot check orquestador (103 tests: 41 core + 28 soma + 34 UI). Publicando release v0.2.0 con updater.
 - L36 (2026-12-18) Usuario reportó scroll horizontal en «Mi plan». Causa: `.form` con columna grid `auto` tomaba el max-content (segmented/select) y desbordaba a 546 px en 360. Corrección: `.form { grid-template-columns: minmax(0,1fr) }`, `.field`/`.field-grid > .field`/`.input`/`.seg` con `min-width:0`, `.field-grid { grid-template-columns: repeat(2, minmax(0,1fr)) }`, `.seg button` `flex:1 1 0`/`min-width:0`/texto con salto de línea, select `width/max-width:100%` + ellipsis. Copiado `design/soma.css` → `ui/soma.css`; verificado con Chromium headless 360×800 con mock: Mi plan y Progreso `scrollWidth=360`, sin elementos desbordados. Versión 0.2.1.
 - L35 (2026-12-18) Publicado release **v0.2.0** con updater (assets `soma.apk` sha256 c0c5e2b5... y `latest.json` 0.2.0/2000); `latest.json` y descarga directa verificados por HTTPS. Sin teléfono conectado. Próximo: usuario instala 0.2.0 desde el enlace; luego publicar v0.2.1 y probar actualización in-app.
+- L37 (2026-12-18) Usuario: "Cambia a Gemini 3.5 Flash Lite". Probado con su key (no guardada): `gemini-3.8-flash` daba 503/high demand y timeout; `gemini-3.5-flash-lite` respondió HTTP 200 en 2,56 s con el batido de frutos rojos + yogur griego (150 g, 140 kcal; frutos rojos 100 g, 50 kcal). `DEFAULT_MODEL` cambiado a `gemini-3.5-flash-lite`; `stored_model` migra el valor guardado `gemini-3.8-flash` al nuevo default; UI/fallback, prototipo y PRODUCT actualizados. Release 0.2.2.

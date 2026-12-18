@@ -133,12 +133,14 @@ pub fn parse_stored_goal(value: Option<&str>) -> f64 {
         .unwrap_or(DEFAULT_GOAL_KCAL)
 }
 
+const LEGACY_DEFAULT_MODEL: &str = "gemini-3.8-flash";
+
 pub fn stored_model(value: Option<&str>) -> String {
-    value
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(DEFAULT_MODEL)
-        .to_string()
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        None => DEFAULT_MODEL.to_string(),
+        Some(LEGACY_DEFAULT_MODEL) => DEFAULT_MODEL.to_string(),
+        Some(v) => v.to_string(),
+    }
 }
 
 pub fn is_configured_key(value: Option<&str>) -> bool {
@@ -361,11 +363,13 @@ mod tests {
     }
 
     #[test]
-    fn stored_model_is_trimmed_with_default() {
+    fn stored_model_is_trimmed_with_default_and_migrates_legacy_default() {
         assert_eq!(stored_model(None), DEFAULT_MODEL);
         assert_eq!(stored_model(Some("")), DEFAULT_MODEL);
         assert_eq!(stored_model(Some("   ")), DEFAULT_MODEL);
-        assert_eq!(stored_model(Some(" gemini-3.8-flash ")), "gemini-3.8-flash");
+        assert_eq!(stored_model(Some(" gemini-3.8-flash ")), DEFAULT_MODEL);
+        assert_eq!(stored_model(Some(" gemini-3.5-flash-lite ")), "gemini-3.5-flash-lite");
+        assert_eq!(stored_model(Some(" custom-model ")), "custom-model");
     }
 
     #[test]

@@ -1054,7 +1054,7 @@ mod tests {
 
     #[test]
     fn model_validation_requires_non_empty_text() {
-        assert_eq!(validate_model(" gemini-3.8-flash "), Ok("gemini-3.8-flash".into()));
+        assert_eq!(validate_model(" gemini-3.5-flash-lite "), Ok("gemini-3.5-flash-lite".into()));
         assert!(validate_model("").is_err());
         assert!(validate_model("   ").is_err());
     }

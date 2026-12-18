@@ -536,7 +536,7 @@ fn open_settings(ctx: Ctx) {
         ctx.form.set(SettingsForm {
             api_key,
             model: if model.is_empty() {
-                "gemini-3.8-flash".into()
+                "gemini-3.5-flash-lite".into()
             } else {
                 model
             },

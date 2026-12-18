@@ -1,6 +1,8 @@
 mod backend;
 mod installer;
 mod updater;
+mod widget;
+mod widget_plugin;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -10,12 +12,14 @@ use calorias_core::adapters::sqlite::MealLog;
 use calorias_core::domain::{FoodItem, Meal, Nutrients};
 use calorias_core::plan::{Measurement, Profile};
 use calorias_core::recognition::FoodRecognizer;
+use calorias_core::routine::{RoutinePlanner, RoutinePreferences, RoutineRecord};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
 use backend::{
-    AnalyzeError, PlanOverviewDto, SaveItemInput, build_meal_items, build_plan_overview,
-    effective_goal_kcal, is_configured_key, is_valid_date, map_recognize_error,
+    AnalyzeError, PlanOverviewDto, RoutineStateDto, SaveItemInput, build_meal_items,
+    build_plan_overview, build_routine_generation, build_routine_record, build_routine_state,
+    effective_goal_kcal, is_configured_key, is_valid_date, map_recognize_error, map_routine_error,
     normalize_text_description, parse_image_data_url, parse_stored_goal, should_store_manual_goal,
     stored_model, validate_measurement_payload, validate_photo_data_url, validate_plan_payload,
     validate_settings,
@@ -24,6 +28,7 @@ use backend::{
 struct AppState {
     log: Mutex<MealLog>,
     photos_dir: PathBuf,
+    data_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +85,17 @@ struct DeleteMealPayload {
     id: i64,
 }
 
+#[derive(Deserialize)]
+struct LoadRoutinePayload {
+    date: String,
+}
+
+#[derive(Deserialize)]
+struct GenerateRoutinePayload {
+    today: String,
+    preferences: RoutinePreferences,
+}
+
 #[derive(Serialize)]
 struct TodayDto {
     date: String,
@@ -116,51 +132,75 @@ fn store_err(err: impl std::fmt::Display) -> String {
     format!("No pude acceder al registro local: {err}")
 }
 
+fn persist_widget_summary(data_dir: &std::path::Path, summary: Option<widget::WidgetSummary>) {
+    if let Some(summary) = summary {
+        let _ = widget::write_summary(data_dir, &summary);
+    }
+}
+
+fn today_widget_summary(log: &MealLog) -> Option<widget::WidgetSummary> {
+    let date = widget::current_local_ymd()?;
+    widget::summary_for_log(log, &date, widget::now_unix_secs()).ok()
+}
+
 #[tauri::command]
 fn load_today(state: State<'_, AppState>, payload: LoadTodayPayload) -> Result<TodayDto, String> {
     if !is_valid_date(&payload.date) {
         return Err("Fecha inválida.".into());
     }
-    let log = state.log.lock().map_err(|_| lock_err())?;
-    let fallback_goal = parse_stored_goal(
-        log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
-    );
-    let profile = log.load_profile().ok().flatten();
-    let measurements = log.list_measurements().map_err(store_err)?;
-    let overview = build_plan_overview(profile, measurements, &payload.date, fallback_goal);
-    let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
-    let has_plan = overview.plan.is_some();
-    let api_key = log.get_setting("api_key").map_err(store_err)?;
-    let model = stored_model(log.get_setting("model").map_err(store_err)?.as_deref());
-    let meals = log.meals_on(&payload.date).map_err(store_err)?;
-    let summary = log
-        .daily_summary(&payload.date, goal_kcal)
-        .map_err(store_err)?;
-    let meals = meals
-        .into_iter()
-        .map(|meal| {
-            let id = meal.id.unwrap_or(0);
-            let photo = std::fs::read_to_string(state.photos_dir.join(format!("{id}.dataurl"))).ok();
-            let totals = meal.totals();
-            MealDto {
-                id,
-                eaten_at_unix: meal.eaten_at_unix,
-                photo,
-                items: meal.items,
-                totals,
-            }
-        })
-        .collect();
-    Ok(TodayDto {
-        date: payload.date,
-        goal_kcal,
-        consumed: summary.consumed,
-        remaining_kcal: summary.remaining_kcal(),
-        has_api_key: is_configured_key(api_key.as_deref()),
-        has_plan,
-        model,
-        meals,
-    })
+    let (dto, widget_summary) = {
+        let log = state.log.lock().map_err(|_| lock_err())?;
+        let fallback_goal = parse_stored_goal(
+            log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
+        );
+        let profile = log.load_profile().ok().flatten();
+        let measurements = log.list_measurements().map_err(store_err)?;
+        let overview = build_plan_overview(profile, measurements, &payload.date, fallback_goal);
+        let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
+        let has_plan = overview.plan.is_some();
+        let api_key = log.get_setting("api_key").map_err(store_err)?;
+        let model = stored_model(log.get_setting("model").map_err(store_err)?.as_deref());
+        let meals = log.meals_on(&payload.date).map_err(store_err)?;
+        let summary = log
+            .daily_summary(&payload.date, goal_kcal)
+            .map_err(store_err)?;
+        let consumed_kcal = summary.consumed.kcal;
+        let meals = meals
+            .into_iter()
+            .map(|meal| {
+                let id = meal.id.unwrap_or(0);
+                let photo =
+                    std::fs::read_to_string(state.photos_dir.join(format!("{id}.dataurl"))).ok();
+                let totals = meal.totals();
+                MealDto {
+                    id,
+                    eaten_at_unix: meal.eaten_at_unix,
+                    photo,
+                    items: meal.items,
+                    totals,
+                }
+            })
+            .collect();
+        let dto = TodayDto {
+            date: payload.date.clone(),
+            goal_kcal,
+            consumed: summary.consumed,
+            remaining_kcal: summary.remaining_kcal(),
+            has_api_key: is_configured_key(api_key.as_deref()),
+            has_plan,
+            model,
+            meals,
+        };
+        let widget_summary = Some(widget::build_summary(
+            &payload.date,
+            goal_kcal,
+            consumed_kcal,
+            widget::now_unix_secs(),
+        ));
+        (dto, widget_summary)
+    };
+    persist_widget_summary(&state.data_dir, widget_summary);
+    Ok(dto)
 }
 
 #[tauri::command]
@@ -185,21 +225,25 @@ fn load_settings(state: State<'_, AppState>) -> Result<SettingsDto, String> {
 fn save_settings(state: State<'_, AppState>, payload: SaveSettingsPayload) -> Result<(), String> {
     let model = validate_settings(payload.goal_kcal, &payload.model)?;
     let api_key = payload.api_key.trim().to_string();
-    let mut log = state.log.lock().map_err(|_| lock_err())?;
-    let profile = log.load_profile().ok().flatten();
-    if should_store_manual_goal(profile.as_ref())
-        && let Some(goal_kcal) = payload.goal_kcal
-    {
-        let goal_text = if goal_kcal.fract() == 0.0 {
-            format!("{}", goal_kcal.round() as i64)
-        } else {
-            format!("{goal_kcal}")
-        };
-        log.set_setting("goal_kcal", &goal_text)
-            .map_err(store_err)?;
-    }
-    log.set_setting("api_key", &api_key).map_err(store_err)?;
-    log.set_setting("model", &model).map_err(store_err)?;
+    let widget_summary = {
+        let mut log = state.log.lock().map_err(|_| lock_err())?;
+        let profile = log.load_profile().ok().flatten();
+        if should_store_manual_goal(profile.as_ref())
+            && let Some(goal_kcal) = payload.goal_kcal
+        {
+            let goal_text = if goal_kcal.fract() == 0.0 {
+                format!("{}", goal_kcal.round() as i64)
+            } else {
+                format!("{goal_kcal}")
+            };
+            log.set_setting("goal_kcal", &goal_text)
+                .map_err(store_err)?;
+        }
+        log.set_setting("api_key", &api_key).map_err(store_err)?;
+        log.set_setting("model", &model).map_err(store_err)?;
+        today_widget_summary(&log)
+    };
+    persist_widget_summary(&state.data_dir, widget_summary);
     Ok(())
 }
 
@@ -235,11 +279,21 @@ fn save_plan(
     payload: SavePlanPayload,
 ) -> Result<PlanOverviewDto, String> {
     validate_plan_payload(&payload.profile, &payload.measurement, &payload.today)?;
-    let mut log = state.log.lock().map_err(|_| lock_err())?;
-    log.save_profile(&payload.profile).map_err(store_err)?;
-    log.upsert_measurement(&payload.measurement)
-        .map_err(store_err)?;
-    overview_after_write(&log, Some(payload.profile), &payload.today)
+    let SavePlanPayload {
+        profile,
+        measurement,
+        today,
+    } = payload;
+    let (overview, widget_summary) = {
+        let mut log = state.log.lock().map_err(|_| lock_err())?;
+        log.save_profile(&profile).map_err(store_err)?;
+        log.upsert_measurement(&measurement).map_err(store_err)?;
+        let overview = overview_after_write(&log, Some(profile), &today)?;
+        let widget_summary = widget::summary_for_log(&log, &today, widget::now_unix_secs()).ok();
+        (overview, widget_summary)
+    };
+    persist_widget_summary(&state.data_dir, widget_summary);
+    Ok(overview)
 }
 
 #[tauri::command]
@@ -251,10 +305,92 @@ fn save_measurement(
         return Err("Fecha inválida.".into());
     }
     validate_measurement_payload(&payload.measurement)?;
-    let mut log = state.log.lock().map_err(|_| lock_err())?;
-    log.upsert_measurement(&payload.measurement)
-        .map_err(store_err)?;
-    overview_after_write(&log, None, &payload.today)
+    let (overview, widget_summary) = {
+        let mut log = state.log.lock().map_err(|_| lock_err())?;
+        log.upsert_measurement(&payload.measurement)
+            .map_err(store_err)?;
+        let overview = overview_after_write(&log, None, &payload.today)?;
+        let widget_summary =
+            widget::summary_for_log(&log, &payload.today, widget::now_unix_secs()).ok();
+        (overview, widget_summary)
+    };
+    persist_widget_summary(&state.data_dir, widget_summary);
+    Ok(overview)
+}
+
+#[tauri::command]
+fn load_routine(
+    state: State<'_, AppState>,
+    payload: LoadRoutinePayload,
+) -> Result<RoutineStateDto, String> {
+    if !is_valid_date(&payload.date) {
+        return Err("Fecha inválida.".into());
+    }
+    let log = state.log.lock().map_err(|_| lock_err())?;
+    let routine_result = log.load_routine();
+    let api_key = log.get_setting("api_key").map_err(store_err)?;
+    let profile = log.load_profile().ok().flatten();
+    let measurements = log.list_measurements().map_err(store_err)?;
+    build_routine_state(
+        &payload.date,
+        routine_result,
+        api_key.as_deref(),
+        profile,
+        measurements,
+    )
+}
+
+#[tauri::command]
+async fn generate_routine(
+    state: State<'_, AppState>,
+    payload: GenerateRoutinePayload,
+) -> Result<RoutineRecord, AnalyzeError> {
+    let generation = {
+        let log = state
+            .log
+            .lock()
+            .map_err(|_| AnalyzeError::new("store", lock_err()))?;
+        let api_key = log
+            .get_setting("api_key")
+            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+        let model = log
+            .get_setting("model")
+            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+        let profile = log.load_profile().ok().flatten();
+        let measurements = log
+            .list_measurements()
+            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+        build_routine_generation(
+            &payload.today,
+            profile,
+            measurements,
+            api_key.as_deref(),
+            model.as_deref(),
+            &payload.preferences,
+        )?
+    };
+    let backend::RoutineGeneration {
+        request,
+        api_key,
+        model,
+    } = generation;
+    let preferences = request.preferences.clone();
+    let today = request.today.clone();
+    let recognizer = GeminiRecognizer::new(api_key, model);
+    let routine = recognizer
+        .generate_routine(&request)
+        .await
+        .map_err(map_routine_error)?;
+    let record = build_routine_record(routine, &preferences, &today)?;
+    {
+        let mut log = state
+            .log
+            .lock()
+            .map_err(|_| AnalyzeError::new("store", lock_err()))?;
+        log.save_routine(&record)
+            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+    }
+    Ok(record)
 }
 
 fn recognizer_settings(state: &AppState) -> Result<(String, String), AnalyzeError> {
@@ -325,16 +461,21 @@ fn save_meal(state: State<'_, AppState>, payload: SaveMealPayload) -> Result<i64
     if items.is_empty() {
         return Err("No hay alimentos para guardar.".into());
     }
+    let date = payload.date;
     let meal = Meal {
         id: None,
-        date: payload.date,
+        date: date.clone(),
         eaten_at_unix: payload.eaten_at_unix,
         items,
     };
-    let id = {
+    let (id, widget_summary) = {
         let mut log = state.log.lock().map_err(|_| lock_err())?;
-        log.add_meal(&meal).map_err(store_err)?
+        let id = log.add_meal(&meal).map_err(store_err)?;
+        let widget_summary =
+            widget::summary_for_log(&log, &date, widget::now_unix_secs()).ok();
+        (id, widget_summary)
     };
+    persist_widget_summary(&state.data_dir, widget_summary);
     if let Some(photo) = payload.photo.as_deref().filter(|p| validate_photo_data_url(p)) {
         let _ = std::fs::write(state.photos_dir.join(format!("{id}.dataurl")), photo);
     }
@@ -346,10 +487,12 @@ fn delete_meal(state: State<'_, AppState>, payload: DeleteMealPayload) -> Result
     if payload.id <= 0 {
         return Err("Comida inválida.".into());
     }
-    {
+    let widget_summary = {
         let mut log = state.log.lock().map_err(|_| lock_err())?;
         log.delete_meal(payload.id).map_err(store_err)?;
-    }
+        today_widget_summary(&log)
+    };
+    persist_widget_summary(&state.data_dir, widget_summary);
     let _ = std::fs::remove_file(state.photos_dir.join(format!("{}.dataurl", payload.id)));
     Ok(())
 }
@@ -358,6 +501,7 @@ fn delete_meal(state: State<'_, AppState>, payload: DeleteMealPayload) -> Result
 pub fn run() {
     tauri::Builder::default()
         .plugin(installer::init())
+        .plugin(widget_plugin::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -367,6 +511,7 @@ pub fn run() {
             app.manage(AppState {
                 log: Mutex::new(log),
                 photos_dir,
+                data_dir: dir.clone(),
             });
             Ok(())
         })
@@ -381,6 +526,8 @@ pub fn run() {
             load_plan_overview,
             save_plan,
             save_measurement,
+            load_routine,
+            generate_routine,
             updater::app_version,
             updater::check_update,
             updater::download_update,

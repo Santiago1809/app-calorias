@@ -31,13 +31,17 @@
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-dumbbell" viewBox="0 0 24 24"><path d="M4 9v6M7 7v10M17 7v10M20 9v6M7 12h10"/></symbol>
 </svg>
 
 <!-- ============ HOY ============ -->
 <main data-screen="hoy" class="screen">
   <header class="topbar">
     <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
-    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
   </header>
   <section class="balance" aria-label="Balance del día">
     <div class="label">Te quedan hoy</div>
@@ -70,7 +74,10 @@
 <main data-screen="hoy-actualizar" class="screen">
   <header class="topbar">
     <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
-    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
   </header>
   <section class="balance" aria-label="Balance del día">
     <div class="label">Te quedan hoy</div>
@@ -101,7 +108,10 @@
 <main data-screen="vacio" class="screen">
   <header class="topbar">
     <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Sábado 19 de diciembre</div></div>
-    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
   </header>
   <section class="balance">
     <div class="label">Te quedan hoy</div>
@@ -124,7 +134,10 @@
 <main data-screen="primera-vez" class="screen">
   <header class="topbar">
     <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
-    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
   </header>
   <section class="balance">
     <div class="label">Te quedan hoy</div>
@@ -145,7 +158,10 @@
 <main data-screen="sin-plan" class="screen">
   <header class="topbar">
     <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
-    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
   </header>
   <section class="balance">
     <div class="label">Te quedan hoy</div>
@@ -167,7 +183,10 @@
 <main data-screen="excedido" class="screen">
   <header class="topbar">
     <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
-    <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
   </header>
   <section class="balance over">
     <div class="label">Pasaste tu meta por</div>
@@ -554,6 +573,107 @@
   </nav>
 </main>
 
+<!-- ============ RUTINA ============ -->
+<main data-screen="rutina" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver a Hoy"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Rutina</div>
+  </header>
+  <section class="routine-head" aria-label="Tu rutina">
+    <div class="label">Para perder grasa · 88,7 kg · −0,51 kg/semana</div>
+    <h1>Fuerza y déficit · 4 días</h1>
+    <p class="routine-summary">Fuerza de cuerpo completo en 4 sesiones para mantener músculo mientras pierdes grasa, con cardio suave al final.</p>
+    <div class="routine-meta">4 días/semana · 60 min · Gimnasio completo · Actualizada el 18 dic</div>
+  </section>
+  <section class="routine-day">
+    <div class="day-head">
+      <div class="day-label">Día 1</div>
+      <h2>Tren inferior + core</h2>
+      <p class="warmup">Calentamiento: 8 min bici + movilidad de cadera y tobillo.</p>
+    </div>
+    <div class="exercise"><div class="info"><div class="name">Sentadilla con barra</div><div class="notes">Sube 2,5 kg cuando completes 4×10 con buena técnica.</div></div><div class="dose"><div class="sets">4 × 6-10</div><div class="rest">120 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Peso muerto rumano con mancuernas</div></div><div class="dose"><div class="sets">3 × 8-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Prensa de piernas</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Elevación de talones en máquina</div></div><div class="dose"><div class="sets">3 × 12-15</div><div class="rest">60 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Plancha frontal</div><div class="notes">30 s activos sin arquear la espalda.</div></div><div class="dose"><div class="sets">3 × 30-45 s</div><div class="rest">60 s descanso</div></div></div>
+  </section>
+  <section class="routine-day">
+    <div class="day-head">
+      <div class="day-label">Día 2</div>
+      <h2>Empuje: pecho, hombro y tríceps</h2>
+      <p class="warmup">Calentamiento: 5 min remo ergómetro + movilidad de hombro.</p>
+    </div>
+    <div class="exercise"><div class="info"><div class="name">Press de banca con barra</div></div><div class="dose"><div class="sets">4 × 6-10</div><div class="rest">120 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Press militar con mancuernas</div></div><div class="dose"><div class="sets">3 × 8-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Aperturas en máquina</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">60 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Extensión de tríceps en polea</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">60 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Cinta inclinada</div><div class="notes">Ritmo conversacional para sumar gasto sin castigar las piernas.</div></div><div class="dose"><div class="sets">1 × 10 min</div><div class="rest">—</div></div></div>
+  </section>
+  <section class="routine-day">
+    <div class="day-head">
+      <div class="day-label">Día 3</div>
+      <h2>Tirón: espalda y bíceps</h2>
+      <p class="warmup">Calentamiento: 5 min elíptica + movilidad escapular.</p>
+    </div>
+    <div class="exercise"><div class="info"><div class="name">Jalón al pecho</div></div><div class="dose"><div class="sets">4 × 8-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Remo con barra</div></div><div class="dose"><div class="sets">4 × 6-10</div><div class="rest">120 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Face pull</div></div><div class="dose"><div class="sets">3 × 12-15</div><div class="rest">60 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Curl de bíceps con mancuernas</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">60 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Elevación de piernas colgado</div></div><div class="dose"><div class="sets">3 × 10-15</div><div class="rest">60 s descanso</div></div></div>
+  </section>
+  <section class="routine-day">
+    <div class="day-head">
+      <div class="day-label">Día 4</div>
+      <h2>Cuerpo completo + cardio</h2>
+      <p class="warmup">Calentamiento: 5 min bici + movilidad general.</p>
+    </div>
+    <div class="exercise"><div class="info"><div class="name">Peso muerto con barra</div></div><div class="dose"><div class="sets">4 × 5-8</div><div class="rest">150 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Press inclinado con mancuernas</div></div><div class="dose"><div class="sets">3 × 8-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Remo en polea baja</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Zancadas con mancuernas</div></div><div class="dose"><div class="sets">3 × 10 por pierna</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Bici o caminadora</div><div class="notes">Cardio final suave para completar el gasto diario.</div></div><div class="dose"><div class="sets">1 × 15 min</div><div class="rest">—</div></div></div>
+  </section>
+  <section class="routine-block">
+    <div class="label">Progresión</div>
+    <p>Semanas 1-2: aprende la técnica con 2-3 repeticiones en reserva. Cuando alcances el techo de repeticiones en todas las series, sube 2,5 kg en ejercicios superiores o 5 kg en piernas. Si el peso no baja durante 2-4 semanas seguidas, agrega 10 min de cardio ligero o revisa tu déficit.</p>
+  </section>
+  <section class="routine-block">
+    <div class="label">Notas</div>
+    <p>Descansa 48 h entre sesiones de fuerza y camina 8.000-10.000 pasos al día. Si duele una articulación, detén el ejercicio y consulta a un profesional.</p>
+  </section>
+  <h2 class="subhead">Preferencias</h2>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label for="r-days">Días por semana</label>
+      <div class="input"><select id="r-days"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option></select><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></div>
+    </div>
+    <div class="field">
+      <label id="r-level-label">Nivel</label>
+      <div class="seg" role="group" aria-labelledby="r-level-label">
+        <button type="button" class="on">Principiante</button>
+        <button type="button">Intermedio</button>
+        <button type="button">Avanzado</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="r-duration">Duración por sesión</label>
+      <div class="input"><select id="r-duration"><option>30 min</option><option>45 min</option><option selected>60 min</option><option>75 min</option></select><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></div>
+    </div>
+    <div class="field">
+      <label for="r-equipment">Equipo</label>
+      <div class="input"><select id="r-equipment"><option selected>Gimnasio completo</option><option>Mancuernas y banco</option><option>Casa</option><option>Peso corporal</option></select><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></div>
+    </div>
+    <div class="field">
+      <label for="r-limits">Limitaciones o lesiones</label>
+      <textarea id="r-limits" class="textarea" rows="3" placeholder="Opcional: molestias o lesiones que deba respetar."></textarea>
+      <p class="help">La rutina se adapta a lo que escribas aquí.</p>
+    </div>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" type="button" data-action="routine-generate">Actualizar rutina</button>
+  </nav>
+</main>
+
 <script>
 /* prototype behaviour only — the Leptos UI owns the real logic */
 const fmt = n => new Intl.NumberFormat('es-CO').format(Math.round(n)).replace('-', '−');
@@ -604,6 +724,7 @@ document.addEventListener('click', e => {
   if (a.dataset.action === 'text-analyze') location.hash = 'analizando-texto';
   if (a.dataset.action === 'check-update') { a.textContent = 'Estás al día'; }
   if (a.dataset.action === 'dismiss-update' || a.dataset.action === 'do-update') location.hash = 'hoy';
+  if (a.dataset.action === 'routine-generate') { a.textContent = 'Creando rutina…'; }
   if (a.dataset.action === 'save') {
     const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0), left = goal - eaten - debit;
     const li = document.createElement('li');

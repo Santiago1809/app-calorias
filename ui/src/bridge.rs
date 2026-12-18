@@ -123,6 +123,77 @@ pub struct SettingsDto {
     pub model: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoutinePreferencesDto {
+    pub days_per_week: u8,
+    pub level: String,
+    pub session_minutes: u16,
+    pub equipment: String,
+    #[serde(default)]
+    pub limitations: Option<String>,
+}
+
+impl Default for RoutinePreferencesDto {
+    fn default() -> Self {
+        Self {
+            days_per_week: 4,
+            level: "beginner".into(),
+            session_minutes: 60,
+            equipment: "full_gym".into(),
+            limitations: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ExerciseDto {
+    pub name: String,
+    pub sets: u8,
+    pub reps: String,
+    #[serde(default)]
+    pub rest_seconds: Option<u16>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct RoutineDayDto {
+    pub label: String,
+    pub focus: String,
+    #[serde(default)]
+    pub warmup: Option<String>,
+    pub exercises: Vec<ExerciseDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct RoutineDto {
+    pub name: String,
+    pub summary: String,
+    pub goal: String,
+    #[serde(default)]
+    pub days_per_week: u8,
+    pub days: Vec<RoutineDayDto>,
+    pub progression: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct RoutineRecordDto {
+    pub routine: RoutineDto,
+    pub preferences: RoutinePreferencesDto,
+    pub generated_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct RoutineStateDto {
+    pub record: Option<RoutineRecordDto>,
+    pub preferences: RoutinePreferencesDto,
+    pub corrupt_message: Option<String>,
+    pub has_api_key: bool,
+    pub can_generate: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct AnalyzeErrorDto {
     pub kind: String,
@@ -187,6 +258,17 @@ struct SaveMealPayload<'a> {
 #[derive(Serialize)]
 struct DeleteMealPayload {
     id: i64,
+}
+
+#[derive(Serialize)]
+struct LoadRoutinePayload<'a> {
+    date: &'a str,
+}
+
+#[derive(Serialize)]
+struct GenerateRoutinePayload<'a> {
+    today: &'a str,
+    preferences: &'a RoutinePreferencesDto,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -528,4 +610,41 @@ pub fn local_offset_minutes() -> i32 {
 
 pub fn local_hhmm(unix_secs: i64) -> String {
     crate::logic::local_hhmm(unix_secs, local_offset_minutes())
+}
+
+pub async fn load_routine(date: &str) -> Result<RoutineStateDto, String> {
+    let payload = payload_of(&LoadRoutinePayload { date })?;
+    invoke("load_routine", Some(payload)).await
+}
+
+pub async fn generate_routine(
+    today: &str,
+    preferences: &RoutinePreferencesDto,
+) -> Result<RoutineRecordDto, AnalyzeErrorDto> {
+    let payload = payload_of(&GenerateRoutinePayload { today, preferences }).map_err(|message| {
+        AnalyzeErrorDto {
+            kind: "validation".into(),
+            message,
+        }
+    })?;
+    let args = js_sys::Object::new();
+    if js_sys::Reflect::set(&args, &JsValue::from_str("payload"), &payload).is_err() {
+        return Err(AnalyzeErrorDto {
+            kind: "validation".into(),
+            message: "No pude preparar las preferencias.".into(),
+        });
+    }
+    match invoke_raw("generate_routine", args.into()).await {
+        Ok(value) => serde_wasm_bindgen::from_value(value).map_err(|err| AnalyzeErrorDto {
+            kind: "badResponse".into(),
+            message: err.to_string(),
+        }),
+        Err(err) => {
+            let fallback = js_err(err.clone());
+            Err(serde_wasm_bindgen::from_value::<AnalyzeErrorDto>(err).unwrap_or(AnalyzeErrorDto {
+                kind: "badResponse".into(),
+                message: fallback,
+            }))
+        }
+    }
 }

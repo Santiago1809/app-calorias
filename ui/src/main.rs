@@ -9,23 +9,31 @@ mod logic;
 
 use bridge::{
     AnalyzeErrorDto, MealDto, MeasurementDto, NutrientsDto, PlanOverviewDto, ProfileDto,
-    SaveItemPayload, SettingsDto, TodayDto, UpdateCheckDto,
+    RoutinePreferencesDto, RoutineRecordDto, RoutineStateDto, SaveItemPayload, SettingsDto,
+    TodayDto, UpdateCheckDto,
 };
 use logic::{
-    adjusted_note, breakdown_rows, chart_layout, detail_macros, error_code_line, error_copy,
+    RoutineGuard, RoutinePrefs, adjusted_note, breakdown_rows, chart_layout, detail_macros,
+    equipment_label, error_code_line, error_copy,
     error_screen, fmt_debit, fmt_decimal, fmt_number, foods_summary, goal_headline,
     goal_progress_line, indicator_rows, items_caption, ledger_rows, macro_line, measurement_meta,
     newest_first, next_meal_foot, parse_decimal_text, parse_optional_decimal_text, plan_error_field,
     plan_goal_summary, progress_weight_label, qualifier, retry_source, review_hint,
     can_start_update, install_outcome_view, settings_update_status, short_date,
     should_show_update_card, signed_weight, source_from_photo, source_from_text, today_variant,
-    update_action_label, update_card_body, update_error_view, update_heading, validate_model,
-    version_label,
+    exercise_dose_line, exercise_rest_line, level_label, routine_context_line, routine_dock_label,
+    routine_error_message, routine_guard, routine_meta_line, update_action_label, update_card_body,
+    update_error_view, update_heading, validate_model, validate_routine_prefs, version_label,
+    warmup_line,
     waist_summary_line, weekly_average_line, DraftItem, ErrorScreen, MealSource, Nutrients,
     PlanField, TodayVariant, CAPTURE_GALLERY_LABEL, CAPTURE_PHOTO_LABEL, CAPTURE_TEXT_LABEL,
     NO_PHOTO_BODY, NO_PHOTO_LABEL, TEXT_DESCRIPTION_HELP, TEXT_DESCRIPTION_LABEL,
     TEXT_DESCRIPTION_PLACEHOLDER, TEXT_QUOTE_LABEL, TEXT_SUBMIT_LABEL, UPDATE_DISMISS_LABEL,
     UPDATE_DOWNLOADING_LABEL, UPDATE_FALLBACK_LABEL, UPDATE_OPENING_MESSAGE,
+    ROUTINE_CORRUPT_TITLE, ROUTINE_EMPTY_BODY,
+    ROUTINE_EMPTY_LABEL, ROUTINE_FAILED_TITLE, ROUTINE_GO_TO_PLAN_LABEL,
+    ROUTINE_GO_TO_SETTINGS_LABEL, ROUTINE_MISSING_KEY_BODY, ROUTINE_MISSING_KEY_TITLE,
+    ROUTINE_MISSING_PLAN_BODY, ROUTINE_MISSING_PLAN_TITLE, ROUTINE_RETRY_LABEL, ROUTINE_TITLE,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,6 +49,7 @@ enum Screen {
     Plan,
     Progreso,
     Texto,
+    Rutina,
 }
 
 /// Fields of the plan and measurement forms (both share one state, see `BodyForm`).
@@ -259,6 +268,58 @@ struct Ctx {
     settings_check_busy: RwSignal<bool>,
     settings_update_msg: RwSignal<Option<String>>,
     settings_update_error: RwSignal<Option<String>>,
+    routine_state: RwSignal<Option<RoutineStateDto>>,
+    routine_form: RwSignal<RoutineForm>,
+    routine_busy: RwSignal<bool>,
+    routine_error: RwSignal<Option<AnalyzeErrorDto>>,
+    routine_load_error: RwSignal<Option<String>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RoutineForm {
+    days_per_week: u8,
+    level: String,
+    session_minutes: u16,
+    equipment: String,
+    limitations: String,
+    error: Option<String>,
+}
+
+impl RoutineForm {
+    fn from_prefs(prefs: &RoutinePreferencesDto) -> Self {
+        Self {
+            days_per_week: prefs.days_per_week,
+            level: prefs.level.clone(),
+            session_minutes: prefs.session_minutes,
+            equipment: prefs.equipment.clone(),
+            limitations: prefs.limitations.clone().unwrap_or_default(),
+            error: None,
+        }
+    }
+
+    fn to_prefs(&self) -> RoutinePrefs {
+        RoutinePrefs {
+            days_per_week: self.days_per_week,
+            level: self.level.clone(),
+            session_minutes: self.session_minutes,
+            equipment: self.equipment.clone(),
+            limitations: if self.limitations.trim().is_empty() {
+                None
+            } else {
+                Some(self.limitations.clone())
+            },
+        }
+    }
+
+    fn to_dto(&self, prefs: &RoutinePrefs) -> RoutinePreferencesDto {
+        RoutinePreferencesDto {
+            days_per_week: prefs.days_per_week,
+            level: prefs.level.clone(),
+            session_minutes: prefs.session_minutes,
+            equipment: prefs.equipment.clone(),
+            limitations: prefs.limitations.clone(),
+        }
+    }
 }
 
 fn run_update(ctx: Ctx) {
@@ -568,6 +629,105 @@ fn open_progress(ctx: Ctx) {
         let overview = ctx.overview.get_untracked();
         ctx.body.set(BodyForm::from_overview(&overview, &date));
         ctx.screen.set(Screen::Progreso);
+    });
+}
+
+fn apply_routine_state(ctx: Ctx, state: RoutineStateDto) {
+    ctx.routine_form.set(RoutineForm::from_prefs(&state.preferences));
+    ctx.routine_state.set(Some(state));
+}
+
+async fn fetch_routine_state(ctx: Ctx) {
+    let date = bridge::today_local_ymd();
+    if let Ok(overview) = bridge::load_plan_overview(&date).await {
+        ctx.overview.set(overview);
+    }
+    match bridge::load_routine(&date).await {
+        Ok(state) => {
+            ctx.routine_load_error.set(None);
+            apply_routine_state(ctx, state);
+        }
+        Err(message) => {
+            ctx.routine_load_error.set(Some(message));
+        }
+    }
+}
+
+fn open_routine(ctx: Ctx) {
+    ctx.routine_error.set(None);
+    spawn_local(async move {
+        fetch_routine_state(ctx).await;
+        ctx.screen.set(Screen::Rutina);
+    });
+}
+
+fn generate_routine(ctx: Ctx) {
+    if ctx.routine_busy.get_untracked() {
+        return;
+    }
+    let allowed = ctx.routine_state.with(|state| {
+        state
+            .as_ref()
+            .is_some_and(|s| routine_guard(s.has_api_key, s.can_generate) == RoutineGuard::Ready)
+    });
+    if !allowed {
+        return;
+    }
+    let form = ctx.routine_form.get_untracked();
+    let prefs = form.to_prefs();
+    let normalized = match validate_routine_prefs(&prefs) {
+        Ok(prefs) => prefs,
+        Err(message) => {
+            ctx.routine_form.update(|f| f.error = Some(message));
+            return;
+        }
+    };
+    let dto = form.to_dto(&normalized);
+    let today = bridge::today_local_ymd();
+    ctx.routine_busy.set(true);
+    ctx.routine_error.set(None);
+    ctx.routine_form.update(|f| f.error = None);
+    spawn_local(async move {
+        match bridge::generate_routine(&today, &dto).await {
+            Ok(record) => {
+                ctx.routine_state.update(|state| {
+                    if let Some(state) = state {
+                        state.record = Some(record.clone());
+                        state.preferences = record.preferences.clone();
+                        state.corrupt_message = None;
+                    } else {
+                        *state = Some(RoutineStateDto {
+                            record: Some(record.clone()),
+                            preferences: record.preferences.clone(),
+                            corrupt_message: None,
+                            has_api_key: true,
+                            can_generate: true,
+                        });
+                    }
+                });
+                ctx.routine_form.update(|f| {
+                    *f = RoutineForm::from_prefs(&record.preferences);
+                });
+                ctx.routine_error.set(None);
+            }
+            Err(err) => {
+                match err.kind.as_str() {
+                    "missingKey" => ctx.routine_state.update(|state| {
+                        if let Some(state) = state {
+                            state.has_api_key = false;
+                        }
+                    }),
+                    "missingPlan" => ctx.routine_state.update(|state| {
+                        if let Some(state) = state {
+                            state.can_generate = false;
+                        }
+                    }),
+                    _ => {}
+                }
+                ctx.routine_error.set(Some(err));
+            }
+        }
+        ctx.routine_busy.set(false);
     });
 }
 
@@ -976,9 +1136,14 @@ fn HoyView(ctx: Ctx) -> impl IntoView {
                     <img class="brand-logo" src="img/logo.svg" alt="sôma" />
                     <div class="date">{date_label}</div>
                 </div>
-                <button class="icon-btn" aria-label="Ajustes" on:click=move |_| open_settings(ctx)>
-                    <svg><use href="#i-settings"></use></svg>
-                </button>
+                <div class="topbar-actions">
+                    <button class="icon-btn" aria-label="Rutina" on:click=move |_| open_routine(ctx)>
+                        <svg><use href="#i-dumbbell"></use></svg>
+                    </button>
+                    <button class="icon-btn" aria-label="Ajustes" on:click=move |_| open_settings(ctx)>
+                        <svg><use href="#i-settings"></use></svg>
+                    </button>
+                </div>
             </header>
             {move || ctx.plan_note.get().map(|note| view! {
                 <div class="notice" role="status">
@@ -1931,6 +2096,421 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
     }
 }
 
+fn routine_day_view(day: bridge::RoutineDayDto) -> AnyView {
+    let warmup = warmup_line(day.warmup.as_deref()).map(|line| {
+        view! { <p class="warmup">{line}</p> }.into_any()
+    });
+    let exercises = day
+        .exercises
+        .into_iter()
+        .map(|exercise| {
+            let notes = exercise.notes.clone().filter(|n| !n.trim().is_empty()).map(|n| {
+                view! { <div class="notes">{n}</div> }.into_any()
+            });
+            view! {
+                <div class="exercise">
+                    <div class="info">
+                        <div class="name">{exercise.name.clone()}</div>
+                        {notes}
+                    </div>
+                    <div class="dose">
+                        <div class="sets">{exercise_dose_line(exercise.sets, &exercise.reps)}</div>
+                        <div class="rest">{exercise_rest_line(exercise.rest_seconds)}</div>
+                    </div>
+                </div>
+            }
+        })
+        .collect_view();
+    view! {
+        <section class="routine-day">
+            <div class="day-head">
+                <div class="day-label">{day.label}</div>
+                <h2>{day.focus}</h2>
+                {warmup}
+            </div>
+            {exercises}
+        </section>
+    }
+    .into_any()
+}
+
+fn routine_body(ctx: Ctx, record: Option<RoutineRecordDto>) -> AnyView {
+    let context_line = move || {
+        ctx.overview.with(|o| {
+            let goal = o.profile.as_ref().map(|p| p.goal.as_str());
+            let weight = o.latest_measurement.as_ref().map(|m| m.weight_kg);
+            let average = o
+                .progress
+                .as_ref()
+                .and_then(|p| p.average_weekly_weight_change_kg);
+            routine_context_line(goal, weight, average)
+        })
+    };
+
+    let mut content: Vec<AnyView> = Vec::new();
+    match &record {
+        Some(record) => {
+            let routine = &record.routine;
+            content.push(
+                view! {
+                    <section class="routine-head" aria-label="Tu rutina">
+                        <div class="label">{move || context_line()}</div>
+                        <h1>{routine.name.clone()}</h1>
+                        <p class="routine-summary">{routine.summary.clone()}</p>
+                        <div class="routine-meta">
+                            {routine_meta_line(
+                                record.preferences.days_per_week,
+                                record.preferences.session_minutes,
+                                &record.preferences.equipment,
+                                &record.generated_at,
+                            )}
+                        </div>
+                    </section>
+                }
+                .into_any(),
+            );
+            for day in routine.days.clone() {
+                content.push(routine_day_view(day));
+            }
+            content.push(
+                view! {
+                    <section class="routine-block">
+                        <div class="label">"Progresión"</div>
+                        <p>{routine.progression.clone()}</p>
+                    </section>
+                }
+                .into_any(),
+            );
+            if let Some(notes) = routine.notes.clone().filter(|n| !n.trim().is_empty()) {
+                content.push(
+                    view! {
+                        <section class="routine-block">
+                            <div class="label">"Notas"</div>
+                            <p>{notes}</p>
+                        </section>
+                    }
+                    .into_any(),
+                );
+            }
+        }
+        None => {
+            content.push(
+                view! {
+                    <div class="empty routine-head">
+                        <div class="label">{move || context_line()}</div>
+                        <h2>{ROUTINE_EMPTY_LABEL}</h2>
+                        <p>{ROUTINE_EMPTY_BODY}</p>
+                    </div>
+                }
+                .into_any(),
+            );
+        }
+    }
+    content.into_iter().collect_view().into_any()
+}
+
+#[component]
+fn RoutineView(ctx: Ctx) -> AnyView {
+    let back = move |_| ctx.screen.set(Screen::Hoy);
+    let state = ctx.routine_state.get_untracked();
+    let load_error = ctx.routine_load_error.get_untracked();
+
+    if let Some(message) = load_error {
+        return view! {
+            <main class="screen">
+                <header class="topbar sub">
+                    <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                        <svg><use href="#i-back"></use></svg>
+                    </button>
+                    <div class="title">{ROUTINE_TITLE}</div>
+                </header>
+                <div class="notice" role="alert">
+                    <svg><use href="#i-alert"></use></svg>
+                    <div>
+                        <h2>"No pude cargar tu rutina"</h2>
+                        <p>{message}</p>
+                    </div>
+                </div>
+                <nav class="dock">
+                    <button class="btn btn-primary" on:click=move |_| open_routine(ctx)>
+                        {ROUTINE_RETRY_LABEL}
+                    </button>
+                </nav>
+            </main>
+        }
+        .into_any();
+    }
+
+    let Some(state) = state else {
+        return view! {
+            <main class="screen">
+                <header class="topbar sub">
+                    <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                        <svg><use href="#i-back"></use></svg>
+                    </button>
+                    <div class="title">{ROUTINE_TITLE}</div>
+                </header>
+                <div class="status" role="status">
+                    <h2>"Cargando tu rutina…"</h2>
+                </div>
+            </main>
+        }
+        .into_any();
+    };
+
+    let guard = routine_guard(state.has_api_key, state.can_generate);
+    if guard != RoutineGuard::Ready {
+        let (icon, title, body, action_label) = match guard {
+            RoutineGuard::MissingKey => (
+                "#i-key",
+                ROUTINE_MISSING_KEY_TITLE,
+                ROUTINE_MISSING_KEY_BODY,
+                ROUTINE_GO_TO_SETTINGS_LABEL,
+            ),
+            _ => (
+                "#i-target",
+                ROUTINE_MISSING_PLAN_TITLE,
+                ROUTINE_MISSING_PLAN_BODY,
+                ROUTINE_GO_TO_PLAN_LABEL,
+            ),
+        };
+        return view! {
+            <main class="screen">
+                <header class="topbar sub">
+                    <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                        <svg><use href="#i-back"></use></svg>
+                    </button>
+                    <div class="title">{ROUTINE_TITLE}</div>
+                </header>
+                <div class="notice" role="status">
+                    <svg><use href=icon></use></svg>
+                    <div>
+                        <h2>{title}</h2>
+                        <p>{body}</p>
+                    </div>
+                </div>
+                <nav class="dock">
+                    <button class="btn btn-primary" on:click=move |_| match guard {
+                        RoutineGuard::MissingKey => open_settings(ctx),
+                        _ => open_plan(ctx),
+                    }>
+                        {action_label}
+                    </button>
+                </nav>
+            </main>
+        }
+        .into_any();
+    }
+
+    let days_change = move |ev: web_sys::Event| {
+        let value = event_select_value(&ev);
+        if let Ok(days) = value.parse::<u8>() {
+            ctx.routine_form.update(|f| {
+                f.days_per_week = days;
+                f.error = None;
+            });
+        }
+    };
+    let duration_change = move |ev: web_sys::Event| {
+        let value = event_select_value(&ev);
+        if let Ok(minutes) = value.parse::<u16>() {
+            ctx.routine_form.update(|f| {
+                f.session_minutes = minutes;
+                f.error = None;
+            });
+        }
+    };
+    let equipment_change = move |ev: web_sys::Event| {
+        let value = event_select_value(&ev);
+        ctx.routine_form.update(|f| {
+            f.equipment = value;
+            f.error = None;
+        });
+    };
+    let limits_input = move |ev: web_sys::Event| {
+        let value = event_textarea_value(&ev);
+        ctx.routine_form.update(|f| {
+            f.limitations = value;
+            f.error = None;
+        });
+    };
+    let routine_error_view = move || {
+        ctx.routine_error.get().map(|err| {
+            let message = routine_error_message(&err.kind, &err.message);
+            let kind = err.kind.clone();
+            view! {
+                <div class="notice" role="alert">
+                    <svg><use href="#i-alert"></use></svg>
+                    <div>
+                        <h2>{ROUTINE_FAILED_TITLE}</h2>
+                        <p>{message}</p>
+                        {if kind == "missingKey" {
+                            view! {
+                                <button class="btn btn-secondary" type="button" on:click=move |_| open_settings(ctx)>
+                                    {ROUTINE_GO_TO_SETTINGS_LABEL}
+                                </button>
+                            }.into_any()
+                        } else if kind == "missingPlan" {
+                            view! {
+                                <button class="btn btn-secondary" type="button" on:click=move |_| open_plan(ctx)>
+                                    {ROUTINE_GO_TO_PLAN_LABEL}
+                                </button>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <button
+                                    class="btn btn-secondary"
+                                    type="button"
+                                    disabled=move || ctx.routine_busy.get()
+                                    on:click=move |_| generate_routine(ctx)
+                                >
+                                    {ROUTINE_RETRY_LABEL}
+                                </button>
+                            }.into_any()
+                        }}
+                    </div>
+                </div>
+            }
+        })
+    };
+    let duration_options = {
+        let form = ctx.routine_form.get_untracked();
+        let mut minutes = vec![30u16, 45, 60, 75];
+        if !minutes.contains(&form.session_minutes) {
+            minutes.push(form.session_minutes);
+            minutes.sort_unstable();
+        }
+        minutes
+    };
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">{ROUTINE_TITLE}</div>
+            </header>
+            {move || ctx.routine_state.with(|s| s.as_ref().and_then(|st| st.corrupt_message.clone())).map(|message| view! {
+                <div class="notice" role="alert">
+                    <svg><use href="#i-alert"></use></svg>
+                    <div>
+                        <h2>{ROUTINE_CORRUPT_TITLE}</h2>
+                        <p>{message}</p>
+                    </div>
+                </div>
+            })}
+            {move || routine_body(ctx, ctx.routine_state.with(|s| s.as_ref().and_then(|st| st.record.clone())))}
+            <h2 class="subhead">"Preferencias"</h2>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                {move || ctx.routine_form.with(|f| f.error.clone()).map(|message| view! {
+                    <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                })}
+                <div class="field">
+                    <label for="r-days">"Días por semana"</label>
+                    <div class="input">
+                        <select id="r-days" on:change=days_change>
+                            {(2..=6u8).map(|days| view! {
+                                <option value=days.to_string() selected=move || ctx.routine_form.with(|f| f.days_per_week == days)>
+                                    {days.to_string()}
+                                </option>
+                            }).collect_view()}
+                        </select>
+                        <svg class="chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                    </div>
+                </div>
+                <div class="field">
+                    <label id="r-level-label">"Nivel"</label>
+                    <div class="seg" role="group" aria-labelledby="r-level-label">
+                        {["beginner", "intermediate", "advanced"]
+                            .into_iter()
+                            .map(|value| {
+                                let label = level_label(value);
+                                view! {
+                                <button
+                                    type="button"
+                                    class:on=move || ctx.routine_form.with(|f| f.level == value)
+                                    aria-pressed=move || if ctx.routine_form.with(|f| f.level == value) { "true" } else { "false" }
+                                    on:click=move |_| ctx.routine_form.update(|f| {
+                                        f.level = value.to_string();
+                                        f.error = None;
+                                    })
+                                >
+                                    {label}
+                                </button>
+                            }
+                            })
+                            .collect_view()}
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="r-duration">"Duración por sesión"</label>
+                    <div class="input">
+                        <select id="r-duration" on:change=duration_change>
+                            {duration_options.into_iter().map(|minutes| view! {
+                                <option value=minutes.to_string() selected=move || ctx.routine_form.with(|f| f.session_minutes == minutes)>
+                                    {format!("{minutes} min")}
+                                </option>
+                            }).collect_view()}
+                        </select>
+                        <svg class="chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="r-equipment">"Equipo"</label>
+                    <div class="input">
+                        <select id="r-equipment" on:change=equipment_change>
+                            {["full_gym", "dumbbells", "home", "bodyweight"].into_iter().map(|value| view! {
+                                <option value=value selected=move || ctx.routine_form.with(|f| f.equipment == value)>
+                                    {equipment_label(value)}
+                                </option>
+                            }).collect_view()}
+                        </select>
+                        <svg class="chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                    </div>
+                </div>
+                <div class="field">
+                    <label for="r-limits">"Limitaciones o lesiones"</label>
+                    <textarea
+                        id="r-limits"
+                        class="textarea"
+                        rows="3"
+                        placeholder="Opcional: molestias o lesiones que deba respetar."
+                        prop:value=move || ctx.routine_form.with(|f| f.limitations.clone())
+                        on:input=limits_input
+                    ></textarea>
+                    <p class="help">"La rutina se adapta a lo que escribas aquí."</p>
+                </div>
+            </form>
+            {routine_error_view}
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    type="button"
+                    class:loading=move || ctx.routine_busy.get()
+                    disabled=move || ctx.routine_busy.get()
+                    aria-busy=move || if ctx.routine_busy.get() { "true" } else { "false" }
+                    on:click=move |_| generate_routine(ctx)
+                >
+                    {move || if ctx.routine_busy.get() {
+                        Some(view! { <span class="spinner" aria-hidden="true"></span> })
+                    } else {
+                        None
+                    }}
+                    {move || {
+                        let busy = ctx.routine_busy.get();
+                        let has_record = ctx.routine_state.with(|s| {
+                            s.as_ref().and_then(|st| st.record.as_ref()).is_some()
+                        });
+                        routine_dock_label(has_record, busy)
+                    }}
+                </button>
+            </nav>
+        </main>
+    }
+    .into_any()
+}
+
 #[component]
 fn App() -> impl IntoView {
     let ctx = Ctx {
@@ -1958,6 +2538,11 @@ fn App() -> impl IntoView {
         settings_check_busy: RwSignal::new(false),
         settings_update_msg: RwSignal::new(None),
         settings_update_error: RwSignal::new(None),
+        routine_state: RwSignal::new(None),
+        routine_form: RwSignal::new(RoutineForm::from_prefs(&RoutinePreferencesDto::default())),
+        routine_busy: RwSignal::new(false),
+        routine_error: RwSignal::new(None),
+        routine_load_error: RwSignal::new(None),
     };
 
     spawn_local(async move {
@@ -1973,6 +2558,7 @@ fn App() -> impl IntoView {
         if let Ok(overview) = bridge::load_plan_overview(&date).await {
             ctx.overview.set(overview);
         }
+        fetch_routine_state(ctx).await;
         ctx.loaded.set(true);
     });
 
@@ -2005,6 +2591,7 @@ fn App() -> impl IntoView {
                 Screen::Ajustes => view! { <SettingsView ctx=ctx /> }.into_any(),
                 Screen::Plan => view! { <PlanView ctx=ctx /> }.into_any(),
                 Screen::Progreso => view! { <ProgressView ctx=ctx /> }.into_any(),
+                Screen::Rutina => view! { <RoutineView ctx=ctx /> }.into_any(),
             }
         }}
     }

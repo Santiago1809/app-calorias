@@ -913,6 +913,284 @@ pub fn update_error_view(message: &str) -> (bool, String) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutinePrefs {
+    pub days_per_week: u8,
+    pub level: String,
+    pub session_minutes: u16,
+    pub equipment: String,
+    pub limitations: Option<String>,
+}
+
+impl Default for RoutinePrefs {
+    fn default() -> Self {
+        Self {
+            days_per_week: 4,
+            level: "beginner".into(),
+            session_minutes: 60,
+            equipment: "full_gym".into(),
+            limitations: None,
+        }
+    }
+}
+
+pub const ROUTINE_TITLE: &str = "Rutina";
+pub const ROUTINE_CREATE_LABEL: &str = "Crear rutina";
+pub const ROUTINE_UPDATE_LABEL: &str = "Actualizar rutina";
+pub const ROUTINE_CREATING_LABEL: &str = "Creando rutina…";
+pub const ROUTINE_RETRY_LABEL: &str = "Reintentar";
+pub const ROUTINE_MISSING_KEY_TITLE: &str = "Falta tu clave de Gemini";
+pub const ROUTINE_MISSING_KEY_BODY: &str =
+    "sôma usa tu propia clave para crear tu rutina. Pégala en Ajustes; solo se guarda en este teléfono.";
+pub const ROUTINE_MISSING_PLAN_TITLE: &str = "Completa tu plan y tu última medición";
+pub const ROUTINE_MISSING_PLAN_BODY: &str =
+    "Para adaptar tu rutina a tu progreso y objetivo, primero crea tu plan y guarda una medición.";
+pub const ROUTINE_CORRUPT_TITLE: &str = "No pude leer tu rutina guardada";
+pub const ROUTINE_EMPTY_LABEL: &str = "Tu rutina";
+pub const ROUTINE_EMPTY_BODY: &str =
+    "Tu rutina se adapta a tu plan, tu última medición y tu progreso. Ajusta las preferencias y crea una rutina para tu objetivo.";
+pub const ROUTINE_FAILED_TITLE: &str = "No pude crear la rutina";
+pub const ROUTINE_GO_TO_SETTINGS_LABEL: &str = "Ir a Ajustes";
+pub const ROUTINE_GO_TO_PLAN_LABEL: &str = "Ir a Mi plan";
+
+pub fn equipment_label(value: &str) -> &'static str {
+    match value {
+        "full_gym" => "Gimnasio completo",
+        "dumbbells" => "Mancuernas y banco",
+        "home" => "Casa",
+        "bodyweight" => "Peso corporal",
+        _ => "—",
+    }
+}
+
+pub fn level_label(value: &str) -> &'static str {
+    match value {
+        "beginner" => "Principiante",
+        "intermediate" => "Intermedio",
+        "advanced" => "Avanzado",
+        _ => "—",
+    }
+}
+
+pub fn routine_goal_label(goal: &str) -> &'static str {
+    match goal {
+        "lose" => "Perder grasa",
+        "maintain" => "Mantener",
+        "gain" => "Ganar músculo",
+        _ => "Tu plan",
+    }
+}
+
+pub fn routine_goal_phrase(goal: &str) -> String {
+    match goal {
+        "lose" | "maintain" | "gain" => {
+            format!("Para {}", routine_goal_label(goal).to_lowercase())
+        }
+        _ => "Tu plan".into(),
+    }
+}
+
+pub fn routine_context_line(
+    goal: Option<&str>,
+    latest_weight_kg: Option<f64>,
+    weekly_average_kg: Option<f64>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(goal) = goal {
+        parts.push(routine_goal_phrase(goal));
+    }
+    if let Some(weight) = latest_weight_kg
+        && weight.is_finite()
+        && weight > 0.0
+    {
+        parts.push(format!("{} kg", fmt_decimal(weight, 1)));
+    }
+    if let Some(average) = weekly_average_kg
+        && average.is_finite()
+    {
+        parts.push(format!("{} kg/semana", signed_decimal(average, 2)));
+    }
+    if parts.is_empty() {
+        "Tu plan actual".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+pub fn routine_meta_line(
+    days_per_week: u8,
+    session_minutes: u16,
+    equipment: &str,
+    generated_at: &str,
+) -> String {
+    let days = if days_per_week == 1 {
+        "1 día/semana".to_string()
+    } else {
+        format!("{days_per_week} días/semana")
+    };
+    format!(
+        "{days} · {session_minutes} min · {} · Actualizada el {}",
+        equipment_label(equipment),
+        short_date(generated_at)
+    )
+}
+
+pub fn exercise_dose_line(sets: u8, reps: &str) -> String {
+    let reps = reps.trim();
+    if reps.is_empty() {
+        format!("{sets} × —")
+    } else {
+        format!("{sets} × {reps}")
+    }
+}
+
+pub fn exercise_rest_line(rest_seconds: Option<u16>) -> String {
+    match rest_seconds {
+        Some(seconds) => format!("{seconds} s descanso"),
+        None => "—".into(),
+    }
+}
+
+pub fn warmup_line(warmup: Option<&str>) -> Option<String> {
+    let text = warmup?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    if lower.starts_with("calentamiento") {
+        Some(text.to_string())
+    } else {
+        Some(format!("Calentamiento: {text}"))
+    }
+}
+
+pub fn routine_dock_label(has_record: bool, busy: bool) -> &'static str {
+    if busy {
+        ROUTINE_CREATING_LABEL
+    } else if has_record {
+        ROUTINE_UPDATE_LABEL
+    } else {
+        ROUTINE_CREATE_LABEL
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutineGuard {
+    Ready,
+    MissingKey,
+    MissingPlan,
+}
+
+pub fn routine_guard(has_api_key: bool, can_generate: bool) -> RoutineGuard {
+    if !has_api_key {
+        RoutineGuard::MissingKey
+    } else if !can_generate {
+        RoutineGuard::MissingPlan
+    } else {
+        RoutineGuard::Ready
+    }
+}
+
+pub fn validate_routine_prefs(prefs: &RoutinePrefs) -> Result<RoutinePrefs, String> {
+    let trimmed_limitations = prefs
+        .limitations
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    let normalized = RoutinePrefs {
+        days_per_week: prefs.days_per_week,
+        level: prefs.level.trim().to_string(),
+        session_minutes: prefs.session_minutes,
+        equipment: prefs.equipment.trim().to_string(),
+        limitations: trimmed_limitations,
+    };
+    if !(2..=6).contains(&normalized.days_per_week) {
+        return Err("Los días por semana deben estar entre 2 y 6".into());
+    }
+    if !matches!(
+        normalized.level.as_str(),
+        "beginner" | "intermediate" | "advanced"
+    ) {
+        return Err("El nivel debe ser beginner, intermediate o advanced".into());
+    }
+    if !(30..=120).contains(&normalized.session_minutes) {
+        return Err("La duración por sesión debe estar entre 30 y 120 minutos".into());
+    }
+    if !matches!(
+        normalized.equipment.as_str(),
+        "full_gym" | "dumbbells" | "home" | "bodyweight"
+    ) {
+        return Err("El equipo debe ser full_gym, dumbbells, home o bodyweight".into());
+    }
+    if let Some(limitations) = &normalized.limitations {
+        if limitations
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err("El texto de limitaciones contiene caracteres no permitidos".into());
+        }
+        if limitations.chars().count() > 500 {
+            return Err("El texto de limitaciones no puede superar 500 caracteres".into());
+        }
+    }
+    Ok(normalized)
+}
+
+pub fn routine_error_message(kind: &str, message: &str) -> String {
+    let message = message.trim();
+    match kind {
+        "missingKey" => {
+            "Falta tu clave de Gemini. Pégala en Ajustes para crear tu rutina.".into()
+        }
+        "missingPlan" => {
+            "Completa tu plan y tu última medición para crear tu rutina.".into()
+        }
+        "network" => {
+            if message.is_empty() {
+                "Sin conexión. Revisa tu internet y vuelve a intentarlo.".into()
+            } else {
+                format!("Sin conexión: {message}. Revisa tu internet y vuelve a intentarlo.")
+            }
+        }
+        "api" => {
+            if message.is_empty() {
+                "Gemini rechazó la clave. Revísala en Ajustes.".into()
+            } else {
+                format!("Gemini rechazó la clave: {message}")
+            }
+        }
+        "badResponse" => {
+            if message.is_empty() {
+                "No pude leer la rutina que respondió Gemini. Vuelve a intentarlo.".into()
+            } else {
+                format!("No pude leer la rutina que respondió Gemini: {message}")
+            }
+        }
+        "validation" => {
+            if message.is_empty() {
+                "Revisa las preferencias de la rutina.".into()
+            } else {
+                message.to_string()
+            }
+        }
+        "store" => {
+            if message.is_empty() {
+                "No pude guardar la rutina en este teléfono.".into()
+            } else {
+                message.to_string()
+            }
+        }
+        _ => {
+            if message.is_empty() {
+                "No pude crear la rutina. Vuelve a intentarlo.".into()
+            } else {
+                message.to_string()
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1463,5 +1741,259 @@ mod tests {
         let (failed, message) = update_error_view("   ");
         assert!(failed);
         assert!(!message.is_empty());
+    }
+
+    #[test]
+    fn routine_context_line_formats_and_ignores_hostile_values() {
+        assert_eq!(
+            routine_context_line(Some("lose"), Some(88.7), Some(-0.5143)),
+            "Para perder grasa · 88,7 kg · −0,51 kg/semana"
+        );
+        assert_eq!(
+            routine_context_line(Some("maintain"), Some(70.0), None),
+            "Para mantener · 70 kg"
+        );
+        assert_eq!(
+            routine_context_line(Some("gain"), None, Some(0.25)),
+            "Para ganar músculo · +0,25 kg/semana"
+        );
+        assert_eq!(routine_context_line(Some("lose"), None, Some(0.0)), "Para perder grasa · 0 kg/semana");
+        assert_eq!(routine_context_line(Some("unknown"), None, None), "Tu plan");
+        assert_eq!(
+            routine_context_line(Some("lose"), Some(f64::NAN), Some(f64::INFINITY)),
+            "Para perder grasa"
+        );
+        assert_eq!(
+            routine_context_line(None, Some(-5.0), Some(f64::NEG_INFINITY)),
+            "Tu plan actual"
+        );
+        assert_eq!(routine_context_line(None, Some(0.0), Some(f64::NAN)), "Tu plan actual");
+        assert_eq!(routine_context_line(None, None, None), "Tu plan actual");
+        assert_eq!(routine_context_line(None, Some(80.0), None), "80 kg");
+    }
+
+    #[test]
+    fn routine_dose_rest_warmup_and_dock_labels_handle_edges() {
+        assert_eq!(exercise_dose_line(4, "6-10"), "4 × 6-10");
+        assert_eq!(exercise_dose_line(3, " 10 por pierna "), "3 × 10 por pierna");
+        assert_eq!(exercise_dose_line(3, ""), "3 × —");
+        assert_eq!(exercise_dose_line(0, "5"), "0 × 5");
+        assert_eq!(exercise_dose_line(255, &"x".repeat(40)).chars().count(), 46);
+
+        assert_eq!(exercise_rest_line(None), "—");
+        assert_eq!(exercise_rest_line(Some(0)), "0 s descanso");
+        assert_eq!(exercise_rest_line(Some(60)), "60 s descanso");
+        assert_eq!(exercise_rest_line(Some(120)), "120 s descanso");
+        assert_eq!(exercise_rest_line(Some(u16::MAX)), "65535 s descanso");
+
+        assert_eq!(warmup_line(None), None);
+        assert_eq!(warmup_line(Some("   ")), None);
+        assert_eq!(warmup_line(Some("8 min bici")), Some("Calentamiento: 8 min bici".into()));
+        assert_eq!(
+            warmup_line(Some("Calentamiento: 5 min remo")),
+            Some("Calentamiento: 5 min remo".into())
+        );
+        assert_eq!(
+            warmup_line(Some("  calentamiento de hombro  ")),
+            Some("calentamiento de hombro".into())
+        );
+
+        assert_eq!(routine_dock_label(false, false), ROUTINE_CREATE_LABEL);
+        assert_eq!(routine_dock_label(true, false), ROUTINE_UPDATE_LABEL);
+        assert_eq!(routine_dock_label(false, true), ROUTINE_CREATING_LABEL);
+        assert_eq!(routine_dock_label(true, true), ROUTINE_CREATING_LABEL);
+        assert_eq!(ROUTINE_CREATE_LABEL, "Crear rutina");
+        assert_eq!(ROUTINE_UPDATE_LABEL, "Actualizar rutina");
+        assert_eq!(ROUTINE_CREATING_LABEL, "Creando rutina…");
+    }
+
+    #[test]
+    fn routine_preferences_validation_matches_core_edges() {
+        let default = RoutinePrefs::default();
+        assert_eq!(default.days_per_week, 4);
+        assert_eq!(default.level, "beginner");
+        assert_eq!(default.session_minutes, 60);
+        assert_eq!(default.equipment, "full_gym");
+        assert_eq!(default.limitations, None);
+        assert_eq!(validate_routine_prefs(&default).unwrap(), default);
+
+        for days in [0u8, 1, 7, 255] {
+            let prefs = RoutinePrefs { days_per_week: days, ..default.clone() };
+            assert_eq!(
+                validate_routine_prefs(&prefs).unwrap_err(),
+                "Los días por semana deben estar entre 2 y 6"
+            );
+        }
+        for days in [2u8, 6] {
+            let prefs = RoutinePrefs { days_per_week: days, ..default.clone() };
+            assert!(validate_routine_prefs(&prefs).is_ok());
+        }
+
+        for minutes in [0u16, 29, 121, 65535] {
+            let prefs = RoutinePrefs { session_minutes: minutes, ..default.clone() };
+            assert_eq!(
+                validate_routine_prefs(&prefs).unwrap_err(),
+                "La duración por sesión debe estar entre 30 y 120 minutos"
+            );
+        }
+        for minutes in [30u16, 45, 60, 75, 120] {
+            let prefs = RoutinePrefs { session_minutes: minutes, ..default.clone() };
+            assert!(validate_routine_prefs(&prefs).is_ok());
+        }
+
+        for level in ["", "Beginner", "BEGINNER", "experto", "beginner\u{0}"] {
+            let prefs = RoutinePrefs { level: level.into(), ..default.clone() };
+            assert_eq!(
+                validate_routine_prefs(&prefs).unwrap_err(),
+                "El nivel debe ser beginner, intermediate o advanced"
+            );
+        }
+        let padded = RoutinePrefs { level: "  advanced ".into(), ..default.clone() };
+        assert_eq!(validate_routine_prefs(&padded).unwrap().level, "advanced");
+
+        for equipment in ["", "gym", "FULL_GYM", "mancuernas"] {
+            let prefs = RoutinePrefs { equipment: equipment.into(), ..default.clone() };
+            assert_eq!(
+                validate_routine_prefs(&prefs).unwrap_err(),
+                "El equipo debe ser full_gym, dumbbells, home o bodyweight"
+            );
+        }
+        for equipment in ["full_gym", "dumbbells", "home", "bodyweight"] {
+            let prefs = RoutinePrefs { equipment: equipment.into(), ..default.clone() };
+            assert!(validate_routine_prefs(&prefs).is_ok());
+        }
+
+        let exact = RoutinePrefs { limitations: Some("x".repeat(500)), ..default.clone() };
+        assert!(validate_routine_prefs(&exact).is_ok());
+        let too_long = RoutinePrefs { limitations: Some("x".repeat(501)), ..default.clone() };
+        assert_eq!(
+            validate_routine_prefs(&too_long).unwrap_err(),
+            "El texto de limitaciones no puede superar 500 caracteres"
+        );
+        let unicode = RoutinePrefs { limitations: Some("á".repeat(501)), ..default.clone() };
+        assert!(validate_routine_prefs(&unicode).is_err());
+        let unicode_ok = RoutinePrefs { limitations: Some("á".repeat(500)), ..default.clone() };
+        assert!(validate_routine_prefs(&unicode_ok).is_ok());
+
+        let blank = RoutinePrefs { limitations: Some("  \n\t ".into()), ..default.clone() };
+        assert_eq!(validate_routine_prefs(&blank).unwrap().limitations, None);
+        let trimmed = RoutinePrefs { limitations: Some("  dolor de rodilla  ".into()), ..default.clone() };
+        assert_eq!(
+            validate_routine_prefs(&trimmed).unwrap().limitations.as_deref(),
+            Some("dolor de rodilla")
+        );
+        let control = RoutinePrefs { limitations: Some("dolor\u{0007}".into()), ..default.clone() };
+        assert_eq!(
+            validate_routine_prefs(&control).unwrap_err(),
+            "El texto de limitaciones contiene caracteres no permitidos"
+        );
+        let multiline = RoutinePrefs { limitations: Some("dolor\nrodilla\ttabla".into()), ..default.clone() };
+        assert!(validate_routine_prefs(&multiline).is_ok());
+    }
+
+    #[test]
+    fn routine_guards_prefer_missing_key_then_plan() {
+        assert_eq!(routine_guard(false, false), RoutineGuard::MissingKey);
+        assert_eq!(routine_guard(false, true), RoutineGuard::MissingKey);
+        assert_eq!(routine_guard(true, false), RoutineGuard::MissingPlan);
+        assert_eq!(routine_guard(true, true), RoutineGuard::Ready);
+    }
+
+    #[test]
+    fn routine_meta_labels_and_goal_copy_cover_edges() {
+        assert_eq!(
+            routine_meta_line(4, 60, "full_gym", "2026-12-18"),
+            "4 días/semana · 60 min · Gimnasio completo · Actualizada el 18 dic"
+        );
+        assert_eq!(
+            routine_meta_line(1, 30, "bodyweight", "2026-01-05"),
+            "1 día/semana · 30 min · Peso corporal · Actualizada el 5 ene"
+        );
+        assert_eq!(
+            routine_meta_line(0, 75, "unknown", "bad"),
+            "0 días/semana · 75 min · — · Actualizada el —"
+        );
+        assert_eq!(
+            routine_meta_line(6, 120, "dumbbells", "2026-12-18"),
+            "6 días/semana · 120 min · Mancuernas y banco · Actualizada el 18 dic"
+        );
+
+        assert_eq!(equipment_label("full_gym"), "Gimnasio completo");
+        assert_eq!(equipment_label("dumbbells"), "Mancuernas y banco");
+        assert_eq!(equipment_label("home"), "Casa");
+        assert_eq!(equipment_label("bodyweight"), "Peso corporal");
+        assert_eq!(equipment_label(""), "—");
+        assert_eq!(equipment_label("FULL_GYM"), "—");
+
+        assert_eq!(level_label("beginner"), "Principiante");
+        assert_eq!(level_label("intermediate"), "Intermedio");
+        assert_eq!(level_label("advanced"), "Avanzado");
+        assert_eq!(level_label(""), "—");
+
+        assert_eq!(routine_goal_label("lose"), "Perder grasa");
+        assert_eq!(routine_goal_label("maintain"), "Mantener");
+        assert_eq!(routine_goal_label("gain"), "Ganar músculo");
+        assert_eq!(routine_goal_label("other"), "Tu plan");
+        assert_eq!(routine_goal_phrase("lose"), "Para perder grasa");
+        assert_eq!(routine_goal_phrase("maintain"), "Para mantener");
+        assert_eq!(routine_goal_phrase("gain"), "Para ganar músculo");
+        assert_eq!(routine_goal_phrase("other"), "Tu plan");
+    }
+
+    #[test]
+    fn routine_error_messages_are_spanish_and_keep_google_detail() {
+        assert_eq!(
+            routine_error_message("missingKey", "ignored"),
+            "Falta tu clave de Gemini. Pégala en Ajustes para crear tu rutina."
+        );
+        assert_eq!(
+            routine_error_message("missingPlan", ""),
+            "Completa tu plan y tu última medición para crear tu rutina."
+        );
+        assert_eq!(
+            routine_error_message("network", "  "),
+            "Sin conexión. Revisa tu internet y vuelve a intentarlo."
+        );
+        assert_eq!(
+            routine_error_message("network", "request timed out after 45 seconds"),
+            "Sin conexión: request timed out after 45 seconds. Revisa tu internet y vuelve a intentarlo."
+        );
+        assert_eq!(
+            routine_error_message("api", "HTTP 400: API key not valid"),
+            "Gemini rechazó la clave: HTTP 400: API key not valid"
+        );
+        assert_eq!(
+            routine_error_message("api", ""),
+            "Gemini rechazó la clave. Revísala en Ajustes."
+        );
+        assert_eq!(
+            routine_error_message("badResponse", "expected value"),
+            "No pude leer la rutina que respondió Gemini: expected value"
+        );
+        assert_eq!(
+            routine_error_message("badResponse", " "),
+            "No pude leer la rutina que respondió Gemini. Vuelve a intentarlo."
+        );
+        assert_eq!(
+            routine_error_message("validation", "Los días por semana deben estar entre 2 y 6"),
+            "Los días por semana deben estar entre 2 y 6"
+        );
+        assert_eq!(
+            routine_error_message("validation", ""),
+            "Revisa las preferencias de la rutina."
+        );
+        assert_eq!(
+            routine_error_message("store", ""),
+            "No pude guardar la rutina en este teléfono."
+        );
+        assert_eq!(
+            routine_error_message("store", "No pude acceder al registro local."),
+            "No pude acceder al registro local."
+        );
+        assert_eq!(
+            routine_error_message("weird", ""),
+            "No pude crear la rutina. Vuelve a intentarlo."
+        );
+        assert_eq!(routine_error_message("weird", "detalle"), "detalle");
     }
 }

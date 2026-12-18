@@ -59,6 +59,7 @@ svg { display: block; }
 .screen { min-height: 100dvh; padding-bottom: calc(var(--dock-h) + var(--s-4)); }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); padding: var(--s-5) var(--pad) 0; }
 .topbar.sub { justify-content: flex-start; gap: var(--s-4); }
+.topbar-actions { display: flex; gap: var(--s-3); align-items: center; flex: none; }
 .brand { font-family: var(--font-display); font-weight: 700; font-size: var(--t-xl); letter-spacing: -.01em; line-height: 1.1; }
 .brand-logo { display: block; height: 30px; width: auto; }
 .date { font-size: var(--t-sm); color: var(--text-3); }
@@ -256,6 +257,28 @@ svg { display: block; }
 .update-actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3); margin-top: var(--s-4); }
 .update-actions .btn, .update-card > .btn { height: var(--tap); font-size: var(--t-md); padding: 0 var(--s-2); }
 .update-card > .btn { width: 100%; margin-top: var(--s-4); }
+
+/* ---------- routine ---------- */
+.routine-head { padding: var(--s-5) var(--pad) var(--s-4); border-bottom: 1px solid var(--seam); }
+.routine-head .label { font-size: var(--t-sm); color: var(--text-3); }
+.routine-head h1 { font-family: var(--font-display); font-weight: 700; font-size: var(--t-2xl); line-height: 1.1; letter-spacing: -.02em; margin-top: var(--s-2); }
+.routine-head .routine-summary { margin-top: var(--s-2); color: var(--text-2); }
+.routine-meta { margin-top: var(--s-3); font-size: var(--t-sm); color: var(--text-3); }
+.routine-day { margin: var(--s-4) var(--pad) 0; border: 1px solid var(--seam); border-radius: var(--r-md); background: var(--surface); overflow: hidden; }
+.routine-day .day-head { padding: var(--s-4); }
+.routine-day .day-label { font-size: var(--t-sm); color: var(--text-3); }
+.routine-day h2 { font-size: var(--t-lg); font-weight: 600; margin-top: 2px; }
+.routine-day .warmup { font-size: var(--t-sm); color: var(--text-3); margin-top: var(--s-2); }
+.exercise { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s-3); padding: var(--s-3) var(--s-4); border-top: 1px solid var(--seam); }
+.exercise .info { min-width: 0; }
+.exercise .name { font-weight: 500; }
+.exercise .notes { font-size: var(--t-xs); color: var(--text-3); margin-top: 2px; }
+.exercise .dose { text-align: right; flex: none; }
+.exercise .sets { font-weight: 600; white-space: nowrap; }
+.exercise .rest { font-size: var(--t-xs); color: var(--text-3); margin-top: 2px; }
+.routine-block { margin: var(--s-4) var(--pad) 0; padding: var(--s-4); border: 1px solid var(--seam); border-radius: var(--r-md); background: var(--surface); }
+.routine-block .label { font-size: var(--t-sm); color: var(--text-3); }
+.routine-block p { margin-top: var(--s-2); color: var(--text-2); }
 
 /* ---------- toast ---------- */
 .toast { position: fixed; left: var(--pad); right: var(--pad); bottom: calc(var(--dock-h) + var(--s-2)); padding: var(--s-3) var(--s-4); border-radius: var(--r-md);

@@ -4,12 +4,16 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use calorias_core::adapters::gemini::DEFAULT_MODEL;
+use calorias_core::adapters::sqlite::StoreError;
 use calorias_core::domain::{FoodItem, Nutrients};
 use calorias_core::plan::{
     Measurement, PersonalPlan, PlanError, Profile, ProgressSummary, calculate_plan,
     summarize_progress,
 };
 use calorias_core::recognition::RecognizeError;
+use calorias_core::routine::{
+    Routine, RoutinePreferences, RoutineRecord, RoutineRequest,
+};
 
 pub const DEFAULT_GOAL_KCAL: f64 = 2000.0;
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -259,6 +263,159 @@ pub fn validate_photo_data_url(photo: &str) -> bool {
     photo.starts_with("data:image/")
         && photo.len() <= MAX_PHOTO_DATA_URL_BYTES
         && photo.contains(',')
+}
+
+pub const ROUTINE_CORRUPT_MESSAGE: &str =
+    "No pude leer tu rutina guardada; está dañada. Crea una nueva.";
+pub const ROUTINE_MISSING_KEY_MESSAGE: &str = "Falta tu clave de Gemini.";
+pub const ROUTINE_MISSING_PLAN_MESSAGE: &str = "Completa tu plan y tu última medición.";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoutineStateDto {
+    pub record: Option<RoutineRecord>,
+    pub preferences: RoutinePreferences,
+    pub corrupt_message: Option<String>,
+    pub has_api_key: bool,
+    pub can_generate: bool,
+}
+
+/// Normalized and validated routine preferences, mapped to a typed payload error.
+pub fn validate_routine_preferences(
+    preferences: &RoutinePreferences,
+) -> Result<RoutinePreferences, AnalyzeError> {
+    let normalized = preferences.normalized();
+    normalized
+        .validate()
+        .map_err(|err| AnalyzeError::new("validation", err.to_string()))?;
+    Ok(normalized)
+}
+
+/// Converts a stored routine read into UI state; corrupt rows become a Spanish notice.
+pub fn map_stored_routine_result(
+    result: Result<Option<RoutineRecord>, StoreError>,
+) -> Result<(Option<RoutineRecord>, Option<String>), String> {
+    match result {
+        Ok(record) => Ok((record, None)),
+        Err(StoreError::CorruptRoutine(_)) | Err(StoreError::Routine(_)) => Ok((
+            None,
+            Some(ROUTINE_CORRUPT_MESSAGE.to_string()),
+        )),
+        Err(other) => Err(format!("No pude acceder al registro local: {other}")),
+    }
+}
+
+/// Pure routine screen state: saved record, preferences, corrupt notice and guards.
+pub fn build_routine_state(
+    today: &str,
+    load_result: Result<Option<RoutineRecord>, StoreError>,
+    api_key: Option<&str>,
+    profile: Option<Profile>,
+    measurements: Vec<Measurement>,
+) -> Result<RoutineStateDto, String> {
+    if !is_valid_date(today) {
+        return Err("Fecha inválida.".into());
+    }
+    let (record, corrupt_message) = map_stored_routine_result(load_result)?;
+    let overview = build_plan_overview(profile, measurements, today, DEFAULT_GOAL_KCAL);
+    let can_generate = overview.profile.is_some()
+        && overview.latest_measurement.is_some()
+        && overview.plan.is_some();
+    let preferences = record
+        .as_ref()
+        .map(|record| record.preferences.normalized())
+        .unwrap_or_default();
+    Ok(RoutineStateDto {
+        record,
+        preferences,
+        corrupt_message,
+        has_api_key: is_configured_key(api_key),
+        can_generate,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutineGeneration {
+    pub request: RoutineRequest,
+    pub api_key: String,
+    pub model: String,
+}
+
+/// Builds the planner request from the stored plan context and settings.
+pub fn build_routine_generation(
+    today: &str,
+    profile: Option<Profile>,
+    measurements: Vec<Measurement>,
+    api_key: Option<&str>,
+    model: Option<&str>,
+    preferences: &RoutinePreferences,
+) -> Result<RoutineGeneration, AnalyzeError> {
+    if !is_valid_date(today) {
+        return Err(AnalyzeError::new("validation", "Fecha inválida."));
+    }
+    let preferences = validate_routine_preferences(preferences)?;
+    if !is_configured_key(api_key) {
+        return Err(AnalyzeError::new(
+            "missingKey",
+            ROUTINE_MISSING_KEY_MESSAGE,
+        ));
+    }
+    let api_key = api_key.map(str::trim).unwrap_or_default().to_string();
+    let overview = build_plan_overview(profile, measurements, today, DEFAULT_GOAL_KCAL);
+    let (Some(profile), Some(latest), Some(plan)) = (
+        overview.profile,
+        overview.latest_measurement,
+        overview.plan,
+    ) else {
+        return Err(AnalyzeError::new(
+            "missingPlan",
+            ROUTINE_MISSING_PLAN_MESSAGE,
+        ));
+    };
+    Ok(RoutineGeneration {
+        request: RoutineRequest {
+            today: today.to_string(),
+            profile,
+            latest,
+            plan,
+            progress: overview.progress,
+            preferences,
+        },
+        api_key,
+        model: stored_model(model),
+    })
+}
+
+/// Wraps a validated routine with the preferences and local date before persisting it.
+pub fn build_routine_record(
+    routine: Routine,
+    preferences: &RoutinePreferences,
+    today: &str,
+) -> Result<RoutineRecord, AnalyzeError> {
+    let preferences = preferences.normalized();
+    if routine.days.len() != usize::from(preferences.days_per_week) {
+        return Err(AnalyzeError::new(
+            "badResponse",
+            "La rutina no coincide con los días por semana elegidos.",
+        ));
+    }
+    if !is_valid_date(today) {
+        return Err(AnalyzeError::new("validation", "Fecha inválida."));
+    }
+    let record = RoutineRecord {
+        routine: routine.normalized(),
+        preferences,
+        generated_at: today.to_string(),
+    }
+    .normalized();
+    record
+        .validate()
+        .map_err(|err| AnalyzeError::new("badResponse", err.to_string()))?;
+    Ok(record)
+}
+
+/// Maps planner failures to the same kinds the meal analyzer exposes.
+pub fn map_routine_error(err: RecognizeError) -> AnalyzeError {
+    map_recognize_error(err)
 }
 
 #[cfg(test)]
@@ -581,5 +738,373 @@ mod tests {
         assert!(!validate_photo_data_url(""));
         assert!(!validate_photo_data_url("data:text/plain;base64,YWJj"));
         assert!(!validate_photo_data_url("https://example.com/a.jpg"));
+    }
+
+    fn routine_record_two_days(preferences: RoutinePreferences) -> RoutineRecord {
+        use calorias_core::routine::{Exercise, Routine, RoutineDay};
+        let day = |label: &str| RoutineDay {
+            label: label.into(),
+            focus: "Fuerza".into(),
+            warmup: Some("5 min movilidad".into()),
+            exercises: vec![Exercise {
+                name: "Sentadilla".into(),
+                sets: 3,
+                reps: "8-12".into(),
+                rest_seconds: Some(90),
+                notes: Some("Técnica primero".into()),
+            }],
+        };
+        RoutineRecord {
+            routine: Routine {
+                name: "  Fuerza total  ".into(),
+                summary: " Dos días ".into(),
+                goal: "lose".into(),
+                days_per_week: 2,
+                days: vec![day("Día 1"), day("Día 2")],
+                progression: "Sube carga".into(),
+                notes: Some("  Camina 8.000 pasos  ".into()),
+            },
+            preferences,
+            generated_at: "2026-12-18".into(),
+        }
+    }
+
+    #[test]
+    fn routine_state_reports_guards_preferences_and_corrupt_rows() {
+        let profile = plan_profile();
+        let measurement = plan_measurement("2026-01-01", 80.0);
+
+        let empty = build_routine_state("2026-01-01", Ok(None), None, None, vec![]).unwrap();
+        assert_eq!(empty.record, None);
+        assert_eq!(empty.preferences, RoutinePreferences::default());
+        assert_eq!(empty.corrupt_message, None);
+        assert!(!empty.has_api_key);
+        assert!(!empty.can_generate);
+
+        let key_only =
+            build_routine_state("2026-01-01", Ok(None), Some("  AIza  "), None, vec![]).unwrap();
+        assert!(key_only.has_api_key);
+        assert!(!key_only.can_generate);
+
+        let profile_only = build_routine_state(
+            "2026-01-01",
+            Ok(None),
+            Some("k"),
+            Some(profile.clone()),
+            vec![],
+        )
+        .unwrap();
+        assert!(!profile_only.can_generate);
+
+        let measurement_only = build_routine_state(
+            "2026-01-01",
+            Ok(None),
+            Some("k"),
+            None,
+            vec![measurement.clone()],
+        )
+        .unwrap();
+        assert!(!measurement_only.can_generate);
+
+        let ready = build_routine_state(
+            "2026-01-01",
+            Ok(None),
+            Some("k"),
+            Some(profile.clone()),
+            vec![measurement.clone()],
+        )
+        .unwrap();
+        assert!(ready.can_generate);
+
+        let prefs = RoutinePreferences {
+            days_per_week: 2,
+            level: "  advanced ".into(),
+            equipment: " dumbbells ".into(),
+            limitations: Some("  rodilla  ".into()),
+            ..RoutinePreferences::default()
+        };
+        let record = routine_record_two_days(prefs);
+        let loaded = build_routine_state(
+            "2026-01-01",
+            Ok(Some(record.clone())),
+            Some("k"),
+            Some(profile.clone()),
+            vec![measurement.clone()],
+        )
+        .unwrap();
+        assert!(loaded.record.is_some());
+        assert_eq!(loaded.preferences.level, "advanced");
+        assert_eq!(loaded.preferences.equipment, "dumbbells");
+        assert_eq!(loaded.preferences.limitations.as_deref(), Some("rodilla"));
+        assert_eq!(loaded.corrupt_message, None);
+
+        let corrupt = build_routine_state(
+            "2026-01-01",
+            Err(StoreError::CorruptRoutine("bad json".into())),
+            Some("k"),
+            Some(profile.clone()),
+            vec![measurement.clone()],
+        )
+        .unwrap();
+        assert_eq!(corrupt.record, None);
+        assert_eq!(corrupt.corrupt_message.as_deref(), Some(ROUTINE_CORRUPT_MESSAGE));
+        assert!(corrupt.can_generate);
+
+        let invalid_row = build_routine_state(
+            "2026-01-01",
+            Err(StoreError::Routine(calorias_core::routine::RoutineError::Invalid(
+                "bad".into(),
+            ))),
+            Some("k"),
+            Some(profile.clone()),
+            vec![measurement.clone()],
+        )
+        .unwrap();
+        assert_eq!(invalid_row.record, None);
+        assert_eq!(invalid_row.corrupt_message.as_deref(), Some(ROUTINE_CORRUPT_MESSAGE));
+
+        let other_err = build_routine_state(
+            "2026-01-01",
+            Err(StoreError::CorruptProfile("nope".into())),
+            Some("k"),
+            Some(profile),
+            vec![measurement],
+        )
+        .unwrap_err();
+        assert!(other_err.contains("No pude acceder al registro local"));
+
+        let bad_date = build_routine_state("2026-13-01", Ok(None), None, None, vec![]).unwrap_err();
+        assert_eq!(bad_date, "Fecha inválida.");
+    }
+
+    #[test]
+    fn routine_generation_builds_request_and_guards_context() {
+        let profile = plan_profile();
+        let measurement = plan_measurement("2026-01-01", 80.0);
+        let prefs = RoutinePreferences {
+            days_per_week: 2,
+            level: "  advanced ".into(),
+            equipment: " dumbbells ".into(),
+            limitations: Some("  dolor de rodilla  ".into()),
+            ..RoutinePreferences::default()
+        };
+
+        let generation = build_routine_generation(
+            "2026-01-01",
+            Some(profile.clone()),
+            vec![measurement.clone()],
+            Some("  AIza-key  "),
+            None,
+            &prefs,
+        )
+        .unwrap();
+        assert_eq!(generation.api_key, "AIza-key");
+        assert_eq!(generation.model, DEFAULT_MODEL);
+        assert_eq!(generation.request.today, "2026-01-01");
+        assert_eq!(generation.request.profile, profile);
+        assert_eq!(generation.request.latest, measurement);
+        assert_eq!(
+            generation.request.plan.target_kcal,
+            calculate_plan(&profile, &measurement, "2026-01-01").unwrap().target_kcal
+        );
+        assert!(generation.request.progress.is_some());
+        assert_eq!(generation.request.preferences.level, "advanced");
+        assert_eq!(generation.request.preferences.equipment, "dumbbells");
+        assert_eq!(
+            generation.request.preferences.limitations.as_deref(),
+            Some("dolor de rodilla")
+        );
+
+        let custom_model = build_routine_generation(
+            "2026-01-01",
+            Some(profile.clone()),
+            vec![measurement.clone()],
+            Some("k"),
+            Some(" gemini-3.8-flash "),
+            &RoutinePreferences::default(),
+        )
+        .unwrap();
+        assert_eq!(custom_model.model, DEFAULT_MODEL);
+        let legacy_other = build_routine_generation(
+            "2026-01-01",
+            Some(profile.clone()),
+            vec![measurement.clone()],
+            Some("k"),
+            Some(" custom-model "),
+            &RoutinePreferences::default(),
+        )
+        .unwrap();
+        assert_eq!(legacy_other.model, "custom-model");
+
+        let bad_date = build_routine_generation(
+            "bad",
+            Some(profile.clone()),
+            vec![measurement.clone()],
+            Some("k"),
+            None,
+            &RoutinePreferences::default(),
+        )
+        .unwrap_err();
+        assert_eq!(bad_date.kind, "validation");
+        assert_eq!(bad_date.message, "Fecha inválida.");
+
+        let bad_prefs = RoutinePreferences {
+            days_per_week: 1,
+            ..RoutinePreferences::default()
+        };
+        let validation = build_routine_generation(
+            "2026-01-01",
+            Some(profile.clone()),
+            vec![measurement.clone()],
+            Some("k"),
+            None,
+            &bad_prefs,
+        )
+        .unwrap_err();
+        assert_eq!(validation.kind, "validation");
+        assert_eq!(validation.message, "Los días por semana deben estar entre 2 y 6");
+
+        let hostile_prefs = RoutinePreferences {
+            limitations: Some("x".repeat(501)),
+            ..RoutinePreferences::default()
+        };
+        let too_long = build_routine_generation(
+            "2026-01-01",
+            Some(profile.clone()),
+            vec![measurement.clone()],
+            Some("k"),
+            None,
+            &hostile_prefs,
+        )
+        .unwrap_err();
+        assert_eq!(too_long.kind, "validation");
+        assert_eq!(too_long.message, "El texto de limitaciones no puede superar 500 caracteres");
+
+        for key in [None, Some(""), Some("   ")] {
+            let missing_key = build_routine_generation(
+                "2026-01-01",
+                Some(profile.clone()),
+                vec![measurement.clone()],
+                key,
+                None,
+                &RoutinePreferences::default(),
+            )
+            .unwrap_err();
+            assert_eq!(missing_key.kind, "missingKey");
+            assert_eq!(missing_key.message, ROUTINE_MISSING_KEY_MESSAGE);
+        }
+
+        let no_profile = build_routine_generation(
+            "2026-01-01",
+            None,
+            vec![measurement.clone()],
+            Some("k"),
+            None,
+            &RoutinePreferences::default(),
+        )
+        .unwrap_err();
+        assert_eq!(no_profile.kind, "missingPlan");
+        assert_eq!(no_profile.message, ROUTINE_MISSING_PLAN_MESSAGE);
+
+        let no_measurement = build_routine_generation(
+            "2026-01-01",
+            Some(profile.clone()),
+            vec![],
+            Some("k"),
+            None,
+            &RoutinePreferences::default(),
+        )
+        .unwrap_err();
+        assert_eq!(no_measurement.kind, "missingPlan");
+
+        let invalid_measurement = build_routine_generation(
+            "2026-01-01",
+            Some(profile),
+            vec![plan_measurement("2026-01-01", 10.0)],
+            Some("k"),
+            None,
+            &RoutinePreferences::default(),
+        )
+        .unwrap_err();
+        assert_eq!(invalid_measurement.kind, "missingPlan");
+    }
+
+    #[test]
+    fn routine_record_and_error_mapping_keep_contract() {
+        let routine = routine_record_two_days(RoutinePreferences::default()).routine;
+        let prefs = RoutinePreferences {
+            days_per_week: 2,
+            level: "  intermediate ".into(),
+            limitations: Some("   ".into()),
+            ..RoutinePreferences::default()
+        };
+
+        let record = build_routine_record(routine.clone(), &prefs, "2026-12-18").unwrap();
+        assert_eq!(record.routine.name, "Fuerza total");
+        assert_eq!(record.routine.summary, "Dos días");
+        assert_eq!(record.routine.notes.as_deref(), Some("Camina 8.000 pasos"));
+        assert_eq!(record.preferences.level, "intermediate");
+        assert_eq!(record.preferences.limitations, None);
+        assert_eq!(record.generated_at, "2026-12-18");
+        assert!(record.validate().is_ok());
+
+        let mismatch = build_routine_record(
+            routine.clone(),
+            &RoutinePreferences::default(),
+            "2026-12-18",
+        )
+        .unwrap_err();
+        assert_eq!(mismatch.kind, "badResponse");
+        assert_eq!(
+            mismatch.message,
+            "La rutina no coincide con los días por semana elegidos."
+        );
+
+        let mut invalid_routine = routine.clone();
+        invalid_routine.name = "   ".into();
+        let invalid = build_routine_record(invalid_routine, &prefs, "2026-12-18").unwrap_err();
+        assert_eq!(invalid.kind, "badResponse");
+        assert!(invalid.message.contains("El nombre no puede estar vacío"));
+
+        let bad_date = build_routine_record(routine, &prefs, "2026-02-30").unwrap_err();
+        assert_eq!(bad_date.kind, "validation");
+        assert_eq!(bad_date.message, "Fecha inválida.");
+
+        let network = map_routine_error(RecognizeError::Network("timeout".into()));
+        assert_eq!(network.kind, "network");
+        assert_eq!(network.message, "timeout");
+        let api = map_routine_error(RecognizeError::Api("HTTP 400: API key not valid".into()));
+        assert_eq!(api.kind, "api");
+        assert_eq!(api.message, "HTTP 400: API key not valid");
+        let bad = map_routine_error(RecognizeError::BadResponse("no candidate text".into()));
+        assert_eq!(bad.kind, "badResponse");
+        assert_eq!(bad.message, "no candidate text");
+
+        let valid_prefs = RoutinePreferences {
+            level: " beginner ".into(),
+            equipment: " home ".into(),
+            limitations: Some("  lesión leve  ".into()),
+            ..RoutinePreferences::default()
+        };
+        let normalized = validate_routine_preferences(&valid_prefs).unwrap();
+        assert_eq!(normalized.level, "beginner");
+        assert_eq!(normalized.equipment, "home");
+        assert_eq!(normalized.limitations.as_deref(), Some("lesión leve"));
+
+        let control = RoutinePreferences {
+            limitations: Some("dolor\u{0007}".into()),
+            ..RoutinePreferences::default()
+        };
+        let err = validate_routine_preferences(&control).unwrap_err();
+        assert_eq!(err.kind, "validation");
+        assert_eq!(err.message, "El texto de limitaciones contiene caracteres no permitidos");
+
+        let bad_level = RoutinePreferences {
+            level: "BEGINNER".into(),
+            ..RoutinePreferences::default()
+        };
+        let err = validate_routine_preferences(&bad_level).unwrap_err();
+        assert_eq!(err.kind, "validation");
+        assert_eq!(err.message, "El nivel debe ser beginner, intermediate o advanced");
     }
 }

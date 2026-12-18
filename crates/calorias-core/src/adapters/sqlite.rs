@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::domain::{DailySummary, FoodItem, Meal, Nutrients};
 use crate::plan::{Measurement, PlanError, Profile};
+use crate::routine::{RoutineError, RoutineRecord};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -15,6 +16,10 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("corrupted stored profile: {0}")]
     CorruptProfile(String),
+    #[error("routine validation error: {0}")]
+    Routine(#[from] RoutineError),
+    #[error("corrupted stored routine: {0}")]
+    CorruptRoutine(String),
 }
 
 const SCHEMA: &str = "
@@ -180,6 +185,23 @@ impl MealLog {
             .map_err(|error| StoreError::CorruptProfile(error.to_string()))?;
         profile.validate()?;
         Ok(Some(profile))
+    }
+
+    pub fn save_routine(&mut self, record: &RoutineRecord) -> Result<(), StoreError> {
+        let record = record.normalized();
+        record.validate()?;
+        let json = serde_json::to_string(&record)?;
+        self.set_setting("routine", &json)
+    }
+
+    pub fn load_routine(&self) -> Result<Option<RoutineRecord>, StoreError> {
+        let Some(json) = self.get_setting("routine")? else {
+            return Ok(None);
+        };
+        let record: RoutineRecord = serde_json::from_str(&json)
+            .map_err(|error| StoreError::CorruptRoutine(error.to_string()))?;
+        record.validate()?;
+        Ok(Some(record.normalized()))
     }
 
     pub fn upsert_measurement(&mut self, measurement: &Measurement) -> Result<(), StoreError> {
@@ -582,5 +604,148 @@ mod tests {
 
         drop(log);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    fn routine_record(generated_at: &str) -> RoutineRecord {
+        use crate::routine::{Exercise, Routine, RoutineDay, RoutinePreferences, RoutineRecord};
+        RoutineRecord {
+            routine: Routine {
+                name: "Fuerza total".into(),
+                summary: "Rutina de 4 días".into(),
+                goal: "lose".into(),
+                days_per_week: 4,
+                days: (1..=4)
+                    .map(|d| RoutineDay {
+                        label: format!("Día {d}"),
+                        focus: "Fuerza".into(),
+                        warmup: Some("Movilidad 5 minutos".into()),
+                        exercises: vec![Exercise {
+                            name: "Sentadilla".into(),
+                            sets: 4,
+                            reps: "8-12".into(),
+                            rest_seconds: Some(90),
+                            notes: Some("Rodillas alineadas".into()),
+                        }],
+                    })
+                    .collect(),
+                progression: "Sube carga al completar el rango".into(),
+                notes: Some("Cardio suave 20 minutos".into()),
+            },
+            preferences: RoutinePreferences::default(),
+            generated_at: generated_at.into(),
+        }
+    }
+
+    #[test]
+    fn routine_round_trips_overwrites_and_normalizes_under_settings_key() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        assert_eq!(log.load_routine().unwrap(), None);
+
+        let mut original = routine_record("2026-12-18");
+        original.routine.name = "  Fuerza total  ".into();
+        original.routine.notes = Some("   ".into());
+        original.preferences.limitations = Some("  dolor de rodilla  ".into());
+        log.save_routine(&original).unwrap();
+
+        let stored = log.get_setting("routine").unwrap().unwrap();
+        assert!(stored.contains("\"generated_at\":\"2026-12-18\""));
+        let loaded = log.load_routine().unwrap().unwrap();
+        assert_eq!(loaded.routine.name, "Fuerza total");
+        assert_eq!(loaded.routine.notes, None);
+        assert_eq!(loaded.preferences.limitations.as_deref(), Some("dolor de rodilla"));
+        assert_eq!(loaded.generated_at, "2026-12-18");
+
+        let mut updated = routine_record("2026-12-20");
+        updated.routine.name = "Nueva rutina".into();
+        updated.preferences.days_per_week = 4;
+        updated.preferences.level = "intermediate".into();
+        log.save_routine(&updated).unwrap();
+        let loaded = log.load_routine().unwrap().unwrap();
+        assert_eq!(loaded.routine.name, "Nueva rutina");
+        assert_eq!(loaded.preferences.level, "intermediate");
+        assert_eq!(loaded.generated_at, "2026-12-20");
+    }
+
+    #[test]
+    fn routine_storage_survives_alongside_meals_settings_and_profile() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        log.add_meal(&meal("2026-12-18", 1, vec![item("Arroz", 100.0, 200.0)])).unwrap();
+        log.set_setting("goal_kcal", "2000").unwrap();
+        log.save_profile(&profile()).unwrap();
+        log.upsert_measurement(&measurement("2026-12-18", 70.0)).unwrap();
+        let record = routine_record("2026-12-18");
+        log.save_routine(&record).unwrap();
+
+        assert_eq!(log.load_routine().unwrap(), Some(record));
+        assert_eq!(log.meals_on("2026-12-18").unwrap().len(), 1);
+        assert_eq!(log.get_setting("goal_kcal").unwrap().as_deref(), Some("2000"));
+        assert_eq!(log.load_profile().unwrap(), Some(profile()));
+        assert_eq!(log.latest_measurement().unwrap(), Some(measurement("2026-12-18", 70.0)));
+    }
+
+    #[test]
+    fn corrupted_routine_json_reports_error_without_panicking() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        for corrupt in [
+            "{not valid json",
+            "null",
+            "[]",
+            r#"{"routine":{}}"#,
+            r#"{"routine":null,"preferences":{},"generated_at":"2026-12-18"}"#,
+        ] {
+            log.set_setting("routine", corrupt).unwrap();
+            assert!(
+                matches!(log.load_routine(), Err(StoreError::CorruptRoutine(_))),
+                "payload {corrupt:?} should be corrupt"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_routine_with_invalid_fields_is_rejected_by_validation() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let mut record = routine_record("2026-12-18");
+        record.routine.days_per_week = 3;
+        log.set_setting("routine", &serde_json::to_string(&record).unwrap()).unwrap();
+        assert!(matches!(log.load_routine(), Err(StoreError::Routine(_))));
+
+        let mut record = routine_record("2026-12-18");
+        record.routine.days[0].exercises[0].sets = 0;
+        log.set_setting("routine", &serde_json::to_string(&record).unwrap()).unwrap();
+        assert!(matches!(log.load_routine(), Err(StoreError::Routine(_))));
+
+        let record = routine_record("2026-02-30");
+        log.set_setting("routine", &serde_json::to_string(&record).unwrap()).unwrap();
+        assert!(matches!(log.load_routine(), Err(StoreError::Routine(_))));
+
+        let mut record = routine_record("2026-12-18");
+        record.preferences.days_per_week = 1;
+        log.set_setting("routine", &serde_json::to_string(&record).unwrap()).unwrap();
+        assert!(matches!(log.load_routine(), Err(StoreError::Routine(_))));
+    }
+
+    #[test]
+    fn save_routine_rejects_invalid_input_and_keeps_previous_routine() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let original = routine_record("2026-12-18");
+        log.save_routine(&original).unwrap();
+
+        let mut bad_routine = original.clone();
+        bad_routine.routine.days[0].exercises[0].sets = 0;
+        assert!(matches!(log.save_routine(&bad_routine), Err(StoreError::Routine(_))));
+
+        let mut bad_prefs = original.clone();
+        bad_prefs.preferences.days_per_week = 7;
+        assert!(matches!(log.save_routine(&bad_prefs), Err(StoreError::Routine(_))));
+
+        let bad_date = routine_record("2026-13-01");
+        assert!(matches!(log.save_routine(&bad_date), Err(StoreError::Routine(_))));
+
+        let mut emptied = original.clone();
+        emptied.routine.days.clear();
+        emptied.routine.days_per_week = 0;
+        assert!(matches!(log.save_routine(&emptied), Err(StoreError::Routine(_))));
+
+        assert_eq!(log.load_routine().unwrap(), Some(original));
     }
 }

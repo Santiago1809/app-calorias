@@ -688,3 +688,71 @@ pub async fn save_routine(
         }
     }
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ExerciseLogDto {
+    pub date: String,
+    pub day_index: u8,
+    pub exercise_name: String,
+    #[serde(default)]
+    pub kg: Option<f64>,
+    pub sets_mask: u16,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct LastLoadDto {
+    pub kg: f64,
+    pub date: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ExerciseLastLoadDto {
+    pub day_index: u8,
+    pub exercise_name: String,
+    pub normalized_name: String,
+    #[serde(default)]
+    pub last: Option<LastLoadDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct RoutineLogDto {
+    pub date: String,
+    pub logs: Vec<ExerciseLogDto>,
+    pub last_loads: Vec<ExerciseLastLoadDto>,
+}
+
+#[derive(Serialize)]
+struct LoadRoutineLogPayload<'a> {
+    date: &'a str,
+}
+
+#[derive(Serialize)]
+struct SaveExerciseLogPayload<'a> {
+    date: &'a str,
+    day_index: u8,
+    exercise_name: &'a str,
+    kg: Option<f64>,
+    sets_mask: u16,
+}
+
+pub async fn load_routine_log(date: &str) -> Result<RoutineLogDto, String> {
+    let payload = payload_of(&LoadRoutineLogPayload { date })?;
+    invoke("load_routine_log", Some(payload)).await
+}
+
+pub async fn save_exercise_log(
+    date: &str,
+    day_index: u8,
+    exercise_name: &str,
+    kg: Option<f64>,
+    sets_mask: u16,
+) -> Result<ExerciseLogDto, String> {
+    let payload = payload_of(&SaveExerciseLogPayload {
+        date,
+        day_index,
+        exercise_name,
+        kg,
+        sets_mask,
+    })?;
+    invoke("save_exercise_log", Some(payload)).await
+}

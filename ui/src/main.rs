@@ -1,6 +1,8 @@
 use leptos::html;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::{AnyView, IntoAny};
+use std::collections::{HashMap, HashSet};
+
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
@@ -9,8 +11,8 @@ mod logic;
 
 use bridge::{
     AnalyzeErrorDto, MealDto, MeasurementDto, NutrientsDto, PlanOverviewDto, ProfileDto,
-    RoutinePreferencesDto, RoutineRecordDto, RoutineStateDto, SaveItemPayload, SettingsDto,
-    TodayDto, UpdateCheckDto,
+    RoutineLogDto, RoutinePreferencesDto, RoutineRecordDto, RoutineStateDto, SaveItemPayload,
+    SettingsDto, TodayDto, UpdateCheckDto,
 };
 use logic::{
     RoutineGuard, RoutinePrefs, adjusted_note, breakdown_rows, chart_layout, detail_macros,
@@ -21,10 +23,12 @@ use logic::{
     plan_goal_summary, progress_weight_label, qualifier, retry_source, review_hint,
     can_start_update, install_outcome_view, settings_update_status, short_date,
     should_show_update_card, signed_weight, source_from_photo, source_from_text, today_variant,
-    exercise_dose_line, exercise_rest_line, level_label, routine_context_line, routine_day_is_today,
+    exercise_dose_line, exercise_last_line, exercise_rest_line, exercise_set_count, last_load_kg_for,
+    level_label, normalize_exercise_name_ui, parse_kg_input, routine_context_line, routine_day_is_today,
     routine_day_sublabel, routine_days_minutes_line, routine_dock_label, routine_draft_meta_line,
-    routine_error_message, routine_guard, routine_meta_line, routine_prefs_changed,
-    routine_today_tab, update_action_label, update_card_body,
+    routine_error_message, routine_guard, routine_log_error_message, routine_meta_line,
+    routine_prefs_changed, routine_stats, routine_today_tab, set_chip_done, set_mask_for_count,
+    toggle_set_mask, update_action_label, update_card_body,
     update_error_view, update_heading, validate_model, validate_routine_prefs, version_label,
     warmup_line,
     waist_summary_line, weekly_average_line, DraftItem, ErrorScreen, MealSource, Nutrients,
@@ -280,6 +284,35 @@ struct Ctx {
     routine_day_tab: RwSignal<usize>,
     routine_error: RwSignal<Option<AnalyzeErrorDto>>,
     routine_load_error: RwSignal<Option<String>>,
+    routine_log: RwSignal<Option<RoutineLogDto>>,
+    routine_edits: RwSignal<HashMap<ExerciseLogKey, ExerciseLogEdit>>,
+    routine_log_active: RwSignal<HashSet<ExerciseLogKey>>,
+    routine_log_pending: RwSignal<HashMap<ExerciseLogKey, ExerciseSaveJob>>,
+    routine_log_load_error: RwSignal<Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ExerciseLogKey {
+    day_index: u8,
+    normalized_name: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExerciseLogEdit {
+    sets_mask: u16,
+    kg_text: String,
+    error: Option<String>,
+    revision: u64,
+}
+
+#[derive(Clone, Debug)]
+struct ExerciseSaveJob {
+    date: String,
+    day_index: u8,
+    exercise_name: String,
+    kg: Option<f64>,
+    sets_mask: u16,
+    revision: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -722,6 +755,200 @@ fn apply_routine_draft(ctx: Ctx) {
     });
 }
 
+fn apply_routine_log(ctx: Ctx, dto: RoutineLogDto) {
+    let mut edits = HashMap::new();
+    for log in &dto.logs {
+        let key = ExerciseLogKey {
+            day_index: log.day_index,
+            normalized_name: normalize_exercise_name_ui(&log.exercise_name),
+        };
+        edits.insert(
+            key,
+            ExerciseLogEdit {
+                sets_mask: log.sets_mask,
+                kg_text: log
+                    .kg
+                    .map(|v| fmt_decimal(v, 2))
+                    .unwrap_or_default(),
+                error: None,
+                revision: 0,
+            },
+        );
+    }
+    ctx.routine_edits.set(edits);
+    ctx.routine_log.set(Some(dto));
+}
+
+async fn fetch_routine_log(ctx: Ctx) {
+    let date = bridge::today_local_ymd();
+    match bridge::load_routine_log(&date).await {
+        Ok(dto) => {
+            ctx.routine_log_load_error.set(None);
+            apply_routine_log(ctx, dto);
+        }
+        Err(message) => {
+            ctx.routine_log_load_error.set(Some(message));
+        }
+    }
+}
+
+fn refresh_routine_log(ctx: Ctx) {
+    spawn_local(async move {
+        fetch_routine_log(ctx).await;
+    });
+}
+
+fn queue_exercise_save(ctx: Ctx, key: ExerciseLogKey, job: ExerciseSaveJob) {
+    if ctx.routine_log_active.with(|active| active.contains(&key)) {
+        ctx.routine_log_pending.update(|pending| {
+            pending.insert(key, job);
+        });
+        return;
+    }
+    ctx.routine_log_active.update(|active| {
+        active.insert(key.clone());
+    });
+    spawn_local(async move {
+        let mut current = Some(job);
+        while let Some(job) = current.take() {
+            let result = bridge::save_exercise_log(
+                &job.date,
+                job.day_index,
+                &job.exercise_name,
+                job.kg,
+                job.sets_mask,
+            )
+            .await;
+            let mut next = None;
+            ctx.routine_log_pending.update(|pending| {
+                next = pending.remove(&key);
+            });
+            if let Some(next) = next {
+                current = Some(next);
+                continue;
+            }
+            match result {
+                Ok(log) => {
+                    ctx.routine_edits.update(|edits| {
+                        if let Some(edit) = edits.get_mut(&key)
+                            && edit.revision == job.revision
+                        {
+                            edit.error = None;
+                        }
+                    });
+                    ctx.routine_log.update(|dto| {
+                        if let Some(dto) = dto {
+                            if let Some(existing) = dto.logs.iter_mut().find(|entry| {
+                                entry.day_index == log.day_index
+                                    && normalize_exercise_name_ui(&entry.exercise_name)
+                                        == key.normalized_name
+                            }) {
+                                *existing = log;
+                            } else {
+                                dto.logs.push(log);
+                            }
+                        }
+                    });
+                }
+                Err(message) => {
+                    let message = routine_log_error_message(&message);
+                    ctx.routine_edits.update(|edits| {
+                        if let Some(edit) = edits.get_mut(&key)
+                            && edit.revision == job.revision
+                        {
+                            edit.error = Some(message);
+                        }
+                    });
+                }
+            }
+            ctx.routine_log_active.update(|active| {
+                active.remove(&key);
+            });
+            break;
+        }
+    });
+}
+
+fn toggle_exercise_set(
+    ctx: Ctx,
+    key: ExerciseLogKey,
+    day_index: u8,
+    exercise_name: String,
+    set_count: usize,
+    index: usize,
+) {
+    let mut save = None;
+    ctx.routine_edits.update(|edits| {
+        let edit = edits.entry(key.clone()).or_default();
+        let sanitized = set_mask_for_count(edit.sets_mask, set_count);
+        edit.sets_mask = toggle_set_mask(sanitized, index, set_count);
+        edit.revision = edit.revision.wrapping_add(1);
+        match parse_kg_input(&edit.kg_text) {
+            Ok(kg) => {
+                edit.error = None;
+                save = Some((kg, edit.sets_mask, edit.revision));
+            }
+            Err(message) => {
+                edit.error = Some(message.to_string());
+            }
+        }
+    });
+    if let Some((kg, sets_mask, revision)) = save {
+        queue_exercise_save(
+            ctx,
+            key,
+            ExerciseSaveJob {
+                date: bridge::today_local_ymd(),
+                day_index,
+                exercise_name,
+                kg,
+                sets_mask,
+                revision,
+            },
+        );
+    }
+}
+
+fn update_exercise_kg(
+    ctx: Ctx,
+    key: ExerciseLogKey,
+    day_index: u8,
+    exercise_name: String,
+    set_count: usize,
+    value: String,
+) {
+    let mut save = None;
+    ctx.routine_edits.update(|edits| {
+        let edit = edits.entry(key.clone()).or_default();
+        edit.kg_text = value;
+        edit.revision = edit.revision.wrapping_add(1);
+        edit.sets_mask = set_mask_for_count(edit.sets_mask, set_count);
+        match parse_kg_input(&edit.kg_text) {
+            Ok(kg) => {
+                edit.error = None;
+                save = Some((kg, edit.sets_mask, edit.revision));
+            }
+            Err(message) => {
+                edit.error = Some(message.to_string());
+            }
+        }
+    });
+    if let Some((kg, sets_mask, revision)) = save {
+        queue_exercise_save(
+            ctx,
+            key,
+            ExerciseSaveJob {
+                date: bridge::today_local_ymd(),
+                day_index,
+                exercise_name,
+                kg,
+                sets_mask,
+                revision,
+            },
+        );
+    }
+}
+
 async fn fetch_routine_state(ctx: Ctx) {
     let date = bridge::today_local_ymd();
     if let Ok(overview) = bridge::load_plan_overview(&date).await {
@@ -736,6 +963,7 @@ async fn fetch_routine_state(ctx: Ctx) {
             ctx.routine_load_error.set(Some(message));
         }
     }
+    fetch_routine_log(ctx).await;
 }
 
 fn open_routine(ctx: Ctx) {
@@ -2188,7 +2416,7 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
     }
 }
 
-fn routine_day_view(day: bridge::RoutineDayDto) -> AnyView {
+fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging: bool) -> AnyView {
     let warmup = warmup_line(day.warmup.as_deref()).map(|line| {
         view! { <p class="warmup">{line}</p> }.into_any()
     });
@@ -2199,6 +2427,146 @@ fn routine_day_view(day: bridge::RoutineDayDto) -> AnyView {
             let notes = exercise.notes.clone().filter(|n| !n.trim().is_empty()).map(|n| {
                 view! { <div class="notes">{n}</div> }.into_any()
             });
+            let dose_line = exercise_dose_line(exercise.sets, &exercise.reps);
+            let name = exercise.name.clone();
+            let log_view = if logging {
+                let set_count = exercise_set_count(&dose_line);
+                let key = ExerciseLogKey {
+                    day_index,
+                    normalized_name: normalize_exercise_name_ui(&name),
+                };
+                let chips = (0..set_count)
+                    .map(|index| {
+                        let key_done = key.clone();
+                        let key_pressed = key.clone();
+                        let key_click = key.clone();
+                        let name_click = name.clone();
+                        let done = move || {
+                            ctx.routine_edits.with(|edits| {
+                                edits
+                                    .get(&key_done)
+                                    .is_some_and(|edit| set_chip_done(edit.sets_mask, index))
+                            })
+                        };
+                        let pressed = move || {
+                            if ctx.routine_edits.with(|edits| {
+                                edits
+                                    .get(&key_pressed)
+                                    .is_some_and(|edit| set_chip_done(edit.sets_mask, index))
+                            }) {
+                                "true"
+                            } else {
+                                "false"
+                            }
+                        };
+                        view! {
+                            <button
+                                type="button"
+                                class:done=done
+                                aria-pressed=pressed
+                                aria-label=format!("Serie {}", index + 1)
+                                on:click=move |_| {
+                                    toggle_exercise_set(
+                                        ctx,
+                                        key_click.clone(),
+                                        day_index,
+                                        name_click.clone(),
+                                        set_count,
+                                        index,
+                                    );
+                                }
+                            >
+                                {index + 1}
+                            </button>
+                        }
+                    })
+                    .collect_view();
+                let key_value = key.clone();
+                let key_input = key.clone();
+                let key_error = key.clone();
+                let name_input = name.clone();
+                let name_last = name.clone();
+                let setchips = if set_count > 0 {
+                    Some(
+                        view! {
+                            <div class="setchips" role="group" aria-label="Series hechas">
+                                {chips}
+                            </div>
+                        }
+                        .into_any(),
+                    )
+                } else {
+                    None
+                };
+                Some(view! {
+                    <div class="log">
+                        {setchips}
+                        <label class="load">
+                            <span class="visually-hidden">
+                                {format!("Peso en kilos de {name_input}")}
+                            </span>
+                            <input
+                                inputmode="decimal"
+                                placeholder="0"
+                                prop:value=move || {
+                                    ctx.routine_edits.with(|edits| {
+                                        edits
+                                            .get(&key_value)
+                                            .map(|edit| edit.kg_text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                }
+                                on:input=move |ev| {
+                                    update_exercise_kg(
+                                        ctx,
+                                        key_input.clone(),
+                                        day_index,
+                                        name_input.clone(),
+                                        set_count,
+                                        event_value(&ev),
+                                    );
+                                }
+                            />
+                            <span>"kg"</span>
+                        </label>
+                        <span class="last">
+                            {move || {
+                                let kg = ctx.routine_log.with(|dto| {
+                                    dto.as_ref().and_then(|dto| {
+                                        let entries: Vec<(u8, &str, Option<f64>)> = dto
+                                            .last_loads
+                                            .iter()
+                                            .map(|entry| {
+                                                (
+                                                    entry.day_index,
+                                                    entry.normalized_name.as_str(),
+                                                    entry.last.as_ref().map(|last| last.kg),
+                                                )
+                                            })
+                                            .collect();
+                                        last_load_kg_for(&entries, day_index, &name_last)
+                                    })
+                                });
+                                exercise_last_line(kg)
+                            }}
+                        </span>
+                        {move || {
+                            ctx.routine_edits
+                                .with(|edits| edits.get(&key_error).and_then(|edit| edit.error.clone()))
+                                .map(|message| {
+                                    view! {
+                                        <span class="last" role="alert" style="color:var(--danger)">
+                                            {message}
+                                        </span>
+                                    }
+                                })
+                        }}
+                    </div>
+                }
+                .into_any())
+            } else {
+                None
+            };
             view! {
                 <div class="exercise">
                     <div class="info">
@@ -2206,9 +2574,10 @@ fn routine_day_view(day: bridge::RoutineDayDto) -> AnyView {
                         {notes}
                     </div>
                     <div class="dose">
-                        <div class="sets">{exercise_dose_line(exercise.sets, &exercise.reps)}</div>
+                        <div class="sets">{dose_line}</div>
                         <div class="rest">{exercise_rest_line(exercise.rest_seconds)}</div>
                     </div>
+                    {log_view}
                 </div>
             }
         })
@@ -2244,6 +2613,7 @@ fn routine_tabs_view(
     day_count: usize,
     today: String,
     aria_label: &'static str,
+    logging: bool,
 ) -> AnyView {
     view! {
         <div class="day-tabs" role="tablist" aria-label=aria_label>
@@ -2257,7 +2627,12 @@ fn routine_tabs_view(
                             role="tab"
                             class:on=move || ctx.routine_day_tab.get() == index
                             aria-selected=move || if ctx.routine_day_tab.get() == index { "true" } else { "false" }
-                            on:click=move |_| ctx.routine_day_tab.set(index)
+                            on:click=move |_| {
+                                ctx.routine_day_tab.set(index);
+                                if logging {
+                                    refresh_routine_log(ctx);
+                                }
+                            }
                         >
                             <span>{format!("Día {}", index + 1)}</span>
                             <small class:today=is_today>{sublabel}</small>
@@ -2270,12 +2645,15 @@ fn routine_tabs_view(
     .into_any()
 }
 
-fn routine_selected_day(ctx: Ctx, days: Vec<bridge::RoutineDayDto>) -> AnyView {
+fn routine_selected_day(ctx: Ctx, days: Vec<bridge::RoutineDayDto>, logging: bool) -> AnyView {
     view! {
         {move || {
             let index = ctx.routine_day_tab.get();
             match days.get(index).cloned() {
-                Some(day) => routine_day_view(day),
+                Some(day) => {
+                    let day_index = u8::try_from(index).unwrap_or(0);
+                    routine_day_view(ctx, day_index, day, logging)
+                }
                 None => view! { <div></div> }.into_any(),
             }
         }}
@@ -2302,18 +2680,47 @@ fn routine_body(ctx: Ctx, record: Option<RoutineRecordDto>) -> AnyView {
         routine.days.len(),
         today,
         "Días de la rutina",
+        true,
     );
-    let day = routine_selected_day(ctx, routine.days.clone());
+    let day = routine_selected_day(ctx, routine.days.clone(), true);
     let mut content: Vec<AnyView> = Vec::new();
+    let stats = move || {
+        let stats = ctx.overview.with(|overview| {
+            let goal = overview.profile.as_ref().map(|profile| profile.goal.as_str());
+            let weight = overview
+                .latest_measurement
+                .as_ref()
+                .map(|measurement| measurement.weight_kg);
+            let average = overview
+                .progress
+                .as_ref()
+                .and_then(|progress| progress.average_weekly_weight_change_kg);
+            routine_stats(goal, weight, average)
+        });
+        view! {
+            <a
+                class="routine-stats"
+                href="#plan"
+                aria-label="Tus datos de Mi plan"
+                on:click=move |ev| {
+                    ev.prevent_default();
+                    open_plan(ctx);
+                }
+            >
+                <div><span>"Objetivo"</span><b>{stats.goal}</b></div>
+                <div><span>"Peso"</span><b>{stats.weight}</b></div>
+                <div><span>"Ritmo"</span><b>{stats.pace}</b></div>
+            </a>
+        }
+    };
     content.push(
         view! {
             <section class="routine-head" aria-label="Tu rutina">
-                <div class="label">{move || routine_context_text(ctx)}</div>
                 <h1>{routine.name.clone()}</h1>
                 <p class="routine-summary">{routine.summary.clone()}</p>
+                {stats}
                 <div class="routine-meta">
                     {routine_meta_line(
-                        record.preferences.days_per_week,
                         record.preferences.session_minutes,
                         &record.preferences.equipment,
                         &record.generated_at,
@@ -2323,6 +2730,14 @@ fn routine_body(ctx: Ctx, record: Option<RoutineRecordDto>) -> AnyView {
         }
         .into_any(),
     );
+    if let Some(message) = ctx.routine_log_load_error.get() {
+        content.push(
+            view! {
+                <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+            }
+            .into_any(),
+        );
+    }
     content.push(tabs);
     content.push(day);
     content.push(
@@ -2374,8 +2789,9 @@ fn routine_draft_screen(ctx: Ctx, draft: RoutineDraft) -> AnyView {
         routine.days.len(),
         today,
         "Días de la rutina nueva",
+        false,
     );
-    let day = routine_selected_day(ctx, routine.days.clone());
+    let day = routine_selected_day(ctx, routine.days.clone(), false);
     let draft_error = move || {
         ctx.routine_error.get().map(|err| {
             let message = routine_error_message(&err.kind, &err.message);
@@ -2540,24 +2956,6 @@ fn routine_screen(ctx: Ctx) -> AnyView {
         .into_any();
     }
 
-    let days_change = move |ev: web_sys::Event| {
-        let value = event_select_value(&ev);
-        if let Ok(days) = value.parse::<u8>() {
-            ctx.routine_form.update(|f| {
-                f.days_per_week = days;
-                f.error = None;
-            });
-        }
-    };
-    let duration_change = move |ev: web_sys::Event| {
-        let value = event_select_value(&ev);
-        if let Ok(minutes) = value.parse::<u16>() {
-            ctx.routine_form.update(|f| {
-                f.session_minutes = minutes;
-                f.error = None;
-            });
-        }
-    };
     let equipment_change = move |ev: web_sys::Event| {
         let value = event_select_value(&ev);
         ctx.routine_form.update(|f| {
@@ -2627,16 +3025,6 @@ fn routine_screen(ctx: Ctx) -> AnyView {
             view! { <p class="pending" role="status">{ROUTINE_PENDING_COPY}</p> }.into_any()
         })
     };
-    let duration_options = {
-        let form = ctx.routine_form.get_untracked();
-        let mut minutes = vec![30u16, 45, 60, 75];
-        if !minutes.contains(&form.session_minutes) {
-            minutes.push(form.session_minutes);
-            minutes.sort_unstable();
-        }
-        minutes
-    };
-
     view! {
         <main class="screen">
             <header class="topbar sub">
@@ -2661,16 +3049,23 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                     <p class="help" role="alert" style="color:var(--danger)">{message}</p>
                 })}
                 <div class="field">
-                    <label for="r-days">"Días por semana"</label>
-                    <div class="input">
-                        <select id="r-days" on:change=days_change>
-                            {(2..=6u8).map(|days| view! {
-                                <option value=days.to_string() selected=move || ctx.routine_form.with(|f| f.days_per_week == days)>
+                    <label id="r-days-label">"Días por semana"</label>
+                    <div class="seg" role="group" aria-labelledby="r-days-label">
+                        {(2..=6u8)
+                            .map(|days| view! {
+                                <button
+                                    type="button"
+                                    class:on=move || ctx.routine_form.with(|f| f.days_per_week == days)
+                                    aria-pressed=move || if ctx.routine_form.with(|f| f.days_per_week == days) { "true" } else { "false" }
+                                    on:click=move |_| ctx.routine_form.update(|f| {
+                                        f.days_per_week = days;
+                                        f.error = None;
+                                    })
+                                >
                                     {days.to_string()}
-                                </option>
-                            }).collect_view()}
-                        </select>
-                        <svg class="chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                                </button>
+                            })
+                            .collect_view()}
                     </div>
                 </div>
                 <div class="field">
@@ -2698,16 +3093,24 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                     </div>
                 </div>
                 <div class="field">
-                    <label for="r-duration">"Duración por sesión"</label>
-                    <div class="input">
-                        <select id="r-duration" on:change=duration_change>
-                            {duration_options.into_iter().map(|minutes| view! {
-                                <option value=minutes.to_string() selected=move || ctx.routine_form.with(|f| f.session_minutes == minutes)>
+                    <label id="r-duration-label">"Duración por sesión"</label>
+                    <div class="seg" role="group" aria-labelledby="r-duration-label">
+                        {[30u16, 45, 60, 75]
+                            .into_iter()
+                            .map(|minutes| view! {
+                                <button
+                                    type="button"
+                                    class:on=move || ctx.routine_form.with(|f| f.session_minutes == minutes)
+                                    aria-pressed=move || if ctx.routine_form.with(|f| f.session_minutes == minutes) { "true" } else { "false" }
+                                    on:click=move |_| ctx.routine_form.update(|f| {
+                                        f.session_minutes = minutes;
+                                        f.error = None;
+                                    })
+                                >
                                     {format!("{minutes} min")}
-                                </option>
-                            }).collect_view()}
-                        </select>
-                        <svg class="chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                                </button>
+                            })
+                            .collect_view()}
                     </div>
                 </div>
                 <div class="field">
@@ -2806,6 +3209,11 @@ fn App() -> impl IntoView {
         routine_day_tab: RwSignal::new(0),
         routine_error: RwSignal::new(None),
         routine_load_error: RwSignal::new(None),
+        routine_log: RwSignal::new(None),
+        routine_edits: RwSignal::new(HashMap::new()),
+        routine_log_active: RwSignal::new(HashSet::new()),
+        routine_log_pending: RwSignal::new(HashMap::new()),
+        routine_log_load_error: RwSignal::new(None),
     };
 
     spawn_local(async move {

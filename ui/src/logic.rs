@@ -1018,21 +1018,153 @@ pub fn routine_context_line(
 }
 
 pub fn routine_meta_line(
-    days_per_week: u8,
     session_minutes: u16,
     equipment: &str,
     generated_at: &str,
 ) -> String {
-    let days = if days_per_week == 1 {
-        "1 día/semana".to_string()
-    } else {
-        format!("{days_per_week} días/semana")
-    };
     format!(
-        "{days} · {session_minutes} min · {} · Actualizada el {}",
+        "{session_minutes} min por sesión · {} · Actualizada el {}",
         equipment_label(equipment),
         short_date(generated_at)
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutineStats {
+    pub goal: String,
+    pub weight: String,
+    pub pace: String,
+}
+
+pub fn routine_stats(
+    goal: Option<&str>,
+    latest_weight_kg: Option<f64>,
+    weekly_average_kg: Option<f64>,
+) -> RoutineStats {
+    let goal = match goal {
+        Some(value @ ("lose" | "maintain" | "gain")) => routine_goal_label(value).to_string(),
+        _ => "—".into(),
+    };
+    let weight = latest_weight_kg
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|kg| format!("{} kg", fmt_decimal(kg, 1)))
+        .unwrap_or_else(|| "—".into());
+    let pace = weekly_average_kg
+        .filter(|v| v.is_finite())
+        .map(|kg| format!("{} kg/sem", signed_decimal(kg, 2)))
+        .unwrap_or_else(|| "—".into());
+    RoutineStats { goal, weight, pace }
+}
+
+/// Mirrors calorias_core::routine_log::normalize_exercise_name for valid names.
+pub fn normalize_exercise_name_ui(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Number of set checkboxes: first number in the dose line, capped at 10.
+pub fn exercise_set_count(dose: &str) -> usize {
+    let mut value: u32 = 0;
+    let mut started = false;
+    for ch in dose.chars() {
+        if let Some(digit) = ch.to_digit(10) {
+            started = true;
+            value = value.saturating_mul(10).saturating_add(digit);
+            if value > 10 {
+                return 10;
+            }
+        } else if started {
+            break;
+        }
+    }
+    if started { value as usize } else { 0 }
+}
+
+pub fn set_mask_for_count(mask: u16, count: usize) -> u16 {
+    let count = count.min(10);
+    let allowed = if count == 0 { 0 } else { (1u16 << count) - 1 };
+    mask & allowed
+}
+
+pub fn set_chip_done(mask: u16, index: usize) -> bool {
+    index < 10 && (mask & (1u16 << index)) != 0
+}
+
+pub fn toggle_set_mask(mask: u16, index: usize, count: usize) -> u16 {
+    let sanitized = set_mask_for_count(mask, count);
+    if index >= count.min(10) {
+        return sanitized;
+    }
+    sanitized ^ (1u16 << index)
+}
+
+pub const KG_ERROR: &str = "Escribe un peso entre 0 y 1000 kg.";
+
+/// Parses the kg field: empty means no load, comma or dot decimal, range 0-1000.
+pub fn parse_kg_input(text: &str) -> Result<Option<f64>, &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let mut digits = false;
+    let mut separator = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '0'..='9' => digits = true,
+            ',' | '.' => {
+                if separator {
+                    return Err(KG_ERROR);
+                }
+                separator = true;
+            }
+            _ => return Err(KG_ERROR),
+        }
+    }
+    let first = trimmed.chars().next().unwrap_or(' ');
+    let last = trimmed.chars().last().unwrap_or(' ');
+    if !digits || matches!(first, ',' | '.') || matches!(last, ',' | '.') {
+        return Err(KG_ERROR);
+    }
+    let value: f64 = trimmed
+        .replace(',', ".")
+        .parse()
+        .map_err(|_| KG_ERROR)?;
+    if !value.is_finite() || !(0.0..=1000.0).contains(&value) {
+        return Err(KG_ERROR);
+    }
+    Ok(Some(value))
+}
+
+pub fn exercise_last_line(last_kg: Option<f64>) -> String {
+    match last_kg.filter(|v| v.is_finite() && (0.0..=1000.0).contains(v)) {
+        Some(kg) => format!("Última vez: {} kg", fmt_decimal(kg, 2)),
+        None => "Primera vez".into(),
+    }
+}
+
+pub fn last_load_kg_for(
+    entries: &[(u8, &str, Option<f64>)],
+    day_index: u8,
+    exercise_name: &str,
+) -> Option<f64> {
+    let normalized = normalize_exercise_name_ui(exercise_name);
+    entries
+        .iter()
+        .find(|(day, name, _)| *day == day_index && *name == normalized.as_str())
+        .and_then(|(_, _, kg)| *kg)
+}
+
+pub fn routine_log_error_message(message: &str) -> String {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        "No pude guardar el ejercicio. Inténtalo de nuevo.".into()
+    } else {
+        format!("No pude guardar el ejercicio: {trimmed}")
+    }
 }
 
 pub fn exercise_dose_line(sets: u8, reps: &str) -> String {
@@ -2081,20 +2213,20 @@ mod tests {
     #[test]
     fn routine_meta_labels_and_goal_copy_cover_edges() {
         assert_eq!(
-            routine_meta_line(4, 60, "full_gym", "2026-12-18"),
-            "4 días/semana · 60 min · Gimnasio completo · Actualizada el 18 dic"
+            routine_meta_line(60, "full_gym", "2026-12-18"),
+            "60 min por sesión · Gimnasio completo · Actualizada el 18 dic"
         );
         assert_eq!(
-            routine_meta_line(1, 30, "bodyweight", "2026-01-05"),
-            "1 día/semana · 30 min · Peso corporal · Actualizada el 5 ene"
+            routine_meta_line(30, "bodyweight", "2026-01-05"),
+            "30 min por sesión · Peso corporal · Actualizada el 5 ene"
         );
         assert_eq!(
-            routine_meta_line(0, 75, "unknown", "bad"),
-            "0 días/semana · 75 min · — · Actualizada el —"
+            routine_meta_line(75, "unknown", "bad"),
+            "75 min por sesión · — · Actualizada el —"
         );
         assert_eq!(
-            routine_meta_line(6, 120, "dumbbells", "2026-12-18"),
-            "6 días/semana · 120 min · Mancuernas y banco · Actualizada el 18 dic"
+            routine_meta_line(120, "dumbbells", "2026-12-18"),
+            "120 min por sesión · Mancuernas y banco · Actualizada el 18 dic"
         );
 
         assert_eq!(equipment_label("full_gym"), "Gimnasio completo");
@@ -2315,4 +2447,162 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn exercise_set_count_handles_zero_ten_eleven_and_text_without_number() {
+        assert_eq!(exercise_set_count("0 × 10"), 0);
+        assert_eq!(exercise_set_count("0 × —"), 0);
+        assert_eq!(exercise_set_count("4 × 6-10"), 4);
+        assert_eq!(exercise_set_count("10 × 5"), 10);
+        assert_eq!(exercise_set_count("11 × 5"), 10);
+        assert_eq!(exercise_set_count("999999999999999999999 × 5"), 10);
+        assert_eq!(exercise_set_count("1 × 10 min"), 1);
+        assert_eq!(exercise_set_count("3 × 10 por pierna"), 3);
+        assert_eq!(exercise_set_count("AMRAP"), 0);
+        assert_eq!(exercise_set_count(""), 0);
+        assert_eq!(exercise_set_count("—"), 0);
+        assert_eq!(exercise_set_count("5"), 5);
+    }
+
+    #[test]
+    fn kg_input_accepts_spanish_and_dot_decimals_and_rejects_hostile_text() {
+        assert_eq!(parse_kg_input("62,5"), Ok(Some(62.5)));
+        assert_eq!(parse_kg_input("62.5"), Ok(Some(62.5)));
+        assert_eq!(parse_kg_input(" 62,5 "), Ok(Some(62.5)));
+        assert_eq!(parse_kg_input(""), Ok(None));
+        assert_eq!(parse_kg_input("  "), Ok(None));
+        assert_eq!(parse_kg_input("0"), Ok(Some(0.0)));
+        assert_eq!(parse_kg_input("1000"), Ok(Some(1000.0)));
+        assert_eq!(parse_kg_input("1000,0"), Ok(Some(1000.0)));
+        for bad in [
+            "abc",
+            "-5",
+            "-0",
+            "1000,01",
+            "1e3",
+            "NaN",
+            "inf",
+            "62,5.1",
+            "62,",
+            ",5",
+            "+5",
+            "62 kg",
+        ] {
+            assert_eq!(parse_kg_input(bad), Err(KG_ERROR), "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn set_masks_ignore_bits_outside_the_visible_range() {
+        assert_eq!(set_mask_for_count(0xFFFF, 0), 0);
+        assert_eq!(set_mask_for_count(0xFFFF, 3), 0b111);
+        assert_eq!(set_mask_for_count(0xFFFF, 10), 0b11_1111_1111);
+        assert_eq!(set_mask_for_count(0xFFFF, 20), 0b11_1111_1111);
+        assert_eq!(toggle_set_mask(0xFFFF, 0, 3), 0b110);
+        assert_eq!(toggle_set_mask(0xFFFF, 2, 3), 0b011);
+        assert_eq!(toggle_set_mask(0xFFFF, 3, 3), 0b111);
+        assert_eq!(toggle_set_mask(0b111, 9, 10), 0b10_0000_0111);
+        assert_eq!(toggle_set_mask(0xFFFF, 10, 10), 0b11_1111_1111);
+        assert_eq!(toggle_set_mask(0xFFFF, 0, 0), 0);
+        assert!(set_chip_done(0b101, 0));
+        assert!(!set_chip_done(0b101, 1));
+        assert!(set_chip_done(0b101, 2));
+        assert!(!set_chip_done(0xFFFF, 10));
+    }
+
+    #[test]
+    fn normalized_names_match_the_core_examples_and_select_by_day() {
+        assert_eq!(
+            normalize_exercise_name_ui("Press de banca con barra "),
+            "press de banca con barra"
+        );
+        assert_eq!(
+            normalize_exercise_name_ui("  press   de   banca con barra"),
+            "press de banca con barra"
+        );
+        assert_eq!(normalize_exercise_name_ui("  SENTADILLA  "), "sentadilla");
+        assert_eq!(
+            normalize_exercise_name_ui("Elevación de talones"),
+            "elevación de talones"
+        );
+        let entries = [
+            (0u8, "press de banca con barra", Some(60.0)),
+            (1u8, "sentadilla", None),
+        ];
+        assert_eq!(
+            last_load_kg_for(&entries, 0, "  PRESS DE BANCA CON BARRA "),
+            Some(60.0)
+        );
+        assert_eq!(
+            last_load_kg_for(&entries, 0, "press   de banca con barra"),
+            Some(60.0)
+        );
+        assert_eq!(last_load_kg_for(&entries, 1, "Sentadilla"), None);
+        assert_eq!(last_load_kg_for(&entries, 2, "Press de banca con barra"), None);
+        assert_eq!(last_load_kg_for(&entries, 0, "Remo"), None);
+        assert_eq!(last_load_kg_for(&[], 0, "Remo"), None);
+    }
+
+    #[test]
+    fn last_load_line_formats_spanish_kg_and_first_time() {
+        assert_eq!(exercise_last_line(Some(62.5)), "Última vez: 62,5 kg");
+        assert_eq!(exercise_last_line(Some(60.0)), "Última vez: 60 kg");
+        assert_eq!(exercise_last_line(Some(0.0)), "Última vez: 0 kg");
+        assert_eq!(exercise_last_line(None), "Primera vez");
+        assert_eq!(exercise_last_line(Some(f64::NAN)), "Primera vez");
+        assert_eq!(exercise_last_line(Some(-5.0)), "Primera vez");
+        assert_eq!(exercise_last_line(Some(1000.01)), "Primera vez");
+    }
+
+    #[test]
+    fn routine_stats_use_dashes_for_missing_or_hostile_values() {
+        let full = routine_stats(Some("lose"), Some(88.7), Some(-0.5143));
+        assert_eq!(full.goal, "Perder grasa");
+        assert_eq!(full.weight, "88,7 kg");
+        assert_eq!(full.pace, "−0,51 kg/sem");
+        let missing = routine_stats(None, None, None);
+        assert_eq!(missing.goal, "—");
+        assert_eq!(missing.weight, "—");
+        assert_eq!(missing.pace, "—");
+        let known = routine_stats(Some("gain"), None, Some(0.0));
+        assert_eq!(known.goal, "Ganar músculo");
+        assert_eq!(known.weight, "—");
+        assert_eq!(known.pace, "0 kg/sem");
+        let hostile = routine_stats(Some("weird"), Some(f64::NAN), Some(f64::INFINITY));
+        assert_eq!(hostile.goal, "—");
+        assert_eq!(hostile.weight, "—");
+        assert_eq!(hostile.pace, "—");
+        let negative = routine_stats(Some("maintain"), Some(-5.0), Some(f64::NEG_INFINITY));
+        assert_eq!(negative.goal, "Mantener");
+        assert_eq!(negative.weight, "—");
+        assert_eq!(negative.pace, "—");
+    }
+
+    #[test]
+    fn segmented_preference_changes_trigger_pending_notice() {
+        let base = RoutinePrefs::default();
+        let generated = validate_routine_prefs(&base).unwrap();
+        assert!(!routine_prefs_changed(&generated, &base));
+        for days in 2..=6u8 {
+            let changed = RoutinePrefs { days_per_week: days, ..base.clone() };
+            if days != base.days_per_week {
+                assert!(routine_prefs_changed(&generated, &changed), "days {days}");
+            }
+        }
+        for minutes in [30u16, 45, 60, 75] {
+            let changed = RoutinePrefs { session_minutes: minutes, ..base.clone() };
+            if minutes != base.session_minutes {
+                assert!(routine_prefs_changed(&generated, &changed), "minutes {minutes}");
+            }
+            assert!(validate_routine_prefs(&changed).is_ok());
+        }
+        assert_eq!(
+            routine_log_error_message("  "),
+            "No pude guardar el ejercicio. Inténtalo de nuevo."
+        );
+        assert_eq!(
+            routine_log_error_message("Fecha inválida."),
+            "No pude guardar el ejercicio: Fecha inválida."
+        );
+    }
 }

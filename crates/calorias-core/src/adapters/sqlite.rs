@@ -5,6 +5,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::domain::{DailySummary, FoodItem, Meal, Nutrients};
 use crate::plan::{Measurement, PlanError, Profile};
 use crate::routine::{RoutineError, RoutineRecord};
+use crate::routine_log::{
+    ExerciseLog, ExerciseLogError, normalize_exercise_name, validate_exercise_log,
+    validate_log_date,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -20,6 +24,8 @@ pub enum StoreError {
     Routine(#[from] RoutineError),
     #[error("corrupted stored routine: {0}")]
     CorruptRoutine(String),
+    #[error("{0}")]
+    ExerciseLog(#[from] ExerciseLogError),
 }
 
 const SCHEMA: &str = "
@@ -59,6 +65,18 @@ CREATE TABLE IF NOT EXISTS measurements (
     neck_cm REAL,
     hip_cm REAL
 );
+
+CREATE TABLE IF NOT EXISTS exercise_logs (
+    date TEXT NOT NULL,
+    day_index INTEGER NOT NULL,
+    exercise_name TEXT NOT NULL,
+    kg REAL,
+    sets_mask INTEGER NOT NULL,
+    PRIMARY KEY (date, day_index, exercise_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_exercise_logs_name_date
+    ON exercise_logs(exercise_name, date);
 ";
 
 pub struct MealLog {
@@ -236,6 +254,108 @@ impl MealLog {
             measurements.push(row?);
         }
         Ok(measurements)
+    }
+
+    pub fn save_exercise_log(
+        &mut self,
+        date: &str,
+        day_index: u8,
+        exercise_name: &str,
+        kg: Option<f64>,
+        sets_mask: u16,
+    ) -> Result<ExerciseLog, StoreError> {
+        let name = validate_exercise_log(date, day_index, exercise_name, kg, sets_mask)?;
+        self.conn.execute(
+            "INSERT INTO exercise_logs (date, day_index, exercise_name, kg, sets_mask)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(date, day_index, exercise_name) DO UPDATE SET
+                kg = excluded.kg,
+                sets_mask = excluded.sets_mask",
+            params![date, i64::from(day_index), name, kg, i64::from(sets_mask)],
+        )?;
+        Ok(ExerciseLog {
+            date: date.to_owned(),
+            day_index,
+            exercise_name: name,
+            kg,
+            sets_mask,
+        })
+    }
+
+    pub fn exercise_logs_on(&self, date: &str) -> Result<Vec<ExerciseLog>, StoreError> {
+        validate_log_date(date)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT date, day_index, exercise_name, kg, sets_mask
+             FROM exercise_logs WHERE date = ?1
+             ORDER BY day_index ASC, exercise_name ASC",
+        )?;
+        let rows = stmt.query_map(params![date], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<f64>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut logs = Vec::new();
+        for row in rows {
+            let (date, day_index, exercise_name, kg, sets_mask) = row?;
+            let day_index = u8::try_from(day_index)
+                .map_err(|_| ExerciseLogError::Invalid("Día de rutina inválido".into()))?;
+            let sets_mask = u16::try_from(sets_mask)
+                .map_err(|_| ExerciseLogError::Invalid("Máscara de series inválida".into()))?;
+            validate_exercise_log(&date, day_index, &exercise_name, kg, sets_mask)?;
+            logs.push(ExerciseLog {
+                date,
+                day_index,
+                exercise_name,
+                kg,
+                sets_mask,
+            });
+        }
+        Ok(logs)
+    }
+
+    /// Latest recorded load for an exercise on a date strictly before `date`.
+    pub fn last_load_before(
+        &self,
+        exercise_name: &str,
+        date: &str,
+    ) -> Result<Option<(f64, String)>, StoreError> {
+        validate_log_date(date)?;
+        let name = normalize_exercise_name(exercise_name)?;
+        let found = self
+            .conn
+            .query_row(
+                "SELECT kg, date FROM exercise_logs
+                 WHERE exercise_name = ?1 AND date < ?2 AND kg IS NOT NULL
+                 ORDER BY date DESC, day_index DESC LIMIT 1",
+                params![name, date],
+                |row| Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Latest previous load per exercise name, keyed by normalized name.
+    pub fn last_loads_before(
+        &self,
+        exercise_names: &[String],
+        date: &str,
+    ) -> Result<std::collections::HashMap<String, (f64, String)>, StoreError> {
+        validate_log_date(date)?;
+        let mut unique = std::collections::BTreeSet::new();
+        for name in exercise_names {
+            unique.insert(normalize_exercise_name(name)?);
+        }
+        let mut result = std::collections::HashMap::new();
+        for name in unique {
+            if let Some(found) = self.last_load_before(&name, date)? {
+                result.insert(name, found);
+            }
+        }
+        Ok(result)
     }
 
     pub fn latest_measurement(&self) -> Result<Option<Measurement>, StoreError> {
@@ -747,5 +867,239 @@ mod tests {
         assert!(matches!(log.save_routine(&emptied), Err(StoreError::Routine(_))));
 
         assert_eq!(log.load_routine().unwrap(), Some(original));
+    }
+
+    #[test]
+    fn exercise_log_upsert_normalizes_name_and_keeps_dates_separate() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let first = log
+            .save_exercise_log("2026-12-18", 1, "Press de banca con barra ", Some(60.0), 0b011)
+            .unwrap();
+        assert_eq!(first.exercise_name, "press de banca con barra");
+
+        let second = log
+            .save_exercise_log("2026-12-18", 1, "  PRESS   DE BANCA CON BARRA", Some(62.5), 0b1111)
+            .unwrap();
+        assert_eq!(second.exercise_name, "press de banca con barra");
+        assert_eq!(second.kg, Some(62.5));
+        assert_eq!(second.sets_mask, 0b1111);
+
+        log.save_exercise_log("2026-12-18", 0, "Sentadilla", None, 0).unwrap();
+        log.save_exercise_log("2026-12-19", 1, "Press de banca con barra", Some(65.0), 0b1)
+            .unwrap();
+
+        let today = log.exercise_logs_on("2026-12-18").unwrap();
+        assert_eq!(today.len(), 2, "upsert must not duplicate rows");
+        assert_eq!(today[0].day_index, 0);
+        assert_eq!(today[0].exercise_name, "sentadilla");
+        assert_eq!(today[0].kg, None);
+        assert_eq!(today[1].exercise_name, "press de banca con barra");
+        assert_eq!(today[1].kg, Some(62.5));
+        assert_eq!(today[1].sets_mask, 0b1111);
+
+        let tomorrow = log.exercise_logs_on("2026-12-19").unwrap();
+        assert_eq!(tomorrow.len(), 1);
+        assert_eq!(tomorrow[0].kg, Some(65.0));
+        assert!(log.exercise_logs_on("2026-12-20").unwrap().is_empty());
+    }
+
+    #[test]
+    fn last_load_before_uses_most_recent_previous_date_and_ignores_missing_kg_or_today() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        log.save_exercise_log("2026-12-15", 0, "Press de banca con barra", Some(55.0), 1)
+            .unwrap();
+        log.save_exercise_log("2026-12-16", 0, "Press de banca con barra", Some(60.0), 1)
+            .unwrap();
+        // A later entry without kg must not hide the previous load.
+        log.save_exercise_log("2026-12-17", 0, "Press de banca con barra", None, 0b11)
+            .unwrap();
+        // Same date and future dates must never count as "última vez".
+        log.save_exercise_log("2026-12-18", 0, "Press de banca con barra", Some(70.0), 1)
+            .unwrap();
+        log.save_exercise_log("2026-12-19", 0, "Press de banca con barra", Some(80.0), 1)
+            .unwrap();
+        log.save_exercise_log("2026-12-16", 1, "Sentadilla", Some(100.0), 1)
+            .unwrap();
+
+        let last = log
+            .last_load_before("  press de banca con barra ", "2026-12-18")
+            .unwrap();
+        assert_eq!(last, Some((60.0, "2026-12-16".into())));
+
+        assert_eq!(
+            log.last_load_before("Sentadilla", "2026-12-16").unwrap(),
+            None
+        );
+        assert_eq!(
+            log.last_load_before("Sentadilla", "2026-12-17").unwrap(),
+            Some((100.0, "2026-12-16".into()))
+        );
+        assert_eq!(
+            log.last_load_before("Inexistente", "2026-12-18").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn last_loads_before_batches_by_normalized_name() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        log.save_exercise_log("2026-12-10", 0, "Press de banca con barra", Some(50.0), 1)
+            .unwrap();
+        log.save_exercise_log("2026-12-12", 0, "Sentadilla", Some(90.0), 1)
+            .unwrap();
+        log.save_exercise_log("2026-12-18", 0, "Dominadas", Some(10.0), 1)
+            .unwrap();
+
+        let names = vec![
+            "  PRESS de banca con barra".to_string(),
+            "Press de banca con barra".to_string(),
+            "Sentadilla".to_string(),
+            "Dominadas".to_string(),
+            "Inexistente".to_string(),
+        ];
+        let map = log.last_loads_before(&names, "2026-12-18").unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get("press de banca con barra"),
+            Some(&(50.0, "2026-12-10".into()))
+        );
+        assert_eq!(map.get("sentadilla"), Some(&(90.0, "2026-12-12".into())));
+        assert!(!map.contains_key("dominadas"));
+    }
+
+    #[test]
+    fn invalid_exercise_logs_are_rejected_without_touching_stored_data() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        log.save_exercise_log("2026-12-18", 2, "Remo con barra", Some(45.0), 0b111)
+            .unwrap();
+
+        let bad_kg = [
+            (Some(f64::NAN), "nan"),
+            (Some(f64::INFINITY), "inf"),
+            (Some(f64::NEG_INFINITY), "-inf"),
+            (Some(-0.01), "negative"),
+            (Some(1000.01), "over max"),
+        ];
+        for (kg, label) in bad_kg {
+            assert!(
+                log.save_exercise_log("2026-12-18", 2, "Remo con barra", kg, 0).is_err(),
+                "kg should fail: {label}"
+            );
+        }
+        for mask in [1u16 << 10, 1 << 15, u16::MAX] {
+            assert!(
+                log.save_exercise_log("2026-12-18", 2, "Remo con barra", Some(45.0), mask)
+                    .is_err(),
+                "mask should fail: {mask:#b}"
+            );
+        }
+        for bad_name in ["", "   ", "Remo\ncon barra", "Remo\u{0}", &"x".repeat(121)] {
+            assert!(
+                log.save_exercise_log("2026-12-18", 2, bad_name, Some(45.0), 1)
+                    .is_err(),
+                "name should fail: {bad_name:?}"
+            );
+        }
+        for bad_date in ["", "2026-02-29", "2026-13-01", "2026-1-1", "2026/12/18"] {
+            assert!(
+                log.save_exercise_log(bad_date, 0, "Remo con barra", Some(45.0), 1)
+                    .is_err(),
+                "date should fail: {bad_date:?}"
+            );
+            assert!(log.exercise_logs_on(bad_date).is_err());
+            assert!(log.last_load_before("Remo con barra", bad_date).is_err());
+            assert!(log.last_loads_before(&[], bad_date).is_err());
+        }
+        assert!(log.save_exercise_log("2026-12-18", 7, "Remo con barra", Some(45.0), 1).is_err());
+        assert!(log.save_exercise_log("2026-12-18", 255, "Remo con barra", Some(45.0), 1).is_err());
+        assert!(log.last_load_before("Remo\ncon barra", "2026-12-19").is_err());
+
+        let stored = log.exercise_logs_on("2026-12-18").unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].exercise_name, "remo con barra");
+        assert_eq!(stored[0].kg, Some(45.0));
+        assert_eq!(stored[0].sets_mask, 0b111);
+    }
+
+    #[test]
+    fn migration_preserves_meals_routine_plan_and_reopening_is_idempotent() {
+        use rusqlite::Connection;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "calorias-core-migration-{}-{unique}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meals (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, eaten_at_unix INTEGER NOT NULL);
+                 CREATE INDEX idx_meals_date ON meals(date);
+                 CREATE TABLE meal_items (id INTEGER PRIMARY KEY AUTOINCREMENT, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, position INTEGER NOT NULL, name TEXT NOT NULL, grams REAL NOT NULL, kcal REAL NOT NULL, protein_g REAL NOT NULL, carbs_g REAL NOT NULL, fat_g REAL NOT NULL);
+                 CREATE INDEX idx_meal_items_meal ON meal_items(meal_id);
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE measurements (date TEXT PRIMARY KEY, weight_kg REAL NOT NULL, waist_cm REAL, neck_cm REAL, hip_cm REAL);
+                 INSERT INTO meals (id, date, eaten_at_unix) VALUES (1, '2026-12-18', 100);
+                 INSERT INTO meal_items (meal_id, position, name, grams, kcal, protein_g, carbs_g, fat_g) VALUES (1, 0, 'Avena', 80, 300, 10, 50, 6);
+                 INSERT INTO measurements (date, weight_kg, waist_cm, neck_cm, hip_cm) VALUES ('2026-12-18', 70, 80, 32, 98);",
+            )
+            .unwrap();
+            let profile_json = serde_json::to_string(&profile()).unwrap();
+            let routine_json = serde_json::to_string(&routine_record("2026-12-18")).unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('goal_kcal', '1900'), ('profile', ?1), ('routine', ?2)",
+                params![profile_json, routine_json],
+            )
+            .unwrap();
+        }
+
+        let mut log = MealLog::open(&path).unwrap();
+        let meals = log.meals_on("2026-12-18").unwrap();
+        assert_eq!(meals.len(), 1);
+        assert_eq!(meals[0].items[0].name, "Avena");
+        assert_eq!(log.load_profile().unwrap(), Some(profile()));
+        assert_eq!(log.load_routine().unwrap(), Some(routine_record("2026-12-18")));
+        assert_eq!(log.get_setting("goal_kcal").unwrap().as_deref(), Some("1900"));
+        assert_eq!(
+            log.latest_measurement().unwrap(),
+            Some(Measurement {
+                date: "2026-12-18".into(),
+                weight_kg: 70.0,
+                waist_cm: Some(80.0),
+                neck_cm: Some(32.0),
+                hip_cm: Some(98.0),
+            })
+        );
+        assert!(log.exercise_logs_on("2026-12-18").unwrap().is_empty());
+
+        // Opening the same database a second time must not lose or duplicate anything.
+        let mut second = MealLog::open(&path).unwrap();
+        assert_eq!(second.meals_on("2026-12-18").unwrap().len(), 1);
+        assert_eq!(second.load_routine().unwrap(), Some(routine_record("2026-12-18")));
+
+        log.save_exercise_log("2026-12-18", 0, "Sentadilla", Some(80.0), 0b111)
+            .unwrap();
+        second
+            .save_exercise_log("2026-12-18", 0, " sentadilla ", Some(82.5), 0b11)
+            .unwrap();
+        drop(log);
+
+        let reopened = MealLog::open(&path).unwrap();
+        let saved = reopened.exercise_logs_on("2026-12-18").unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].kg, Some(82.5));
+        assert_eq!(saved[0].sets_mask, 0b11);
+        assert_eq!(reopened.meals_on("2026-12-18").unwrap().len(), 1);
+        assert_eq!(reopened.load_profile().unwrap(), Some(profile()));
+
+        drop(reopened);
+        drop(second);
+        std::fs::remove_file(&path).unwrap();
     }
 }

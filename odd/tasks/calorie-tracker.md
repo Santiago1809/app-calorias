@@ -98,6 +98,8 @@ src-tauri/**
 
 - S9 Rutina: crítica de Impeccable F1+F2+F7 (L47). (a) F1: "Actualizar rutina" ya no pisa la rutina guardada: la nueva rutina se muestra como borrador ("Borrador · aún no reemplaza la actual", comparación Actual/Nueva, botones "Conservar actual" y "Usar esta"); solo "Usar esta" reemplaza la guardada; si la generación falla, la guardada sigue intacta. (b) F2: la rutina muestra un día a la vez con pestañas `Día N` + día sugerido (Lun/Mar/Jue/Sáb según nº de días) y la pestaña del próximo día marcada "Te toca hoy" (por defecto abierta). (c) F7: cuando las preferencias difieren de las que generaron la rutina aparece "Cambios sin aplicar · se usan al actualizar la rutina" (naranja) sobre el dock. Referencia visual: `design/index.html#rutina` y `#rutina-borrador`, `design/soma.css` (`.day-tabs`, `.pending`, `.summary.diff`).
 
+- S10 Rutina, resto de la crítica (L48, "Todas"). F3: por cada ejercicio del día se anotan las series hechas (casillas 1..N, hasta 10) y el peso en kg (decimal, 0-1000), guardados por fecha local, día de la rutina y ejercicio; cada ejercicio muestra "Última vez: X kg" (el último peso anotado de ese ejercicio en una fecha anterior) o "Primera vez"; se guarda al instante, sin botón. F4: "Días por semana" (2-6) y "Duración por sesión" (30/45/60/75 min) son controles segmentados como "Nivel"; "Equipo" sigue como lista. F5: la rutina generada no usa jerga ("techo de repeticiones" y similares): la progresión se explica con números concretos. F6: sin eyebrow sobre el título; fila de tres datos "Objetivo / Peso / Ritmo" que lleva a Mi plan, y la línea meta sin repetir los días. F8: descanso y notas a 13 px. F9: título balanceado (`text-wrap: balance`). Referencia visual: `design/index.html#rutina`, `design/soma.css` (`.routine-stats`, `.log`, `.setchips`, `.load`, `.last`, `.seg[data-field]`).
+
 ## Tasks
 
 | ID | Specs | Ruta | Estado | Evidencia |
@@ -128,6 +130,8 @@ src-tauri/**
 | T17 | S6 | orquestador | hecho | Updater publicado y releases 0.2.0→0.2.3; 0.2.3 corrige TLS Android (webpki roots) para updater/Gemini |
 | T24 | S9 | Pi deepseek-v4.1-flash (delegado) | hecho; 145 tests (61+41+43), clippy 0, trunk ok, re-corridos por el orquestador; release 0.3.1 | Rutina: borrador antes de reemplazar, pestañas por día + "Te toca hoy", aviso de cambios sin aplicar; tests adversariales |
 
+| T25 | S10 (F3,F5) | Pi deepseek-v4.1-flash (delegado) | hecho (71 core) | Núcleo: registro de series y pesos por ejercicio (SQLite), "última vez", comandos Tauri, prompt sin jerga; tests adversariales |
+| T26 | S10 (F3,F4,F6,F8,F9) | Pi deepseek-v4.1-flash (delegado) | hecho (164 tests, clippy 0, trunk ok) | UI Leptos: casillas de series, kg, "Última vez", segmentados, fila de datos, tamaños y título |
 ## Log
 
 - L1 (2026-12-18) Usuario: "Vamos a hacer una aplicación movil en rust para mi, necesito con una foto identificar que estoy comiendo y cuantas calorías consumo. Basicamente, un clon de fitia pero gratuito y solo para mi"
@@ -176,3 +180,5 @@ src-tauri/**
 - L45 (2026-12-18) T22 widget completado (reporte: 131 tests, clippy 0, APK con receiver/recursos/widget info; falta prueba visual en teléfono). T20 UI de rutinas delegado con thinking low. Tras T20: build final 0.3.0 con rutinas + widget, commit/push y release; prueba en teléfono.
 - L46 (2026-12-18) T20 completado y spot check (140 tests verdes). T21/T23: bump 0.3.0, commit/push main, publicar release 0.3.0 (rutinas + widget) y verificar latest.json; falta prueba en teléfono.
 - L47 (2026-12-18) Usuario: "/impeccable critic la pantalla de la rutina"; crítica 27/40, hallazgos F1-F9. Elegido: "F1+F2+F7 (Recomendado)". Diseño actualizado en `design/`; T24 delegado a Pi (no Claude, por regla del usuario). Críticas pendientes (F3 registro de pesos, F4-F6, F8-F9) sin hacer.
+- L48 (2026-12-18) Usuario, sobre las críticas pendientes de la rutina (F3 registro de pesos, F4-F6, F8-F9): "Todas". Diseño hecho en `design/`; T25 (núcleo) y luego T26 (UI) a Pi con thinking low.
+- L49 (2026-12-18) T25 y T26 revisados por el orquestador (cargo test 164 ok, clippy 0). Haiku revisó los warnings del detector con capturas: 8 falsos positivos, sin cambios. Release 0.3.2: pesos/series por ejercicio, segmentados, datos personales, tamaños y título; sin probar en teléfono.

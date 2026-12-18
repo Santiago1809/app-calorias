@@ -14,6 +14,7 @@ use calorias_core::recognition::RecognizeError;
 use calorias_core::routine::{
     Routine, RoutinePreferences, RoutineRecord, RoutineRequest,
 };
+use calorias_core::routine_log::{ExerciseLog, normalize_exercise_name};
 
 pub const DEFAULT_GOAL_KCAL: f64 = 2000.0;
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -277,6 +278,68 @@ pub struct RoutineStateDto {
     pub corrupt_message: Option<String>,
     pub has_api_key: bool,
     pub can_generate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastLoadDto {
+    pub kg: f64,
+    pub date: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExerciseLastLoadDto {
+    pub day_index: u8,
+    pub exercise_name: String,
+    pub normalized_name: String,
+    pub last: Option<LastLoadDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoutineLogDto {
+    pub date: String,
+    pub logs: Vec<ExerciseLog>,
+    pub last_loads: Vec<ExerciseLastLoadDto>,
+}
+
+/// Combines the day's exercise logs with the last previous load of each saved-routine exercise.
+pub fn build_routine_log_state(
+    date: &str,
+    record: Option<&RoutineRecord>,
+    logs: Vec<ExerciseLog>,
+    last_loads: &std::collections::HashMap<String, (f64, String)>,
+) -> Result<RoutineLogDto, String> {
+    if !is_valid_date(date) {
+        return Err("Fecha inválida.".into());
+    }
+    let mut exercise_last_loads = Vec::new();
+    if let Some(record) = record {
+        if record.validate().is_err() {
+            return Err(ROUTINE_CORRUPT_MESSAGE.into());
+        }
+        for (day_position, day) in record.routine.days.iter().enumerate() {
+            let day_index = u8::try_from(day_position)
+                .map_err(|_| ROUTINE_CORRUPT_MESSAGE.to_string())?;
+            for exercise in &day.exercises {
+                let normalized_name = normalize_exercise_name(&exercise.name)
+                    .map_err(|err| err.to_string())?;
+                let last = last_loads.get(&normalized_name).map(|(kg, date)| LastLoadDto {
+                    kg: *kg,
+                    date: date.clone(),
+                });
+                exercise_last_loads.push(ExerciseLastLoadDto {
+                    day_index,
+                    exercise_name: exercise.name.clone(),
+                    normalized_name,
+                    last,
+                });
+            }
+        }
+    }
+    Ok(RoutineLogDto {
+        date: date.to_string(),
+        logs,
+        last_loads: exercise_last_loads,
+    })
 }
 
 /// Normalized and validated routine preferences, mapped to a typed payload error.
@@ -1236,4 +1299,94 @@ mod tests {
         assert_eq!(fresh.load_routine().unwrap(), Some(created));
     }
 
+
+    #[test]
+    fn routine_log_state_combines_logs_and_last_loads_of_every_exercise() {
+        use calorias_core::routine_log::ExerciseLog;
+        use std::collections::HashMap;
+
+        let prefs = RoutinePreferences {
+            days_per_week: 2,
+            ..RoutinePreferences::default()
+        };
+        let mut record = routine_record_two_days(prefs);
+        record.routine.days[1].exercises[0].name = "  Press de banca con barra ".into();
+        record.routine.days[0].exercises[0].name = "Sentadilla".into();
+
+        let mut last = HashMap::new();
+        last.insert(
+            "sentadilla".to_string(),
+            (80.0, "2026-12-15".to_string()),
+        );
+        last.insert(
+            "press de banca con barra".to_string(),
+            (50.0, "2026-12-10".to_string()),
+        );
+        let logs = vec![
+            ExerciseLog {
+                date: "2026-12-18".into(),
+                day_index: 0,
+                exercise_name: "sentadilla".into(),
+                kg: Some(82.5),
+                sets_mask: 0b111,
+            },
+            ExerciseLog {
+                date: "2026-12-18".into(),
+                day_index: 1,
+                exercise_name: "press de banca con barra".into(),
+                kg: None,
+                sets_mask: 0,
+            },
+        ];
+
+        let state =
+            build_routine_log_state("2026-12-18", Some(&record), logs.clone(), &last).unwrap();
+        assert_eq!(state.date, "2026-12-18");
+        assert_eq!(state.logs, logs);
+        assert_eq!(state.last_loads.len(), 2);
+        assert_eq!(state.last_loads[0].day_index, 0);
+        assert_eq!(state.last_loads[0].exercise_name, "Sentadilla");
+        assert_eq!(state.last_loads[0].normalized_name, "sentadilla");
+        assert_eq!(
+            state.last_loads[0].last,
+            Some(LastLoadDto {
+                kg: 80.0,
+                date: "2026-12-15".into()
+            })
+        );
+        assert_eq!(state.last_loads[1].day_index, 1);
+        assert_eq!(state.last_loads[1].normalized_name, "press de banca con barra");
+        assert_eq!(
+            state.last_loads[1].last,
+            Some(LastLoadDto {
+                kg: 50.0,
+                date: "2026-12-10".into()
+            })
+        );
+    }
+
+    #[test]
+    fn routine_log_state_handles_missing_or_corrupt_routine_and_bad_date() {
+        use std::collections::HashMap;
+
+        let empty = build_routine_log_state("2026-12-18", None, vec![], &HashMap::new()).unwrap();
+        assert_eq!(empty.date, "2026-12-18");
+        assert!(empty.logs.is_empty());
+        assert!(empty.last_loads.is_empty());
+
+        let prefs = RoutinePreferences {
+            days_per_week: 2,
+            ..RoutinePreferences::default()
+        };
+        let mut corrupt = routine_record_two_days(prefs);
+        corrupt.routine.days.clear();
+        corrupt.routine.days_per_week = 0;
+        let err = build_routine_log_state("2026-12-18", Some(&corrupt), vec![], &HashMap::new())
+            .unwrap_err();
+        assert_eq!(err, ROUTINE_CORRUPT_MESSAGE);
+
+        for bad_date in ["", "2026-02-29", "2026-13-01", "2026-1-1", "2026-12-18T00:00:00"] {
+            assert!(build_routine_log_state(bad_date, None, vec![], &HashMap::new()).is_err());
+        }
+    }
 }

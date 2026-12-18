@@ -13,12 +13,14 @@ use calorias_core::domain::{FoodItem, Meal, Nutrients};
 use calorias_core::plan::{Measurement, Profile};
 use calorias_core::recognition::FoodRecognizer;
 use calorias_core::routine::{RoutinePlanner, RoutinePreferences, RoutineRecord};
+use calorias_core::routine_log::ExerciseLog;
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
 use backend::{
-    AnalyzeError, PlanOverviewDto, RoutineStateDto, SaveItemInput, build_meal_items,
-    build_plan_overview, build_routine_generation, build_routine_record, build_routine_state,
+    AnalyzeError, PlanOverviewDto, RoutineLogDto, RoutineStateDto, SaveItemInput,
+    build_meal_items, build_plan_overview, build_routine_generation, build_routine_log_state,
+    build_routine_record, build_routine_state,
     effective_goal_kcal, is_configured_key, is_valid_date, map_recognize_error, map_routine_error,
     normalize_text_description, parse_image_data_url, parse_stored_goal, should_store_manual_goal,
     stored_model, validate_measurement_payload, validate_photo_data_url, validate_plan_payload,
@@ -101,6 +103,21 @@ struct SaveRoutinePayload {
     record: RoutineRecord,
     #[serde(default)]
     expected_current: Option<RoutineRecord>,
+}
+
+#[derive(Deserialize)]
+struct LoadRoutineLogPayload {
+    date: String,
+}
+
+#[derive(Deserialize)]
+struct SaveExerciseLogPayload {
+    date: String,
+    day_index: u8,
+    exercise_name: String,
+    #[serde(default)]
+    kg: Option<f64>,
+    sets_mask: u16,
 }
 
 #[derive(Serialize)]
@@ -416,6 +433,64 @@ fn save_routine(
     Ok(record)
 }
 
+fn exercise_log_err(err: calorias_core::adapters::sqlite::StoreError) -> String {
+    match err {
+        calorias_core::adapters::sqlite::StoreError::ExerciseLog(inner) => inner.to_string(),
+        other => store_err(other),
+    }
+}
+
+#[tauri::command]
+fn load_routine_log(
+    state: State<'_, AppState>,
+    payload: LoadRoutineLogPayload,
+) -> Result<RoutineLogDto, String> {
+    if !is_valid_date(&payload.date) {
+        return Err("Fecha inválida.".into());
+    }
+    let log = state.log.lock().map_err(|_| lock_err())?;
+    let record = match log.load_routine() {
+        Ok(record) => record,
+        Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
+        | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
+        Err(err) => return Err(store_err(err)),
+    };
+    let logs = log
+        .exercise_logs_on(&payload.date)
+        .map_err(exercise_log_err)?;
+    let names: Vec<String> = record
+        .as_ref()
+        .map(|record| {
+            record
+                .routine
+                .days
+                .iter()
+                .flat_map(|day| day.exercises.iter().map(|exercise| exercise.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let last_loads = log
+        .last_loads_before(&names, &payload.date)
+        .map_err(exercise_log_err)?;
+    build_routine_log_state(&payload.date, record.as_ref(), logs, &last_loads)
+}
+
+#[tauri::command]
+fn save_exercise_log(
+    state: State<'_, AppState>,
+    payload: SaveExerciseLogPayload,
+) -> Result<ExerciseLog, String> {
+    let mut log = state.log.lock().map_err(|_| lock_err())?;
+    log.save_exercise_log(
+        &payload.date,
+        payload.day_index,
+        &payload.exercise_name,
+        payload.kg,
+        payload.sets_mask,
+    )
+    .map_err(exercise_log_err)
+}
+
 fn recognizer_settings(state: &AppState) -> Result<(String, String), AnalyzeError> {
     let log = state
         .log
@@ -552,6 +627,8 @@ pub fn run() {
             load_routine,
             generate_routine,
             save_routine,
+            load_routine_log,
+            save_exercise_log,
             updater::app_version,
             updater::check_update,
             updater::download_update,

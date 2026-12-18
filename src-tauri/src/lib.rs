@@ -7,8 +7,11 @@ mod widget_plugin;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use calorias_core::adapters::gemini::GeminiRecognizer;
+use calorias_core::adapters::gemini::{GeminiRecognizer, LabelReading};
+use calorias_core::adapters::openfoodfacts::OpenFoodFactsLookup;
 use calorias_core::adapters::sqlite::MealLog;
+use calorias_core::barcode::ProductLookup;
+use calorias_core::barcode_decode::{DecodeError, decode_barcode_image as decode_barcode_bytes};
 use calorias_core::domain::{FoodItem, Meal, Nutrients};
 use calorias_core::plan::{Measurement, Profile};
 use calorias_core::recognition::FoodRecognizer;
@@ -18,11 +21,13 @@ use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
 use backend::{
-    AnalyzeError, PlanOverviewDto, RoutineLogDto, RoutineStateDto, SaveItemInput,
-    build_meal_items, build_plan_overview, build_routine_generation, build_routine_log_state,
-    build_routine_record, build_routine_state,
+    AnalyzeError, BarcodeLookupDto, CustomProductInput, PlanOverviewDto, RoutineLogDto,
+    RoutineStateDto, SaveItemInput, barcode_dto_from_custom, barcode_dto_from_outcome,
+    barcode_product_to_cache, build_custom_product, build_meal_items, build_plan_overview,
+    build_routine_generation, build_routine_log_state, build_routine_record, build_routine_state,
     effective_goal_kcal, is_configured_key, is_valid_date, map_recognize_error, map_routine_error,
-    normalize_text_description, parse_image_data_url, parse_stored_goal, should_store_manual_goal,
+    normalize_text_description, parse_barcode_input, parse_image_data_url, parse_stored_goal,
+    resolve_failed_barcode_lookup, resolve_stored_barcode_lookup, should_store_manual_goal,
     stored_model, validate_measurement_payload, validate_photo_data_url, validate_plan_payload,
     validate_settings,
 };
@@ -108,6 +113,16 @@ struct SaveRoutinePayload {
 #[derive(Deserialize)]
 struct LoadRoutineLogPayload {
     date: String,
+}
+
+#[derive(Deserialize)]
+struct LookupBarcodePayload {
+    barcode: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteCustomProductPayload {
+    barcode: String,
 }
 
 #[derive(Deserialize)]
@@ -475,6 +490,99 @@ fn load_routine_log(
     build_routine_log_state(&payload.date, record.as_ref(), logs, &last_loads)
 }
 
+
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+async fn lookup_barcode(
+    state: State<'_, AppState>,
+    payload: LookupBarcodePayload,
+) -> Result<BarcodeLookupDto, String> {
+    let barcode = parse_barcode_input(&payload.barcode)?;
+    let now = now_unix_secs();
+    let (custom, cached) = {
+        let log = state.log.lock().map_err(|_| lock_err())?;
+        (
+            log.custom_product(&barcode).map_err(store_err)?,
+            log.cached_product(&barcode).map_err(store_err)?,
+        )
+    };
+    if let Some(dto) = resolve_stored_barcode_lookup(custom, cached.as_ref(), now) {
+        return Ok(dto);
+    }
+    let lookup = OpenFoodFactsLookup::new();
+    match lookup.lookup(&barcode).await {
+        Ok(outcome) => {
+            if let Some(product) = barcode_product_to_cache(&outcome) {
+                let mut log = state.log.lock().map_err(|_| lock_err())?;
+                log.cache_product(&product, now_unix_secs())
+                    .map_err(store_err)?;
+            }
+            Ok(barcode_dto_from_outcome(outcome))
+        }
+        Err(err) => resolve_failed_barcode_lookup(cached.as_ref(), err),
+    }
+}
+
+fn decode_error_kind(error: &DecodeError) -> &'static str {
+    match error {
+        DecodeError::NoBarcodeFound => "noBarcode",
+        DecodeError::InvalidImage => "invalidImage",
+        DecodeError::ImageTooLarge => "tooLarge",
+        DecodeError::InvalidBarcode(_) => "invalidBarcode",
+    }
+}
+
+#[tauri::command]
+fn decode_barcode_image(payload: AnalyzePayload) -> Result<String, AnalyzeError> {
+    let (bytes, _mime) = parse_image_data_url(&payload.data_url)?;
+    decode_barcode_bytes(&bytes)
+        .map(|barcode| barcode.as_str().to_string())
+        .map_err(|error| AnalyzeError::new(decode_error_kind(&error), error.to_string()))
+}
+
+#[tauri::command]
+async fn read_nutrition_label(
+    state: State<'_, AppState>,
+    payload: AnalyzePayload,
+) -> Result<LabelReading, AnalyzeError> {
+    let (image, mime) = parse_image_data_url(&payload.data_url)?;
+    let (api_key, model) = recognizer_settings(&state)?;
+    let recognizer = GeminiRecognizer::new(api_key, model);
+    recognizer
+        .read_label(&image, &mime)
+        .await
+        .map_err(map_recognize_error)
+}
+
+#[tauri::command]
+fn save_custom_product(
+    state: State<'_, AppState>,
+    payload: CustomProductInput,
+) -> Result<BarcodeLookupDto, String> {
+    let product = build_custom_product(payload)?;
+    {
+        let mut log = state.log.lock().map_err(|_| lock_err())?;
+        log.save_custom_product(&product).map_err(store_err)?;
+    }
+    Ok(barcode_dto_from_custom(&product))
+}
+
+#[tauri::command]
+fn delete_custom_product(
+    state: State<'_, AppState>,
+    payload: DeleteCustomProductPayload,
+) -> Result<(), String> {
+    let barcode = parse_barcode_input(&payload.barcode)?;
+    let mut log = state.log.lock().map_err(|_| lock_err())?;
+    log.delete_custom_product(&barcode).map_err(store_err)
+}
+
 #[tauri::command]
 fn save_exercise_log(
     state: State<'_, AppState>,
@@ -629,6 +737,11 @@ pub fn run() {
             save_routine,
             load_routine_log,
             save_exercise_log,
+            lookup_barcode,
+            decode_barcode_image,
+            read_nutrition_label,
+            save_custom_product,
+            delete_custom_product,
             updater::app_version,
             updater::check_update,
             updater::download_update,

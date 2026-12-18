@@ -29,6 +29,7 @@
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r=".8"/></symbol>
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-barcode" viewBox="0 0 24 24"><path d="M3 5v14M6.5 5v14M10 5v14M13.5 5v14M17 5v14M20.5 5v14" stroke-width="1.6"/><path d="M2 9V6.5A1.5 1.5 0 0 1 3.5 5M22 9V6.5A1.5 1.5 0 0 0 20.5 5M2 15v2.5A1.5 1.5 0 0 0 3.5 19M22 15v2.5a1.5 1.5 0 0 1-1.5 1.5" stroke-width="1.6" fill="none"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol>
   <symbol id="i-dumbbell" viewBox="0 0 24 24"><path d="M4 9v6M7 7v10M17 7v10M20 9v6M7 12h10"/></symbol>
@@ -63,10 +64,11 @@
     </a></li>
   </ul>
   <p class="ledger-foot" data-bind="foot">La próxima comida saldrá de 1.135</p>
-  <nav class="dock">
+  <nav class="dock dense">
     <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
     <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
     <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
   </nav>
 </main>
 
@@ -97,10 +99,11 @@
     </div>
   </div>
   <p class="hint">Al actualizar se conservan tus datos y comidas.</p>
-  <nav class="dock">
+  <nav class="dock dense">
     <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
     <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
     <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
   </nav>
 </main>
 
@@ -123,10 +126,11 @@
     <h2>Día en blanco</h2>
     <p>Toma una foto de tu plato o escribe lo que comiste. sôma identifica los alimentos y resta sus calorías de este saldo.</p>
   </div>
-  <nav class="dock">
+  <nav class="dock dense">
     <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
     <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
     <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
   </nav>
 </main>
 
@@ -200,10 +204,11 @@
     <li><a class="line" href="#detalle"><img class="thumb" src="img/almuerzo.svg" alt=""><div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div><div class="amounts"><div class="debit">−455</div><div class="after">1.135 <small>quedaban</small></div></div></a></li>
     <li><a class="line" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">20:10</div><div class="foods">Pizza hawaiana, gaseosa</div></div><div class="amounts"><div class="debit">−1.255</div><div class="after">−120 <small>quedan</small></div></div></a></li>
   </ul>
-  <nav class="dock">
+  <nav class="dock dense">
     <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
     <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
     <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
   </nav>
 </main>
 
@@ -717,6 +722,145 @@
     <a class="btn btn-secondary" href="#rutina">Conservar actual</a>
     <a class="btn btn-primary" href="#rutina">Usar esta</a>
   </nav>
+</main>
+
+<!-- ============ ESCANEAR ============ -->
+<main data-screen="escanear" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Escanear código</div>
+  </header>
+  <div class="viewfinder" aria-label="Vista de la cámara">
+    <div class="frame"><i></i><i></i><i></i><i></i><div class="beam"></div></div>
+    <p class="vf-hint">Apunta al código de barras del producto</p>
+  </div>
+  <p class="hint" style="text-align:center">¿No enfoca? Toma una foto del código o escribe su número.</p>
+  <nav class="dock">
+    <a class="btn btn-primary wide" href="#buscando"><svg><use href="#i-camera"/></svg>Foto del código</a>
+    <a class="btn btn-secondary" href="#manual-codigo">Número</a>
+  </nav>
+</main>
+
+<!-- ============ ESCANEAR · escribir número ============ -->
+<main data-screen="manual-codigo" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#escanear" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Número del código</div>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label for="bc">Código de barras</label>
+      <div class="input"><input id="bc" inputmode="numeric" autocomplete="off" placeholder="7702004003508"></div>
+      <p class="help">Son 8, 12 o 13 números, debajo de las barras.</p>
+    </div>
+  </form>
+  <nav class="dock"><a class="btn btn-primary" href="#buscando">Buscar producto</a></nav>
+</main>
+
+<!-- ============ ESCANEAR · buscando ============ -->
+<main data-screen="buscando" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Buscando producto</div>
+  </header>
+  <div class="status" role="status" aria-live="polite">
+    <div class="code-chip">3017620422003</div>
+    <h2>Consultando Open Food Facts…</h2>
+    <p>Solo se envía el número del código, nada más.</p>
+  </div>
+  <div class="skeleton"><i></i><i></i></div>
+  <div class="skeleton"><i style="width:60%"></i><i></i></div>
+</main>
+
+<!-- ============ PRODUCTO encontrado ============ -->
+<main data-screen="producto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#escanear" aria-label="Escanear otro"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Producto</div>
+  </header>
+  <section class="product-head">
+    <div class="code-chip">3017620422003</div>
+    <h1>Nutella</h1>
+    <p class="brand">Ferrero</p>
+    <p class="per100"><b>539</b> kcal por 100 g · P 6,3 · C 57,5 · G 30,9 g</p>
+  </section>
+  <div class="field amount">
+    <label id="am-label">¿Cuánto comiste?</label>
+    <div class="seg" role="group" aria-labelledby="am-label" data-field="am">
+      <button type="button">1 porción · 15 g</button>
+      <button type="button" class="on">Otro</button>
+      <button type="button">Todo · 400 g</button>
+    </div>
+    <div class="grams-row">
+      <label class="grams"><span class="visually-hidden">Gramos comidos</span><input inputmode="numeric" value="30" id="amount-g"><span>g</span></label>
+      <span class="grams-note">de 400 g del envase</span>
+    </div>
+  </div>
+  <dl class="summary">
+    <div><dt>Resta</dt><dd class="debit-total">−162</dd></div>
+    <div><dt>Te quedarán</dt><dd class="after-total">973 <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
+  </dl>
+  <p class="hint">Datos de Open Food Facts, una base abierta hecha por usuarios. Puede tener errores.</p>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#revisar"><svg><use href="#i-check"/></svg>Revisar y guardar</a>
+  </nav>
+</main>
+
+<!-- ============ PRODUCTO sin calorías / no encontrado ============ -->
+<main data-screen="producto-sin-datos" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#escanear" aria-label="Escanear otro"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Producto</div>
+  </header>
+  <section class="product-head">
+    <div class="code-chip">7702004003508</div>
+    <h1>Bavaria Club Colombia</h1>
+    <p class="brand">Bavaria</p>
+  </section>
+  <div class="notice" role="status">
+    <svg><use href="#i-alert"/></svg>
+    <div><h2>Este producto no trae calorías</h2>
+      <p>Existe en la base, pero nadie ha cargado su tabla nutricional. Puedes leerla de la etiqueta o escribirla tú.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary wide" href="#etiqueta"><svg><use href="#i-camera"/></svg>Leer etiqueta</a>
+    <a class="btn btn-secondary" href="#manual">Escribir</a>
+  </nav>
+</main>
+
+<!-- ============ ETIQUETA · leyendo con Gemini ============ -->
+<main data-screen="etiqueta" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Leyendo etiqueta</div>
+  </header>
+  <div class="photo scanning"><img src="img/cena.svg" alt="Foto de la etiqueta"></div>
+  <div class="status" role="status" aria-live="polite">
+    <h2>Leyendo la tabla nutricional…</h2>
+    <p>Apunta a la tabla «Información nutricional» y que se vea completa.</p>
+  </div>
+</main>
+
+<!-- ============ PRODUCTO manual ============ -->
+<main data-screen="manual" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#producto-sin-datos" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Datos del producto</div>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="field"><label for="pn">Nombre</label><div class="input"><input id="pn" value="Bavaria Club Colombia"></div></div>
+    <div class="field"><label for="pk">Calorías por 100 g (o 100 ml)</label><div class="input"><input id="pk" inputmode="decimal" placeholder="0"><span class="suffix">kcal</span></div>
+      <p class="help">Está en la tabla nutricional, columna «por 100».</p></div>
+    <div class="field"><label for="pp">Tamaño de una porción (opcional)</label><div class="input"><input id="pp" inputmode="decimal" placeholder="330"><span class="suffix">g</span></div></div>
+    <div class="field"><label for="ps">Proteína, carbohidratos y grasa (opcional)</label>
+      <div class="trio">
+        <div class="input"><input aria-label="Proteína" inputmode="decimal" placeholder="P"><span class="suffix">g</span></div>
+        <div class="input"><input aria-label="Carbohidratos" inputmode="decimal" placeholder="C"><span class="suffix">g</span></div>
+        <div class="input"><input aria-label="Grasa" inputmode="decimal" placeholder="G"><span class="suffix">g</span></div>
+      </div>
+      <p class="help">Se guarda para la próxima vez que escanees este código.</p></div>
+  </form>
+  <nav class="dock"><a class="btn btn-primary" href="#producto">Guardar y usar</a></nav>
 </main>
 
 <script>

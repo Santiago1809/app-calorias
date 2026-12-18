@@ -10,14 +10,14 @@ mod bridge;
 mod logic;
 
 use bridge::{
-    AnalyzeErrorDto, MealDto, MeasurementDto, NutrientsDto, PlanOverviewDto, ProfileDto,
-    RoutineLogDto, RoutinePreferencesDto, RoutineRecordDto, RoutineStateDto, SaveItemPayload,
-    SettingsDto, TodayDto, UpdateCheckDto,
+    AnalyzeErrorDto, BarcodeLookupDto, BarcodeProductDto, LabelReadingDto, MealDto, MeasurementDto,
+    NutrientsDto, PlanOverviewDto, ProfileDto, RoutineLogDto, RoutinePreferencesDto,
+    RoutineRecordDto, RoutineStateDto, SaveItemPayload, SettingsDto, TodayDto, UpdateCheckDto,
 };
 use logic::{
     RoutineGuard, RoutinePrefs, adjusted_note, breakdown_rows, chart_layout, detail_macros,
     equipment_label, error_code_line, error_copy,
-    error_screen, fmt_debit, fmt_decimal, fmt_number, foods_summary, goal_headline,
+    error_screen, fmt_debit, fmt_decimal, fmt_number, fmt_plain, foods_summary, goal_headline,
     goal_progress_line, indicator_rows, items_caption, ledger_rows, macro_line, measurement_meta,
     newest_first, next_meal_foot, parse_decimal_text, parse_optional_decimal_text, plan_error_field,
     plan_goal_summary, progress_weight_label, qualifier, retry_source, review_hint,
@@ -42,6 +42,20 @@ use logic::{
     ROUTINE_MISSING_PLAN_BODY, ROUTINE_MISSING_PLAN_TITLE, ROUTINE_RETRY_LABEL, ROUTINE_TITLE,
     ROUTINE_DRAFT_LABEL, ROUTINE_DRAFT_TITLE, ROUTINE_KEEP_CURRENT_LABEL, ROUTINE_PENDING_COPY,
     ROUTINE_USE_THIS_LABEL,
+    barcode_delete_error_message, barcode_save_error_message, can_start_barcode_action,
+    decode_error_message, default_quantity, label_error_copy, label_is_incomplete,
+    lookup_error_message, manual_field_error, parse_bc_amount, product_after_kcal,
+    product_food_name, product_grams_note, product_origin_line, product_per100_kcal,
+    product_per100_macros, quantity_options, scaled_product_nutrients, validate_barcode_input,
+    validate_manual_product, ManualField, ManualFormValues, QuantityChoice,
+    BARCODE_DEFAULT_GRAMS, BARCODE_JPEG_QUALITY, BARCODE_NUMBER_LABEL,
+    BARCODE_NUMBER_TITLE, BARCODE_PHOTO_LABEL, BARCODE_PHOTO_SIDE, BARCODE_RETRY_LABEL,
+    BARCODE_SCAN_HINT, BARCODE_SCAN_TITLE, BARCODE_SEARCHING_BODY, BARCODE_SEARCHING_TITLE,
+    BARCODE_SEARCH_LABEL, CAPTURE_BARCODE_LABEL, LABEL_PARTIAL_MESSAGE, LABEL_SCREEN_BODY,
+    LABEL_SCREEN_TITLE, MANUAL_DELETE_CONFIRM_LABEL, MANUAL_DELETE_LABEL, MANUAL_SAVE_LABEL,
+    MANUAL_TITLE, PRODUCT_CORRECT_LABEL, PRODUCT_LABEL_READ_LABEL, PRODUCT_NOT_FOUND_BODY,
+    PRODUCT_NOT_FOUND_TITLE, PRODUCT_REVIEW_LABEL, PRODUCT_WITHOUT_NUTRITION_BODY,
+    PRODUCT_WITHOUT_NUTRITION_TITLE, PRODUCT_WRITE_LABEL,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,6 +72,13 @@ enum Screen {
     Progreso,
     Texto,
     Rutina,
+    Escanear,
+    ManualCodigo,
+    Buscando,
+    Producto,
+    ProductoSinDatos,
+    Etiqueta,
+    Manual,
 }
 
 /// Fields of the plan and measurement forms (both share one state, see `BodyForm`).
@@ -250,6 +271,65 @@ struct SettingsForm {
     model_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+struct ManualForm {
+    name: String,
+    kcal: String,
+    serving: String,
+    protein: String,
+    carbs: String,
+    fat: String,
+    brand: Option<String>,
+    errors: Vec<(ManualField, String)>,
+    save_error: Option<String>,
+}
+
+impl ManualForm {
+    fn from_product(product: &BarcodeProductDto) -> Self {
+        let n = product.per_100g;
+        Self {
+            name: product.name.clone(),
+            brand: product.brand.clone(),
+            kcal: n.map(|v| fmt_plain(v.kcal)).unwrap_or_default(),
+            protein: n.map(|v| fmt_plain(v.protein_g)).unwrap_or_default(),
+            carbs: n.map(|v| fmt_plain(v.carbs_g)).unwrap_or_default(),
+            fat: n.map(|v| fmt_plain(v.fat_g)).unwrap_or_default(),
+            serving: product.serving_g.map(fmt_plain).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    fn from_label(product: Option<&BarcodeProductDto>, reading: &LabelReadingDto) -> Self {
+        let n = reading.per_100g;
+        let serving = reading.serving_g.or_else(|| product.and_then(|p| p.serving_g));
+        Self {
+            name: reading
+                .name
+                .clone()
+                .or_else(|| product.map(|p| p.name.clone()))
+                .unwrap_or_default(),
+            brand: product.and_then(|p| p.brand.clone()),
+            kcal: n.map(|v| fmt_plain(v.kcal)).unwrap_or_default(),
+            protein: n.map(|v| fmt_plain(v.protein_g)).unwrap_or_default(),
+            carbs: n.map(|v| fmt_plain(v.carbs_g)).unwrap_or_default(),
+            fat: n.map(|v| fmt_plain(v.fat_g)).unwrap_or_default(),
+            serving: serving.map(fmt_plain).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    fn values(&self) -> ManualFormValues {
+        ManualFormValues {
+            name: self.name.clone(),
+            kcal: self.kcal.clone(),
+            serving: self.serving.clone(),
+            protein: self.protein.clone(),
+            carbs: self.carbs.clone(),
+            fat: self.fat.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Ctx {
     screen: RwSignal<Screen>,
@@ -289,6 +369,19 @@ struct Ctx {
     routine_log_active: RwSignal<HashSet<ExerciseLogKey>>,
     routine_log_pending: RwSignal<HashMap<ExerciseLogKey, ExerciseSaveJob>>,
     routine_log_load_error: RwSignal<Option<String>>,
+    bc_code: RwSignal<String>,
+    bc_number: RwSignal<String>,
+    bc_lookup: RwSignal<Option<BarcodeLookupDto>>,
+    bc_busy: RwSignal<bool>,
+    bc_error: RwSignal<Option<AnalyzeErrorDto>>,
+    bc_photo: RwSignal<Option<String>>,
+    bc_grams_text: RwSignal<String>,
+    bc_choice: RwSignal<QuantityChoice>,
+    bc_manual: RwSignal<ManualForm>,
+    bc_manual_from: RwSignal<Screen>,
+    bc_label_partial: RwSignal<bool>,
+    bc_delete_armed: RwSignal<bool>,
+    bc_seq: RwSignal<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1231,7 +1324,7 @@ fn save_settings_form(ctx: Ctx) {
 
 fn capture_dock(ctx: Ctx, cam: NodeRef<html::Input>, gal: NodeRef<html::Input>) -> AnyView {
     view! {
-        <nav class="dock">
+        <nav class="dock dense">
             <button
                 class="btn btn-primary"
                 on:click=move |_| {
@@ -1260,6 +1353,14 @@ fn capture_dock(ctx: Ctx, cam: NodeRef<html::Input>, gal: NodeRef<html::Input>) 
                 on:click=move |_| open_text_screen(ctx)
             >
                 <svg><use href="#i-pencil"></use></svg>
+            </button>
+            <button
+                class="btn btn-secondary btn-square"
+                aria-label=CAPTURE_BARCODE_LABEL
+                title=CAPTURE_BARCODE_LABEL
+                on:click=move |_| open_scan(ctx)
+            >
+                <svg><use href="#i-barcode"></use></svg>
             </button>
         </nav>
     }
@@ -3174,6 +3275,1094 @@ fn RoutineView(ctx: Ctx) -> AnyView {
     view! { {move || routine_screen(ctx)} }.into_any()
 }
 
+
+// ---------- barcode flow ----------
+
+fn next_bc_seq(ctx: Ctx) -> u64 {
+    let seq = ctx.bc_seq.get_untracked() + 1;
+    ctx.bc_seq.set(seq);
+    seq
+}
+
+fn reset_barcode_flow(ctx: Ctx) {
+    next_bc_seq(ctx);
+    ctx.bc_busy.set(false);
+    ctx.bc_error.set(None);
+    ctx.bc_lookup.set(None);
+    ctx.bc_photo.set(None);
+    ctx.bc_code.set(String::new());
+    ctx.bc_number.set(String::new());
+    ctx.bc_grams_text.set(String::new());
+    ctx.bc_choice.set(QuantityChoice::Other);
+    ctx.bc_manual.set(ManualForm::default());
+    ctx.bc_manual_from.set(Screen::ProductoSinDatos);
+    ctx.bc_label_partial.set(false);
+    ctx.bc_delete_armed.set(false);
+}
+
+fn open_scan(ctx: Ctx) {
+    reset_barcode_flow(ctx);
+    ctx.screen.set(Screen::Escanear);
+}
+
+fn cancel_barcode_flow(ctx: Ctx) {
+    reset_barcode_flow(ctx);
+    ctx.screen.set(Screen::Hoy);
+}
+
+fn open_manual_code(ctx: Ctx) {
+    ctx.bc_error.set(None);
+    ctx.screen.set(Screen::ManualCodigo);
+}
+
+fn apply_lookup_dto(ctx: Ctx, dto: BarcodeLookupDto) {
+    let status = dto.status.clone();
+    let barcode = dto
+        .product
+        .as_ref()
+        .map(|p| p.barcode.clone())
+        .unwrap_or_else(|| ctx.bc_code.get_untracked());
+    if let Some(product) = &dto.product {
+        let (choice, grams) = default_quantity(product.serving_g, product.package_g);
+        ctx.bc_choice.set(choice);
+        ctx.bc_grams_text.set(fmt_plain(grams));
+    } else {
+        ctx.bc_choice.set(QuantityChoice::Other);
+        ctx.bc_grams_text.set(fmt_plain(BARCODE_DEFAULT_GRAMS));
+    }
+    ctx.bc_code.set(barcode);
+    ctx.bc_lookup.set(Some(dto));
+    ctx.bc_error.set(None);
+    match status.as_str() {
+        "found" => {
+            ctx.bc_label_partial.set(false);
+            ctx.screen.set(Screen::Producto);
+        }
+        "without_nutrition" | "not_found" => ctx.screen.set(Screen::ProductoSinDatos),
+        _ => {
+            ctx.bc_error.set(Some(AnalyzeErrorDto {
+                kind: "lookup".into(),
+                message: "El servicio de productos respondió algo que no pude entender.".into(),
+            }));
+            ctx.screen.set(Screen::Buscando);
+        }
+    }
+}
+
+fn start_lookup(ctx: Ctx, code: String) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    let seq = next_bc_seq(ctx);
+    ctx.bc_code.set(code.clone());
+    ctx.bc_lookup.set(None);
+    ctx.bc_error.set(None);
+    ctx.bc_photo.set(None);
+    ctx.bc_busy.set(true);
+    ctx.screen.set(Screen::Buscando);
+    spawn_local(async move {
+        let outcome = bridge::lookup_barcode(&code).await;
+        if ctx.bc_seq.get_untracked() != seq {
+            return;
+        }
+        ctx.bc_busy.set(false);
+        match outcome {
+            Ok(dto) => apply_lookup_dto(ctx, dto),
+            Err(raw) => ctx.bc_error.set(Some(AnalyzeErrorDto {
+                kind: "lookup".into(),
+                message: lookup_error_message(&raw),
+            })),
+        }
+    });
+}
+
+fn retry_lookup(ctx: Ctx) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    let code = ctx.bc_code.get_untracked();
+    if code.trim().is_empty() {
+        return;
+    }
+    start_lookup(ctx, code);
+}
+
+fn submit_barcode_number(ctx: Ctx) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    let text = ctx.bc_number.get_untracked();
+    if let Ok(code) = validate_barcode_input(&text) {
+        start_lookup(ctx, code);
+    }
+}
+
+fn start_barcode_photo_decode(ctx: Ctx, data_url: String) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    let seq = next_bc_seq(ctx);
+    ctx.bc_photo.set(Some(data_url.clone()));
+    ctx.bc_error.set(None);
+    ctx.bc_busy.set(true);
+    spawn_local(async move {
+        let outcome = bridge::decode_barcode_image(&data_url).await;
+        if ctx.bc_seq.get_untracked() != seq {
+            return;
+        }
+        ctx.bc_busy.set(false);
+        match outcome {
+            Ok(raw_code) => match validate_barcode_input(&raw_code) {
+                Ok(code) => start_lookup(ctx, code),
+                Err(_) => ctx.bc_error.set(Some(AnalyzeErrorDto {
+                    kind: "invalidBarcode".into(),
+                    message: decode_error_message("invalidBarcode", ""),
+                })),
+            },
+            Err(err) => ctx.bc_error.set(Some(AnalyzeErrorDto {
+                message: decode_error_message(&err.kind, &err.message),
+                kind: err.kind,
+            })),
+        }
+    });
+}
+
+fn read_barcode_photo_input(ctx: Ctx, input: web_sys::HtmlInputElement) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    spawn_local(async move {
+        match bridge::read_file_data_url_sized(
+            &input,
+            BARCODE_PHOTO_SIDE,
+            BARCODE_JPEG_QUALITY,
+        )
+        .await
+        {
+            Some(data_url) => start_barcode_photo_decode(ctx, data_url),
+            None => ctx.bc_error.set(Some(AnalyzeErrorDto {
+                kind: "invalidImage".into(),
+                message: decode_error_message("invalidImage", ""),
+            })),
+        }
+    });
+}
+
+fn start_label_reading(ctx: Ctx, data_url: String) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    let seq = next_bc_seq(ctx);
+    ctx.bc_photo.set(Some(data_url.clone()));
+    ctx.bc_error.set(None);
+    ctx.bc_busy.set(true);
+    ctx.screen.set(Screen::Etiqueta);
+    spawn_local(async move {
+        let outcome = bridge::read_nutrition_label(&data_url).await;
+        if ctx.bc_seq.get_untracked() != seq {
+            return;
+        }
+        ctx.bc_busy.set(false);
+        match outcome {
+            Ok(reading) => {
+                let product = ctx.bc_lookup.get_untracked().and_then(|l| l.product);
+                let partial = label_is_incomplete(reading.per_100g.is_some());
+                ctx.bc_label_partial.set(partial);
+                ctx.bc_manual
+                    .set(ManualForm::from_label(product.as_ref(), &reading));
+                ctx.bc_manual_from.set(Screen::ProductoSinDatos);
+                ctx.bc_delete_armed.set(false);
+                ctx.screen.set(Screen::Manual);
+            }
+            Err(err) => ctx.bc_error.set(Some(AnalyzeErrorDto {
+                kind: err.kind,
+                message: err.message,
+            })),
+        }
+    });
+}
+
+fn read_label_photo_input(ctx: Ctx, input: web_sys::HtmlInputElement) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    spawn_local(async move {
+        if let Some(data_url) = bridge::read_file_data_url_sized(
+            &input,
+            BARCODE_PHOTO_SIDE,
+            BARCODE_JPEG_QUALITY,
+        )
+        .await
+        {
+            start_label_reading(ctx, data_url);
+        }
+    });
+}
+
+fn cancel_label_reading(ctx: Ctx) {
+    next_bc_seq(ctx);
+    ctx.bc_busy.set(false);
+    ctx.bc_error.set(None);
+    ctx.bc_photo.set(None);
+    ctx.screen.set(Screen::ProductoSinDatos);
+}
+
+fn open_manual_from_product(ctx: Ctx, back: Screen) {
+    let product = ctx.bc_lookup.get_untracked().and_then(|l| l.product);
+    ctx.bc_manual.set(
+        product
+            .as_ref()
+            .map(ManualForm::from_product)
+            .unwrap_or_default(),
+    );
+    ctx.bc_manual_from.set(back);
+    ctx.bc_label_partial.set(false);
+    ctx.bc_delete_armed.set(false);
+    ctx.screen.set(Screen::Manual);
+}
+
+fn save_manual_product(ctx: Ctx) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    let form = ctx.bc_manual.get_untracked();
+    let code = ctx.bc_code.get_untracked();
+    match validate_manual_product(&form.values()) {
+        Err(errors) => ctx.bc_manual.update(|f| {
+            f.errors = errors;
+            f.save_error = None;
+        }),
+        Ok(product) => {
+            let seq = next_bc_seq(ctx);
+            ctx.bc_busy.set(true);
+            ctx.bc_manual.update(|f| {
+                f.errors.clear();
+                f.save_error = None;
+            });
+            let brand = form.brand.clone();
+            spawn_local(async move {
+                let outcome = bridge::save_custom_product(bridge::NewCustomProduct {
+                    barcode: &code,
+                    name: &product.name,
+                    brand: brand.as_deref(),
+                    kcal: Some(product.kcal),
+                    protein_g: product.protein_g,
+                    carbs_g: product.carbs_g,
+                    fat_g: product.fat_g,
+                    serving_g: product.serving_g,
+                })
+                .await;
+                if ctx.bc_seq.get_untracked() != seq {
+                    return;
+                }
+                ctx.bc_busy.set(false);
+                match outcome {
+                    Ok(dto) => {
+                        ctx.bc_label_partial.set(false);
+                        apply_lookup_dto(ctx, dto);
+                    }
+                    Err(raw) => ctx.bc_manual.update(|f| {
+                        f.save_error = Some(barcode_save_error_message(&raw));
+                    }),
+                }
+            });
+        }
+    }
+}
+
+fn delete_manual_product(ctx: Ctx) {
+    if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+        return;
+    }
+    if !ctx.bc_delete_armed.get_untracked() {
+        ctx.bc_delete_armed.set(true);
+        return;
+    }
+    let code = ctx.bc_code.get_untracked();
+    let seq = next_bc_seq(ctx);
+    ctx.bc_busy.set(true);
+    ctx.bc_manual.update(|f| f.save_error = None);
+    spawn_local(async move {
+        let outcome = bridge::delete_custom_product(&code).await;
+        if ctx.bc_seq.get_untracked() != seq {
+            return;
+        }
+        ctx.bc_busy.set(false);
+        match outcome {
+            Ok(()) => {
+                reset_barcode_flow(ctx);
+                ctx.screen.set(Screen::Escanear);
+            }
+            Err(raw) => {
+                ctx.bc_delete_armed.set(false);
+                ctx.bc_manual.update(|f| {
+                    f.save_error = Some(barcode_delete_error_message(&raw));
+                });
+            }
+        }
+    });
+}
+
+fn review_barcode_product(ctx: Ctx) {
+    let Some(lookup) = ctx.bc_lookup.get_untracked() else {
+        return;
+    };
+    let Some(product) = lookup.product else {
+        return;
+    };
+    let Some(per_100g) = product.per_100g else {
+        return;
+    };
+    let Ok(grams) = parse_bc_amount(&ctx.bc_grams_text.get_untracked()) else {
+        return;
+    };
+    let scaled = scaled_product_nutrients(per_100g.into(), grams);
+    let name = product_food_name(&product.name, product.brand.as_deref());
+    let item = DraftItem::new(name, grams, scaled);
+    ctx.source.set(None);
+    ctx.draft.set(vec![item]);
+    ctx.save_error.set(None);
+    ctx.screen.set(Screen::Revisar);
+}
+
+#[component]
+fn ScanView(ctx: Ctx) -> impl IntoView {
+    let camera_input = NodeRef::<html::Input>::new();
+    let on_camera = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            read_barcode_photo_input(ctx, input);
+        }
+    };
+    let open_camera = move |_| {
+        if let Some(input) = camera_input.get() {
+            input.click();
+        }
+    };
+    let retry = move |_| {
+        if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+            return;
+        }
+        if let Some(input) = camera_input.get() {
+            input.click();
+        }
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_barcode_flow(ctx)>
+                    <svg><use href="#i-close"></use></svg>
+                </button>
+                <div class="title">{BARCODE_SCAN_TITLE}</div>
+            </header>
+            <div class="viewfinder" aria-label="Guía para enfocar el código de barras">
+                <div class="frame"><i></i><i></i><i></i><i></i></div>
+                <p class="vf-hint">{BARCODE_SCAN_HINT}</p>
+            </div>
+            {move || ctx.bc_error.get().map(|err| view! {
+                <div class="notice" role="alert">
+                    <svg><use href="#i-alert"></use></svg>
+                    <div>
+                        <h2>"No pude leer el código"</h2>
+                        <p>{err.message}</p>
+                        <button
+                            class="btn btn-secondary"
+                            type="button"
+                            style="margin-top:var(--s-3);height:var(--tap)"
+                            disabled=move || ctx.bc_busy.get()
+                            on:click=retry
+                        >
+                            {BARCODE_RETRY_LABEL}
+                        </button>
+                    </div>
+                </div>
+            })}
+            <nav class="dock">
+                <button
+                    class="btn btn-primary wide"
+                    type="button"
+                    class:loading=move || ctx.bc_busy.get()
+                    disabled=move || ctx.bc_busy.get()
+                    on:click=open_camera
+                >
+                    <svg><use href="#i-camera"></use></svg>{BARCODE_PHOTO_LABEL}
+                </button>
+                <button
+                    class="btn btn-secondary"
+                    type="button"
+                    disabled=move || ctx.bc_busy.get()
+                    on:click=move |_| open_manual_code(ctx)
+                >
+                    {BARCODE_NUMBER_LABEL}
+                </button>
+            </nav>
+            <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                class="visually-hidden"
+                node_ref=camera_input
+                on:change=on_camera
+            />
+        </main>
+    }
+}
+
+#[component]
+fn ManualCodeView(ctx: Ctx) -> impl IntoView {
+    let live_error = move || {
+        let text = ctx.bc_number.get();
+        if text.trim().is_empty() {
+            None
+        } else {
+            validate_barcode_input(&text).err().map(str::to_string)
+        }
+    };
+    let invalid = move || live_error().is_some();
+    let help = move || {
+        live_error().unwrap_or_else(|| "Son 8, 12, 13 o 14 números, debajo de las barras.".into())
+    };
+    let on_input = move |ev: web_sys::Event| {
+        ctx.bc_number.set(event_value(&ev));
+    };
+    let disabled = move || {
+        ctx.bc_busy.get() || validate_barcode_input(&ctx.bc_number.get()).is_err()
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Volver" on:click=move |_| ctx.screen.set(Screen::Escanear)>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">{BARCODE_NUMBER_TITLE}</div>
+            </header>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                <div class="field" class:invalid=invalid>
+                    <label for="bc">"Código de barras"</label>
+                    <div class="input">
+                        <input
+                            id="bc"
+                            inputmode="numeric"
+                            autocomplete="off"
+                            placeholder="7702004003508"
+                            prop:value=move || ctx.bc_number.get()
+                            on:input=on_input
+                        />
+                    </div>
+                    <p class="help" role=move || if invalid() { "alert" } else { "" }>{help}</p>
+                </div>
+            </form>
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    type="button"
+                    class:loading=move || ctx.bc_busy.get()
+                    disabled=disabled
+                    on:click=move |_| submit_barcode_number(ctx)
+                >
+                    {BARCODE_SEARCH_LABEL}
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn SearchingView(ctx: Ctx) -> impl IntoView {
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_barcode_flow(ctx)>
+                    <svg><use href="#i-close"></use></svg>
+                </button>
+                <div class="title">{BARCODE_SEARCHING_TITLE}</div>
+            </header>
+            <div class="status" role="status" aria-live="polite">
+                <div class="code-chip">{move || ctx.bc_code.get()}</div>
+                <h2>"Consultando Open Food Facts…"</h2>
+                <p>{BARCODE_SEARCHING_BODY}</p>
+            </div>
+            {move || ctx.bc_error.get().map(|err| view! {
+                <div class="notice" role="alert">
+                    <svg><use href="#i-alert"></use></svg>
+                    <div>
+                        <h2>"No pude buscar el producto"</h2>
+                        <p>{err.message}</p>
+                    </div>
+                </div>
+            })}
+            {move || if ctx.bc_error.get().is_none() {
+                Some(view! { <div class="skeleton"><i></i><i></i></div> })
+            } else {
+                None
+            }}
+            {move || if ctx.bc_error.get().is_none() {
+                Some(view! { <div class="skeleton"><i style="width:60%"></i><i></i></div> })
+            } else {
+                None
+            }}
+            {move || ctx.bc_error.get().map(|_| view! {
+                <nav class="dock">
+                    <button
+                        class="btn btn-primary"
+                        type="button"
+                        class:loading=move || ctx.bc_busy.get()
+                        disabled=move || ctx.bc_busy.get()
+                        on:click=move |_| retry_lookup(ctx)
+                    >
+                        {BARCODE_RETRY_LABEL}
+                    </button>
+                    <button class="btn btn-secondary" type="button" on:click=move |_| cancel_barcode_flow(ctx)>
+                        "Cancelar"
+                    </button>
+                </nav>
+            })}
+        </main>
+    }
+}
+
+#[component]
+fn ProductView(ctx: Ctx) -> AnyView {
+    let Some(lookup) = ctx.bc_lookup.get_untracked() else {
+        return view! { <main class="screen"></main> }.into_any();
+    };
+    let Some(product) = lookup.product else {
+        return view! { <main class="screen"></main> }.into_any();
+    };
+    let Some(per_100g) = product.per_100g else {
+        return view! { <main class="screen"></main> }.into_any();
+    };
+    let nutrients = Nutrients::from(per_100g);
+    let options = quantity_options(product.serving_g, product.package_g);
+    let package_note = product_grams_note(product.package_g);
+    let source = lookup.source.clone();
+    let stale = lookup.stale;
+    let origin_line = product_origin_line(&source, stale);
+    let is_custom = source == "custom";
+    let on_grams_input = move |ev: web_sys::Event| {
+        ctx.bc_grams_text.set(event_value(&ev));
+        ctx.bc_choice.set(QuantityChoice::Other);
+    };
+    let amount_error = move || {
+        parse_bc_amount(&ctx.bc_grams_text.get())
+            .err()
+            .map(str::to_string)
+    };
+    let grams_value = move || parse_bc_amount(&ctx.bc_grams_text.get()).unwrap_or(0.0);
+    let debit = move || scaled_product_nutrients(nutrients, grams_value()).kcal;
+    let after = move || {
+        product_after_kcal(
+            ctx.today.with(|t| t.goal_kcal - t.consumed.kcal),
+            debit(),
+        )
+    };
+    let can_save = move || amount_error().is_none();
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">"Producto"</div>
+            </header>
+            <section class="product-head">
+                <div class="code-chip">{product.barcode.clone()}</div>
+                <h1>{product.name.clone()}</h1>
+                {product.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
+                    <p class="brand">{brand}</p>
+                })}
+                <p class="per100">
+                    <b>{product_per100_kcal(&nutrients)}</b>
+                    " kcal por 100 g · " {product_per100_macros(&nutrients)}
+                </p>
+            </section>
+            <div class="field amount">
+                <label id="am-label">"¿Cuánto comiste?"</label>
+                <div class="seg" role="group" aria-labelledby="am-label">
+                    {options.into_iter().map(|option| {
+                        let label = option.label;
+                        let choice = option.choice;
+                        let grams = option.grams;
+                        view! {
+                            <button
+                                type="button"
+                                class:on=move || ctx.bc_choice.get() == choice
+                                aria-pressed=move || if ctx.bc_choice.get() == choice { "true" } else { "false" }
+                                on:click=move |_| {
+                                    ctx.bc_choice.set(choice);
+                                    ctx.bc_grams_text.set(fmt_plain(grams));
+                                }
+                            >
+                                {label}
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+                <div class="grams-row">
+                    <label class="grams">
+                        <span class="visually-hidden">"Gramos comidos"</span>
+                        <input
+                            inputmode="decimal"
+                            prop:value=move || ctx.bc_grams_text.get()
+                            on:input=on_grams_input
+                        />
+                        <span>"g"</span>
+                    </label>
+                    {package_note.map(|note| view! { <span class="grams-note">{note}</span> })}
+                </div>
+                {move || amount_error().map(|msg| view! {
+                    <p class="help" role="alert" style="color:var(--danger)">{msg}</p>
+                })}
+            </div>
+            <dl class="summary">
+                <div><dt>"Resta"</dt><dd class="debit-total">{move || fmt_debit(debit())}</dd></div>
+                <div>
+                    <dt>"Te quedarán"</dt>
+                    <dd class="after-total">
+                        <span>{move || fmt_number(after())}</span>" "
+                        <span style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">"kcal"</span>
+                    </dd>
+                </div>
+            </dl>
+            <p class="hint">{origin_line}</p>
+            {if is_custom {
+                Some(view! {
+                    <p class="hint">
+                        <button
+                            type="button"
+                            style="color:var(--text);text-decoration:underline;min-height:var(--tap);padding:var(--s-2) 0"
+                            on:click=move |_| open_manual_from_product(ctx, Screen::Producto)
+                        >
+                            {PRODUCT_CORRECT_LABEL}
+                        </button>
+                    </p>
+                })
+            } else {
+                None
+            }}
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    type="button"
+                    disabled=move || !can_save()
+                    on:click=move |_| review_barcode_product(ctx)
+                >
+                    <svg><use href="#i-check"></use></svg>{PRODUCT_REVIEW_LABEL}
+                </button>
+            </nav>
+        </main>
+    }
+    .into_any()
+}
+
+#[component]
+fn ProductMissingView(ctx: Ctx) -> impl IntoView {
+    let label_input = NodeRef::<html::Input>::new();
+    let lookup = ctx.bc_lookup.get_untracked();
+    let status = lookup.as_ref().map(|l| l.status.clone()).unwrap_or_default();
+    let product = lookup.and_then(|l| l.product);
+    let code = product
+        .as_ref()
+        .map(|p| p.barcode.clone())
+        .unwrap_or_else(|| ctx.bc_code.get_untracked());
+    let (title, body) = if status == "not_found" {
+        (PRODUCT_NOT_FOUND_TITLE, PRODUCT_NOT_FOUND_BODY)
+    } else {
+        (PRODUCT_WITHOUT_NUTRITION_TITLE, PRODUCT_WITHOUT_NUTRITION_BODY)
+    };
+    let on_label = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            read_label_photo_input(ctx, input);
+        }
+    };
+    let open_label = move |_| {
+        if let Some(input) = label_input.get() {
+            input.click();
+        }
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">"Producto"</div>
+            </header>
+            <section class="product-head">
+                <div class="code-chip">{code}</div>
+                {product.as_ref().map(|p| view! {
+                    <h1>{p.name.clone()}</h1>
+                    {p.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
+                        <p class="brand">{brand}</p>
+                    })}
+                })}
+            </section>
+            <div class="notice" role="status">
+                <svg><use href="#i-alert"></use></svg>
+                <div>
+                    <h2>{title}</h2>
+                    <p>{body}</p>
+                </div>
+            </div>
+            <nav class="dock">
+                <button
+                    class="btn btn-primary wide"
+                    type="button"
+                    class:loading=move || ctx.bc_busy.get()
+                    disabled=move || ctx.bc_busy.get()
+                    on:click=open_label
+                >
+                    <svg><use href="#i-camera"></use></svg>{PRODUCT_LABEL_READ_LABEL}
+                </button>
+                <button
+                    class="btn btn-secondary"
+                    type="button"
+                    on:click=move |_| open_manual_from_product(ctx, Screen::ProductoSinDatos)
+                >
+                    {PRODUCT_WRITE_LABEL}
+                </button>
+            </nav>
+            <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                class="visually-hidden"
+                node_ref=label_input
+                on:change=on_label
+            />
+        </main>
+    }
+}
+
+#[component]
+fn LabelReadingView(ctx: Ctx) -> impl IntoView {
+    let photo = ctx.bc_photo.get_untracked();
+    let photo_view = match photo {
+        Some(src) => view! { <div class="photo scanning"><img src=src alt="Foto de la etiqueta" /></div> }.into_any(),
+        None => view! { <div class="photo scanning"></div> }.into_any(),
+    };
+    let retry = move |_| {
+        if !can_start_barcode_action(ctx.bc_busy.get_untracked()) {
+            return;
+        }
+        if let Some(photo) = ctx.bc_photo.get_untracked() {
+            start_label_reading(ctx, photo);
+        }
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_label_reading(ctx)>
+                    <svg><use href="#i-close"></use></svg>
+                </button>
+                <div class="title">{LABEL_SCREEN_TITLE}</div>
+            </header>
+            {photo_view}
+            <div class="status" role="status" aria-live="polite">
+                <h2>"Leyendo la tabla nutricional…"</h2>
+                <p>{LABEL_SCREEN_BODY}</p>
+            </div>
+            {move || ctx.bc_error.get().map(|err| {
+                let copy = label_error_copy(&err.kind);
+                view! {
+                    <div class="notice" role="alert">
+                        <svg><use href=copy.icon></use></svg>
+                        <div>
+                            <h2>{copy.title}</h2>
+                            <p>{copy.body}</p>
+                            {if !err.message.trim().is_empty() {
+                                Some(view! { <code>{err.message.clone()}</code> })
+                            } else {
+                                None
+                            }}
+                        </div>
+                    </div>
+                }
+            })}
+            {move || ctx.bc_error.get().map(|err| {
+                let copy = label_error_copy(&err.kind);
+                view! {
+                    <nav class="dock">
+                        {if copy.show_settings {
+                            view! {
+                                <button class="btn btn-primary" type="button" on:click=move |_| open_settings(ctx)>
+                                    "Abrir Ajustes"
+                                </button>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <button
+                                    class="btn btn-primary"
+                                    type="button"
+                                    class:loading=move || ctx.bc_busy.get()
+                                    disabled=move || ctx.bc_busy.get()
+                                    on:click=retry
+                                >
+                                    {BARCODE_RETRY_LABEL}
+                                </button>
+                            }.into_any()
+                        }}
+                        {if copy.show_settings {
+                            view! {
+                                <button class="btn btn-secondary" type="button" on:click=retry>
+                                    {BARCODE_RETRY_LABEL}
+                                </button>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <button
+                                    class="btn btn-secondary"
+                                    type="button"
+                                    on:click=move |_| cancel_label_reading(ctx)
+                                >
+                                    "Descartar"
+                                </button>
+                            }.into_any()
+                        }}
+                    </nav>
+                }
+            })}
+        </main>
+    }
+}
+
+fn manual_input(
+    ctx: Ctx,
+    field: ManualField,
+    id: &'static str,
+    label: &'static str,
+    help: &'static str,
+    inputmode: &'static str,
+    suffix: &'static str,
+) -> impl IntoView {
+    let get_text = move || {
+        ctx.bc_manual.with(|f| match field {
+            ManualField::Name => f.name.clone(),
+            ManualField::Kcal => f.kcal.clone(),
+            ManualField::Serving => f.serving.clone(),
+            ManualField::Protein => f.protein.clone(),
+            ManualField::Carbs => f.carbs.clone(),
+            ManualField::Fat => f.fat.clone(),
+        })
+    };
+    let on_input = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.bc_manual.update(|f| {
+            match field {
+                ManualField::Name => f.name = text,
+                ManualField::Kcal => f.kcal = text,
+                ManualField::Serving => f.serving = text,
+                ManualField::Protein => f.protein = text,
+                ManualField::Carbs => f.carbs = text,
+                ManualField::Fat => f.fat = text,
+            }
+            f.errors.retain(|(fld, _)| *fld != field);
+            f.save_error = None;
+        });
+    };
+    let error = move || ctx.bc_manual.with(|f| manual_field_error(&f.errors, field));
+    let invalid = move || error().is_some();
+    view! {
+        <div class="field" class:invalid=invalid>
+            <label for=id>{label}</label>
+            <div class="input">
+                <input
+                    id=id
+                    aria-label=label
+                    inputmode=inputmode
+                    prop:value=get_text
+                    on:input=on_input
+                />
+                <span class="suffix">{suffix}</span>
+            </div>
+            {move || {
+                let message = error();
+                if message.is_some() || !help.is_empty() {
+                    let text = message.unwrap_or_else(|| help.to_string());
+                    Some(view! {
+                        <p class="help" role=move || if invalid() { "alert" } else { "" }>{text}</p>
+                    })
+                } else {
+                    None
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
+fn ManualView(ctx: Ctx) -> impl IntoView {
+    let macro_error = move || {
+        ctx.bc_manual.with(|f| {
+            [ManualField::Protein, ManualField::Carbs, ManualField::Fat]
+                .into_iter()
+                .find_map(|field| manual_field_error(&f.errors, field))
+        })
+    };
+    let macro_invalid = move || macro_error().is_some();
+    let on_protein = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.bc_manual.update(|f| {
+            f.protein = text;
+            f.errors.retain(|(fld, _)| *fld != ManualField::Protein);
+            f.save_error = None;
+        });
+    };
+    let on_carbs = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.bc_manual.update(|f| {
+            f.carbs = text;
+            f.errors.retain(|(fld, _)| *fld != ManualField::Carbs);
+            f.save_error = None;
+        });
+    };
+    let on_fat = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.bc_manual.update(|f| {
+            f.fat = text;
+            f.errors.retain(|(fld, _)| *fld != ManualField::Fat);
+            f.save_error = None;
+        });
+    };
+    let can_delete = move || {
+        let lookup = ctx.bc_lookup.get();
+        let code = ctx.bc_code.get();
+        lookup.as_ref().is_some_and(|l| {
+            l.source == "custom"
+                && l.product
+                    .as_ref()
+                    .is_some_and(|p| p.barcode == code)
+        })
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button
+                    class="icon-btn"
+                    aria-label="Volver"
+                    on:click=move |_| {
+                        ctx.bc_delete_armed.set(false);
+                        let back = ctx.bc_manual_from.get_untracked();
+                        ctx.screen.set(back);
+                    }
+                >
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">{MANUAL_TITLE}</div>
+            </header>
+            {move || if ctx.bc_label_partial.get() {
+                Some(view! {
+                    <p class="hint" role="status">{LABEL_PARTIAL_MESSAGE}</p>
+                })
+            } else {
+                None
+            }}
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                {manual_input(
+                    ctx,
+                    ManualField::Name,
+                    "pn",
+                    "Nombre",
+                    "",
+                    "text",
+                    "",
+                )}
+                {manual_input(
+                    ctx,
+                    ManualField::Kcal,
+                    "pk",
+                    "Calorías por 100 g (o 100 ml)",
+                    "Está en la tabla nutricional, columna «por 100».",
+                    "decimal",
+                    "kcal",
+                )}
+                {manual_input(
+                    ctx,
+                    ManualField::Serving,
+                    "pp",
+                    "Tamaño de una porción (opcional)",
+                    "",
+                    "decimal",
+                    "g",
+                )}
+                <div class="field" class:invalid=macro_invalid>
+                    <label for="ps">"Proteína, carbohidratos y grasa (opcional)"</label>
+                    <div class="trio">
+                        <div class="input">
+                            <input
+                                aria-label="Proteína"
+                                inputmode="decimal"
+                                placeholder="P"
+                                prop:value=move || ctx.bc_manual.with(|f| f.protein.clone())
+                                on:input=on_protein
+                            />
+                            <span class="suffix">"g"</span>
+                        </div>
+                        <div class="input">
+                            <input
+                                aria-label="Carbohidratos"
+                                inputmode="decimal"
+                                placeholder="C"
+                                prop:value=move || ctx.bc_manual.with(|f| f.carbs.clone())
+                                on:input=on_carbs
+                            />
+                            <span class="suffix">"g"</span>
+                        </div>
+                        <div class="input">
+                            <input
+                                aria-label="Grasa"
+                                inputmode="decimal"
+                                placeholder="G"
+                                prop:value=move || ctx.bc_manual.with(|f| f.fat.clone())
+                                on:input=on_fat
+                            />
+                            <span class="suffix">"g"</span>
+                        </div>
+                    </div>
+                    <p class="help" role=move || if macro_invalid() { "alert" } else { "" }>
+                        {move || macro_error().unwrap_or_else(|| "Se guarda para la próxima vez que escanees este código.".into())}
+                    </p>
+                </div>
+                {move || ctx.bc_manual.with(|f| f.save_error.clone()).map(|message| view! {
+                    <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                })}
+            </form>
+            {move || if can_delete() {
+                Some(view! {
+                    <div class="danger-zone">
+                        <button
+                            class="btn btn-danger"
+                            type="button"
+                            disabled=move || ctx.bc_busy.get()
+                            on:click=move |_| delete_manual_product(ctx)
+                        >
+                            <svg><use href="#i-trash"></use></svg>
+                            {move || if ctx.bc_delete_armed.get() {
+                                MANUAL_DELETE_CONFIRM_LABEL
+                            } else {
+                                MANUAL_DELETE_LABEL
+                            }}
+                        </button>
+                    </div>
+                })
+            } else {
+                None
+            }}
+            <nav class="dock">
+                <button
+                    class="btn btn-primary"
+                    type="button"
+                    class:loading=move || ctx.bc_busy.get()
+                    disabled=move || ctx.bc_busy.get()
+                    on:click=move |_| save_manual_product(ctx)
+                >
+                    {MANUAL_SAVE_LABEL}
+                </button>
+            </nav>
+        </main>
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
     let ctx = Ctx {
@@ -3214,6 +4403,19 @@ fn App() -> impl IntoView {
         routine_log_active: RwSignal::new(HashSet::new()),
         routine_log_pending: RwSignal::new(HashMap::new()),
         routine_log_load_error: RwSignal::new(None),
+        bc_code: RwSignal::new(String::new()),
+        bc_number: RwSignal::new(String::new()),
+        bc_lookup: RwSignal::new(None),
+        bc_busy: RwSignal::new(false),
+        bc_error: RwSignal::new(None),
+        bc_photo: RwSignal::new(None),
+        bc_grams_text: RwSignal::new(String::new()),
+        bc_choice: RwSignal::new(QuantityChoice::Other),
+        bc_manual: RwSignal::new(ManualForm::default()),
+        bc_manual_from: RwSignal::new(Screen::ProductoSinDatos),
+        bc_label_partial: RwSignal::new(false),
+        bc_delete_armed: RwSignal::new(false),
+        bc_seq: RwSignal::new(0),
     };
 
     spawn_local(async move {
@@ -3263,6 +4465,13 @@ fn App() -> impl IntoView {
                 Screen::Plan => view! { <PlanView ctx=ctx /> }.into_any(),
                 Screen::Progreso => view! { <ProgressView ctx=ctx /> }.into_any(),
                 Screen::Rutina => view! { <RoutineView ctx=ctx /> }.into_any(),
+                Screen::Escanear => view! { <ScanView ctx=ctx /> }.into_any(),
+                Screen::ManualCodigo => view! { <ManualCodeView ctx=ctx /> }.into_any(),
+                Screen::Buscando => view! { <SearchingView ctx=ctx /> }.into_any(),
+                Screen::Producto => view! { <ProductView ctx=ctx /> }.into_any(),
+                Screen::ProductoSinDatos => view! { <ProductMissingView ctx=ctx /> }.into_any(),
+                Screen::Etiqueta => view! { <LabelReadingView ctx=ctx /> }.into_any(),
+                Screen::Manual => view! { <ManualView ctx=ctx /> }.into_any(),
             }
         }}
     }

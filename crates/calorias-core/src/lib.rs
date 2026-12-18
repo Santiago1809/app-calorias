@@ -1,4 +1,6 @@
 pub mod adapters;
+pub mod barcode;
+pub mod barcode_decode;
 pub mod domain;
 pub mod http;
 pub mod plan;

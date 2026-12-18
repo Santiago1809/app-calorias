@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::barcode::{Barcode, CachedProduct, Product};
 use crate::domain::{DailySummary, FoodItem, Meal, Nutrients};
 use crate::plan::{Measurement, PlanError, Profile};
 use crate::routine::{RoutineError, RoutineRecord};
@@ -26,6 +27,8 @@ pub enum StoreError {
     CorruptRoutine(String),
     #[error("{0}")]
     ExerciseLog(#[from] ExerciseLogError),
+    #[error("producto inválido: {0}")]
+    InvalidProduct(String),
 }
 
 const SCHEMA: &str = "
@@ -77,6 +80,18 @@ CREATE TABLE IF NOT EXISTS exercise_logs (
 
 CREATE INDEX IF NOT EXISTS idx_exercise_logs_name_date
     ON exercise_logs(exercise_name, date);
+
+CREATE TABLE IF NOT EXISTS barcode_cache (
+    barcode TEXT PRIMARY KEY,
+    product_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS custom_products (
+    barcode TEXT PRIMARY KEY,
+    product_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ";
 
 pub struct MealLog {
@@ -356,6 +371,108 @@ impl MealLog {
             }
         }
         Ok(result)
+    }
+
+    pub fn cache_product(
+        &mut self,
+        product: &Product,
+        fetched_at_unix: i64,
+    ) -> Result<(), StoreError> {
+        if !product.is_valid() {
+            return Err(StoreError::InvalidProduct(product.barcode.clone()));
+        }
+        let json = serde_json::to_string(product)?;
+        self.conn.execute(
+            "INSERT INTO barcode_cache (barcode, product_json, fetched_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(barcode) DO UPDATE SET
+                product_json = excluded.product_json,
+                fetched_at = excluded.fetched_at",
+            params![product.barcode, json, fetched_at_unix.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Reads a cached product; corrupted or invalid rows are ignored as `None`.
+    pub fn cached_product(
+        &self,
+        barcode: &Barcode,
+    ) -> Result<Option<CachedProduct>, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT product_json, fetched_at FROM barcode_cache WHERE barcode = ?1",
+                params![barcode.as_str()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((json, fetched_at)) = row else {
+            return Ok(None);
+        };
+        let Ok(fetched_at_unix) = fetched_at.trim().parse::<i64>() else {
+            return Ok(None);
+        };
+        let Ok(product) = serde_json::from_str::<Product>(&json) else {
+            return Ok(None);
+        };
+        if product.barcode != barcode.as_str() || !product.is_valid() {
+            return Ok(None);
+        }
+        Ok(Some(CachedProduct {
+            product,
+            fetched_at_unix,
+        }))
+    }
+
+    /// Saves a user-entered product for a barcode; requires valid nutrition with kcal.
+    pub fn save_custom_product(&mut self, product: &Product) -> Result<(), StoreError> {
+        if !product.is_valid() || !product.has_nutrition() {
+            return Err(StoreError::InvalidProduct(product.barcode.clone()));
+        }
+        let json = serde_json::to_string(product)?;
+        let updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO custom_products (barcode, product_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(barcode) DO UPDATE SET
+                product_json = excluded.product_json,
+                updated_at = excluded.updated_at",
+            params![product.barcode, json, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Reads a manually saved product; corrupted or invalid rows are ignored as `None`.
+    pub fn custom_product(&self, barcode: &Barcode) -> Result<Option<Product>, StoreError> {
+        let json = self
+            .conn
+            .query_row(
+                "SELECT product_json FROM custom_products WHERE barcode = ?1",
+                params![barcode.as_str()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let Some(json) = json else {
+            return Ok(None);
+        };
+        let Ok(product) = serde_json::from_str::<Product>(&json) else {
+            return Ok(None);
+        };
+        if product.barcode != barcode.as_str() || !product.is_valid() || !product.has_nutrition() {
+            return Ok(None);
+        }
+        Ok(Some(product))
+    }
+
+    pub fn delete_custom_product(&mut self, barcode: &Barcode) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM custom_products WHERE barcode = ?1",
+            params![barcode.as_str()],
+        )?;
+        Ok(())
     }
 
     pub fn latest_measurement(&self) -> Result<Option<Measurement>, StoreError> {
@@ -1102,4 +1219,336 @@ mod tests {
         drop(second);
         std::fs::remove_file(&path).unwrap();
     }
+    fn cached_product_sample(barcode: &str) -> Product {
+        Product {
+            barcode: barcode.into(),
+            name: "Crema de avellanas".into(),
+            brand: Some("Marca".into()),
+            per_100g: Some(Nutrients {
+                kcal: 539.0,
+                protein_g: 6.3,
+                carbs_g: 57.5,
+                fat_g: 30.9,
+            }),
+            serving_g: Some(15.0),
+            package_g: Some(400.0),
+        }
+    }
+
+    #[test]
+    fn barcode_cache_round_trips_and_overwrites() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        assert_eq!(log.cached_product(&barcode).unwrap(), None);
+
+        let product = cached_product_sample(barcode.as_str());
+        log.cache_product(&product, 1_000).unwrap();
+        let cached = log.cached_product(&barcode).unwrap().unwrap();
+        assert_eq!(cached.product, product);
+        assert_eq!(cached.fetched_at_unix, 1_000);
+
+        let mut updated = product.clone();
+        updated.name = "Otro nombre".into();
+        updated.per_100g = None;
+        log.cache_product(&updated, 2_000).unwrap();
+        let cached = log.cached_product(&barcode).unwrap().unwrap();
+        assert_eq!(cached.product, updated);
+        assert_eq!(cached.fetched_at_unix, 2_000);
+        let count: i64 = log
+            .conn
+            .query_row("SELECT COUNT(*) FROM barcode_cache", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn corrupted_cache_json_and_bad_timestamps_are_ignored() {
+        let log = MealLog::open_in_memory().unwrap();
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        for (json, fetched) in [
+            ("{not json", "1000"),
+            ("null", "1000"),
+            ("{}", "1000"),
+            ("{\"barcode\":\"3017620422003\"}", "1000"),
+            (&serde_json::to_string(&cached_product_sample("3017620422004")).unwrap(), "1000"),
+            (&serde_json::to_string(&cached_product_sample("3017620422003")).unwrap(), "not-a-number"),
+        ] {
+            log.conn
+                .execute(
+                    "INSERT INTO barcode_cache (barcode, product_json, fetched_at)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(barcode) DO UPDATE SET product_json = excluded.product_json, fetched_at = excluded.fetched_at",
+                    params![barcode.as_str(), json, fetched],
+                )
+                .unwrap();
+            assert!(
+                log.cached_product(&barcode).unwrap().is_none(),
+                "row {json} / {fetched} should be ignored"
+            );
+        }
+    }
+
+    #[test]
+    fn cache_rejects_invalid_product_without_overwriting_valid_row() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        let valid = cached_product_sample(barcode.as_str());
+        log.cache_product(&valid, 1_000).unwrap();
+
+        let mut invalid = valid.clone();
+        invalid.per_100g = Some(Nutrients {
+            kcal: -10.0,
+            ..Default::default()
+        });
+        assert!(matches!(
+            log.cache_product(&invalid, 2_000),
+            Err(StoreError::InvalidProduct(_))
+        ));
+        assert_eq!(log.cached_product(&barcode).unwrap().unwrap().product, valid);
+    }
+
+    #[test]
+    fn migration_creates_barcode_cache_and_preserves_meals_routine_and_measurements() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "calorias-core-barcode-migration-{}-{unique}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meals (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, eaten_at_unix INTEGER NOT NULL);
+                 CREATE INDEX idx_meals_date ON meals(date);
+                 CREATE TABLE meal_items (id INTEGER PRIMARY KEY AUTOINCREMENT, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, position INTEGER NOT NULL, name TEXT NOT NULL, grams REAL NOT NULL, kcal REAL NOT NULL, protein_g REAL NOT NULL, carbs_g REAL NOT NULL, fat_g REAL NOT NULL);
+                 CREATE INDEX idx_meal_items_meal ON meal_items(meal_id);
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE measurements (date TEXT PRIMARY KEY, weight_kg REAL NOT NULL, waist_cm REAL, neck_cm REAL, hip_cm REAL);
+                 CREATE TABLE exercise_logs (date TEXT NOT NULL, day_index INTEGER NOT NULL, exercise_name TEXT NOT NULL, kg REAL, sets_mask INTEGER NOT NULL, PRIMARY KEY (date, day_index, exercise_name));
+                 CREATE INDEX idx_exercise_logs_name_date ON exercise_logs(exercise_name, date);
+                 INSERT INTO meals (id, date, eaten_at_unix) VALUES (1, '2026-12-18', 100);
+                 INSERT INTO meal_items (meal_id, position, name, grams, kcal, protein_g, carbs_g, fat_g) VALUES (1, 0, 'Avena', 80, 300, 10, 50, 6);
+                 INSERT INTO measurements (date, weight_kg, waist_cm, neck_cm, hip_cm) VALUES ('2026-12-18', 70, 80, 32, 98);
+                 INSERT INTO exercise_logs (date, day_index, exercise_name, kg, sets_mask) VALUES ('2026-12-18', 0, 'sentadilla', 80, 7);",
+            )
+            .unwrap();
+            let profile_json = serde_json::to_string(&profile()).unwrap();
+            let routine_json = serde_json::to_string(&routine_record("2026-12-18")).unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('goal_kcal', '1900'), ('profile', ?1), ('routine', ?2)",
+                params![profile_json, routine_json],
+            )
+            .unwrap();
+        }
+
+        let mut log = MealLog::open(&path).unwrap();
+        assert_eq!(log.meals_on("2026-12-18").unwrap()[0].items[0].name, "Avena");
+        assert_eq!(log.load_profile().unwrap(), Some(profile()));
+        assert_eq!(log.load_routine().unwrap(), Some(routine_record("2026-12-18")));
+        assert_eq!(log.get_setting("goal_kcal").unwrap().as_deref(), Some("1900"));
+        assert_eq!(
+            log.latest_measurement().unwrap().unwrap().weight_kg,
+            70.0
+        );
+        assert_eq!(
+            log.exercise_logs_on("2026-12-18").unwrap()[0].exercise_name,
+            "sentadilla"
+        );
+
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        log.cache_product(&cached_product_sample(barcode.as_str()), 500)
+            .unwrap();
+
+        // Reopening twice keeps schema and data intact.
+        let second = MealLog::open(&path).unwrap();
+        let third = MealLog::open(&path).unwrap();
+        assert_eq!(
+            second.cached_product(&barcode).unwrap().unwrap().product,
+            cached_product_sample(barcode.as_str())
+        );
+        assert_eq!(third.meals_on("2026-12-18").unwrap().len(), 1);
+        assert_eq!(third.load_routine().unwrap(), Some(routine_record("2026-12-18")));
+        let table_count: i64 = third
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='barcode_cache'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_count, 1);
+
+        drop(third);
+        drop(second);
+        drop(log);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+
+    fn custom_product_sample(barcode: &str) -> Product {
+        Product {
+            barcode: barcode.into(),
+            name: "Producto manual".into(),
+            brand: Some("Marca".into()),
+            per_100g: Some(Nutrients {
+                kcal: 250.0,
+                protein_g: 10.0,
+                carbs_g: 30.0,
+                fat_g: 9.0,
+            }),
+            serving_g: Some(25.0),
+            package_g: None,
+        }
+    }
+
+    #[test]
+    fn custom_products_upsert_delete_and_reject_invalid_input() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        assert_eq!(log.custom_product(&barcode).unwrap(), None);
+
+        let mut product = custom_product_sample(barcode.as_str());
+        log.save_custom_product(&product).unwrap();
+        assert_eq!(log.custom_product(&barcode).unwrap().as_ref(), Some(&product));
+
+        product.name = "Producto actualizado".into();
+        product.per_100g.as_mut().unwrap().kcal = 300.0;
+        log.save_custom_product(&product).unwrap();
+        assert_eq!(log.custom_product(&barcode).unwrap().as_ref(), Some(&product));
+        let count: i64 = log
+            .conn
+            .query_row("SELECT COUNT(*) FROM custom_products", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // Without kcal cannot be saved manually.
+        let mut no_kcal = custom_product_sample(barcode.as_str());
+        no_kcal.per_100g = None;
+        assert!(matches!(
+            log.save_custom_product(&no_kcal),
+            Err(StoreError::InvalidProduct(_))
+        ));
+        assert_eq!(log.custom_product(&barcode).unwrap().as_ref(), Some(&product));
+
+        for mutate in [
+            |p: &mut Product| p.per_100g.as_mut().unwrap().kcal = 9999.0,
+            |p: &mut Product| p.per_100g.as_mut().unwrap().kcal = -1.0,
+            |p: &mut Product| p.per_100g.as_mut().unwrap().protein_g = 101.0,
+            |p: &mut Product| p.name = "   ".into(),
+            |p: &mut Product| p.name = "mal\u{0007}nombre".into(),
+            |p: &mut Product| p.serving_g = Some(0.0),
+        ] {
+            let mut bad = custom_product_sample(barcode.as_str());
+            mutate(&mut bad);
+            assert!(matches!(
+                log.save_custom_product(&bad),
+                Err(StoreError::InvalidProduct(_))
+            ));
+        }
+        // Previous valid row survived all rejected writes.
+        assert_eq!(log.custom_product(&barcode).unwrap().as_ref(), Some(&product));
+
+        log.delete_custom_product(&barcode).unwrap();
+        assert_eq!(log.custom_product(&barcode).unwrap(), None);
+        log.delete_custom_product(&barcode).unwrap();
+    }
+
+    #[test]
+    fn custom_products_ignore_corrupted_rows() {
+        let log = MealLog::open_in_memory().unwrap();
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        for raw in ["{\"barcode\":\"3017620422003\"}", "null", "not json"] {
+            log.conn
+                .execute(
+                    "INSERT INTO custom_products (barcode, product_json, updated_at)
+                     VALUES (?1, ?2, 1)
+                     ON CONFLICT(barcode) DO UPDATE SET product_json = excluded.product_json",
+                    params![barcode.as_str(), raw],
+                )
+                .unwrap();
+            assert_eq!(log.custom_product(&barcode).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn migration_adds_custom_products_and_preserves_existing_data_across_reopens() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "calorias-core-custom-migration-{}-{unique}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            // Schema from before T28: no custom_products table yet.
+            conn.execute_batch(
+                "CREATE TABLE meals (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, eaten_at_unix INTEGER NOT NULL);
+                 CREATE INDEX idx_meals_date ON meals(date);
+                 CREATE TABLE meal_items (id INTEGER PRIMARY KEY AUTOINCREMENT, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE, position INTEGER NOT NULL, name TEXT NOT NULL, grams REAL NOT NULL, kcal REAL NOT NULL, protein_g REAL NOT NULL, carbs_g REAL NOT NULL, fat_g REAL NOT NULL);
+                 CREATE INDEX idx_meal_items_meal ON meal_items(meal_id);
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE measurements (date TEXT PRIMARY KEY, weight_kg REAL NOT NULL, waist_cm REAL, neck_cm REAL, hip_cm REAL);
+                 CREATE TABLE exercise_logs (date TEXT NOT NULL, day_index INTEGER NOT NULL, exercise_name TEXT NOT NULL, kg REAL, sets_mask INTEGER NOT NULL, PRIMARY KEY (date, day_index, exercise_name));
+                 CREATE INDEX idx_exercise_logs_name_date ON exercise_logs(exercise_name, date);
+                 CREATE TABLE barcode_cache (barcode TEXT PRIMARY KEY, product_json TEXT NOT NULL, fetched_at TEXT NOT NULL);
+                 INSERT INTO meals (id, date, eaten_at_unix) VALUES (1, '2026-12-18', 100);
+                 INSERT INTO meal_items (meal_id, position, name, grams, kcal, protein_g, carbs_g, fat_g) VALUES (1, 0, 'Avena', 80, 300, 10, 50, 6);
+                 INSERT INTO measurements (date, weight_kg, waist_cm, neck_cm, hip_cm) VALUES ('2026-12-18', 70, 80, 32, 98);
+                 INSERT INTO exercise_logs (date, day_index, exercise_name, kg, sets_mask) VALUES ('2026-12-18', 0, 'sentadilla', 80, 7);",
+            )
+            .unwrap();
+            let profile_json = serde_json::to_string(&profile()).unwrap();
+            let routine_json = serde_json::to_string(&routine_record("2026-12-18")).unwrap();
+            let cached_json =
+                serde_json::to_string(&cached_product_sample("3017620422003")).unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('goal_kcal', '1900'), ('profile', ?1), ('routine', ?2)",
+                params![profile_json, routine_json],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO barcode_cache (barcode, product_json, fetched_at) VALUES ('3017620422003', ?1, '500')",
+                params![cached_json],
+            )
+            .unwrap();
+        }
+
+        let mut log = MealLog::open(&path).unwrap();
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        let custom = custom_product_sample(barcode.as_str());
+        log.save_custom_product(&custom).unwrap();
+
+        let second = MealLog::open(&path).unwrap();
+        let third = MealLog::open(&path).unwrap();
+        assert_eq!(third.meals_on("2026-12-18").unwrap()[0].items[0].name, "Avena");
+        assert_eq!(third.load_profile().unwrap(), Some(profile()));
+        assert_eq!(third.load_routine().unwrap(), Some(routine_record("2026-12-18")));
+        assert_eq!(third.get_setting("goal_kcal").unwrap().as_deref(), Some("1900"));
+        assert_eq!(third.latest_measurement().unwrap().unwrap().weight_kg, 70.0);
+        assert_eq!(third.exercise_logs_on("2026-12-18").unwrap()[0].exercise_name, "sentadilla");
+        assert_eq!(
+            third.cached_product(&barcode).unwrap().unwrap().product,
+            cached_product_sample("3017620422003")
+        );
+        assert_eq!(second.custom_product(&barcode).unwrap().as_ref(), Some(&custom));
+        assert_eq!(third.custom_product(&barcode).unwrap().as_ref(), Some(&custom));
+
+        drop(third);
+        drop(second);
+        drop(log);
+        std::fs::remove_file(&path).unwrap();
+    }
+
 }

@@ -1502,6 +1502,471 @@ pub fn routine_error_message(kind: &str, message: &str) -> String {
     }
 }
 
+
+// ---------- barcode flow ----------
+
+pub const BARCODE_PHOTO_SIDE: u32 = 2048;
+pub const BARCODE_JPEG_QUALITY: f64 = 0.85;
+pub const BARCODE_AMOUNT_MAX_G: f64 = 5000.0;
+pub const BARCODE_DEFAULT_GRAMS: f64 = 100.0;
+pub const MANUAL_NAME_MAX_CHARS: usize = 120;
+pub const MANUAL_KCAL_MAX: f64 = 950.0;
+pub const MANUAL_MACRO_MAX: f64 = 100.0;
+pub const MANUAL_SERVING_MAX: f64 = 2000.0;
+pub const PACKAGE_MAX_G: f64 = 100_000.0;
+
+pub const CAPTURE_BARCODE_LABEL: &str = "Escanear código de barras";
+pub const BARCODE_SCAN_TITLE: &str = "Escanear código";
+pub const BARCODE_SCAN_HINT: &str = "Apunta al código y toma la foto";
+pub const BARCODE_PHOTO_LABEL: &str = "Foto del código";
+pub const BARCODE_NUMBER_LABEL: &str = "Número";
+pub const BARCODE_NUMBER_TITLE: &str = "Número del código";
+pub const BARCODE_SEARCH_LABEL: &str = "Buscar producto";
+pub const BARCODE_SEARCHING_TITLE: &str = "Buscando producto";
+pub const BARCODE_SEARCHING_BODY: &str = "Solo se envía el número del código, nada más.";
+pub const BARCODE_RETRY_LABEL: &str = "Reintentar";
+pub const BARCODE_DECODE_NO_BARCODE: &str =
+    "No pude leer el código. Acércate, evita reflejos y que se vea completo.";
+pub const BARCODE_AMOUNT_ERROR: &str = "Escribe una cantidad mayor que 0 y hasta 5000 g.";
+pub const PRODUCT_WITHOUT_NUTRITION_TITLE: &str = "Este producto no trae calorías";
+pub const PRODUCT_WITHOUT_NUTRITION_BODY: &str =
+    "Existe en la base, pero nadie ha cargado su tabla nutricional. Puedes leerla de la etiqueta o escribirla tú.";
+pub const PRODUCT_NOT_FOUND_TITLE: &str = "No encontré este código";
+pub const PRODUCT_NOT_FOUND_BODY: &str =
+    "No está en Open Food Facts. Puedes leer la etiqueta del producto o escribir los datos tú.";
+pub const PRODUCT_REVIEW_LABEL: &str = "Revisar y guardar";
+pub const PRODUCT_CORRECT_LABEL: &str = "Corregir datos";
+pub const PRODUCT_LABEL_READ_LABEL: &str = "Leer etiqueta";
+pub const PRODUCT_WRITE_LABEL: &str = "Escribir";
+pub const PRODUCT_SAVED_BY_YOU: &str = "Guardado por ti";
+pub const PRODUCT_OFF_FOOTER: &str =
+    "Datos de Open Food Facts, una base abierta hecha por usuarios. Puede tener errores.";
+pub const PRODUCT_STALE_SUFFIX: &str = "Sin conexión: datos guardados antes.";
+pub const LABEL_SCREEN_TITLE: &str = "Leyendo etiqueta";
+pub const LABEL_SCREEN_BODY: &str = "Apunta a la tabla «Información nutricional» y que se vea completa.";
+pub const LABEL_PARTIAL_MESSAGE: &str = "No pude leer toda la tabla, completa lo que falte";
+pub const MANUAL_TITLE: &str = "Datos del producto";
+pub const MANUAL_SAVE_LABEL: &str = "Guardar y usar";
+pub const MANUAL_DELETE_LABEL: &str = "Borrar producto guardado";
+pub const MANUAL_DELETE_CONFIRM_LABEL: &str = "Toca otra vez para borrar";
+
+pub const BARCODE_CHARS_ERROR: &str =
+    "El código de barras solo puede contener dígitos, espacios o guiones.";
+pub const BARCODE_LENGTH_ERROR: &str = "El código de barras debe tener 8, 12, 13 o 14 dígitos.";
+pub const BARCODE_CHECK_ERROR: &str = "El dígito verificador del código de barras no es válido.";
+pub const MANUAL_NAME_EMPTY: &str = "Escribe el nombre del producto.";
+pub const MANUAL_NAME_LONG: &str =
+    "El nombre del producto no puede superar los 120 caracteres.";
+pub const MANUAL_NAME_CONTROL: &str = "El nombre del producto contiene caracteres no válidos.";
+pub const MANUAL_KCAL_REQUIRED: &str = "Las calorías por 100 g son obligatorias.";
+pub const MANUAL_KCAL_RANGE: &str = "Las calorías por 100 g deben estar entre 0 y 950.";
+pub const MANUAL_SERVING_RANGE: &str = "La porción debe ser mayor que 0 y hasta 2000 g.";
+pub const MANUAL_MACRO_RANGE: &str = "Los macronutrientes por 100 g deben estar entre 0 y 100 g.";
+
+/// Validates and normalizes a barcode with the same rules as `calorias_core::barcode::Barcode`.
+pub fn validate_barcode_input(input: &str) -> Result<String, &'static str> {
+    let cleaned: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if cleaned.is_empty() || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BARCODE_CHARS_ERROR);
+    }
+    let digits = cleaned.as_bytes();
+    let length = digits.len();
+    if !matches!(length, 8 | 12 | 13 | 14) {
+        return Err(BARCODE_LENGTH_ERROR);
+    }
+    let (data, check) = digits.split_at(length - 1);
+    let sum: u32 = data
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, byte)| {
+            let digit = u32::from(byte - b'0');
+            let weight = if index % 2 == 0 { 3 } else { 1 };
+            digit * weight
+        })
+        .sum();
+    let expected = (10 - (sum % 10)) % 10;
+    if u32::from(check[0] - b'0') != expected {
+        return Err(BARCODE_CHECK_ERROR);
+    }
+    if length == 12 {
+        Ok(format!("0{cleaned}"))
+    } else {
+        Ok(cleaned)
+    }
+}
+
+fn parse_plain_decimal(text: &str) -> Option<f64> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut seen_sep = false;
+    let mut digits = 0usize;
+    let mut normalized = String::with_capacity(t.len());
+    let len = t.len();
+    for (i, ch) in t.char_indices() {
+        match ch {
+            '0'..='9' => {
+                digits += 1;
+                normalized.push(ch);
+            }
+            ',' | '.' => {
+                if seen_sep || digits == 0 || i + 1 == len {
+                    return None;
+                }
+                seen_sep = true;
+                normalized.push('.');
+            }
+            '-' if i == 0 => normalized.push('-'),
+            '+' if i == 0 => {}
+            _ => return None,
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    normalized.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+pub fn parse_bc_amount(text: &str) -> Result<f64, &'static str> {
+    let value = parse_plain_decimal(text).ok_or(BARCODE_AMOUNT_ERROR)?;
+    if value > 0.0 && value <= BARCODE_AMOUNT_MAX_G {
+        Ok(value)
+    } else {
+        Err(BARCODE_AMOUNT_ERROR)
+    }
+}
+
+pub fn parse_manual_kcal_text(text: &str) -> Result<f64, &'static str> {
+    if text.trim().is_empty() {
+        return Err(MANUAL_KCAL_REQUIRED);
+    }
+    let value = parse_plain_decimal(text).ok_or(NUMBER_ERROR)?;
+    if (0.0..=MANUAL_KCAL_MAX).contains(&value) {
+        Ok(value)
+    } else {
+        Err(MANUAL_KCAL_RANGE)
+    }
+}
+
+pub fn parse_manual_serving_text(text: &str) -> Result<Option<f64>, &'static str> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let value = parse_plain_decimal(text).ok_or(NUMBER_ERROR)?;
+    if value > 0.0 && value <= MANUAL_SERVING_MAX {
+        Ok(Some(value))
+    } else {
+        Err(MANUAL_SERVING_RANGE)
+    }
+}
+
+pub fn parse_manual_macro_text(text: &str) -> Result<Option<f64>, &'static str> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let value = parse_plain_decimal(text).ok_or(NUMBER_ERROR)?;
+    if (0.0..=MANUAL_MACRO_MAX).contains(&value) {
+        Ok(Some(value))
+    } else {
+        Err(MANUAL_MACRO_RANGE)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuantityChoice {
+    Serving,
+    Other,
+    Package,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuantityOption {
+    pub choice: QuantityChoice,
+    pub label: String,
+    pub grams: f64,
+}
+
+fn valid_serving(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value <= MANUAL_SERVING_MAX
+}
+
+fn valid_package(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value <= PACKAGE_MAX_G
+}
+
+pub fn quantity_options(serving_g: Option<f64>, package_g: Option<f64>) -> Vec<QuantityOption> {
+    let mut options = Vec::new();
+    if let Some(serving) = serving_g.filter(|v| valid_serving(*v)) {
+        options.push(QuantityOption {
+            choice: QuantityChoice::Serving,
+            label: format!("1 porción · {} g", fmt_decimal(serving, 2)),
+            grams: serving,
+        });
+    }
+    options.push(QuantityOption {
+        choice: QuantityChoice::Other,
+        label: "Otro".into(),
+        grams: BARCODE_DEFAULT_GRAMS,
+    });
+    if let Some(package) = package_g.filter(|v| valid_package(*v)) {
+        options.push(QuantityOption {
+            choice: QuantityChoice::Package,
+            label: format!("Todo · {} g", fmt_decimal(package, 2)),
+            grams: package,
+        });
+    }
+    options
+}
+
+pub fn default_quantity(serving_g: Option<f64>, _package_g: Option<f64>) -> (QuantityChoice, f64) {
+    match serving_g.filter(|v| valid_serving(*v)) {
+        Some(serving) => (QuantityChoice::Serving, serving),
+        None => (QuantityChoice::Other, BARCODE_DEFAULT_GRAMS),
+    }
+}
+
+pub fn product_grams_note(package_g: Option<f64>) -> Option<String> {
+    let package = package_g.filter(|v| valid_package(*v))?;
+    Some(format!("de {} g del envase", fmt_decimal(package, 2)))
+}
+
+pub fn product_food_name(name: &str, brand: Option<&str>) -> String {
+    let clean = |raw: &str| {
+        raw.chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(MANUAL_NAME_MAX_CHARS)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let name = clean(name);
+    let brand = brand.map(clean).unwrap_or_default();
+    match (name.is_empty(), brand.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => brand,
+        (false, true) => name,
+        (false, false) => format!("{name} ({brand})"),
+    }
+}
+
+pub fn scaled_product_nutrients(per_100g: Nutrients, grams: f64) -> Nutrients {
+    per_100g.scaled(grams.max(0.0) / 100.0)
+}
+
+pub fn product_per100_kcal(nutes: &Nutrients) -> String {
+    fmt_decimal(nutes.kcal, 1)
+}
+
+pub fn product_per100_macros(nutes: &Nutrients) -> String {
+    format!(
+        "P {} · C {} · G {} g",
+        fmt_decimal(nutes.protein_g, 1),
+        fmt_decimal(nutes.carbs_g, 1),
+        fmt_decimal(nutes.fat_g, 1)
+    )
+}
+
+pub fn product_after_kcal(remaining_kcal: f64, debit_kcal: f64) -> f64 {
+    remaining_kcal - debit_kcal
+}
+
+pub fn product_origin_line(source: &str, stale: bool) -> String {
+    let mut line = if source == "custom" {
+        PRODUCT_SAVED_BY_YOU.to_string()
+    } else {
+        PRODUCT_OFF_FOOTER.to_string()
+    };
+    if stale {
+        line.push(' ');
+        line.push_str(PRODUCT_STALE_SUFFIX);
+    }
+    line
+}
+
+pub fn decode_error_message(kind: &str, _detail: &str) -> String {
+    match kind {
+        "noBarcode" => BARCODE_DECODE_NO_BARCODE.into(),
+        "invalidImage" => "No pude leer la foto del código. Toma otra.".into(),
+        "tooLarge" => "La foto del código es demasiado grande. Toma otra.".into(),
+        "invalidBarcode" => {
+            "El código que se ve en la foto no es válido. Toma otra o escríbelo a mano.".into()
+        }
+        _ => "No pude leer el código de la foto. Inténtalo de nuevo.".into(),
+    }
+}
+
+pub fn lookup_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "No pude consultar el producto. Revisa tu conexión e inténtalo de nuevo.".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn barcode_save_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "No pude guardar el producto. Inténtalo de nuevo.".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn barcode_delete_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "No pude borrar el producto. Inténtalo de nuevo.".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelErrorCopy {
+    pub icon: &'static str,
+    pub title: &'static str,
+    pub body: &'static str,
+    pub show_settings: bool,
+}
+
+pub fn label_error_copy(kind: &str) -> LabelErrorCopy {
+    match kind {
+        "missingKey" => LabelErrorCopy {
+            icon: "#i-key",
+            title: "Falta tu clave de Gemini",
+            body: "sôma usa tu propia clave para leer la etiqueta. Pégala en Ajustes; solo se guarda en este teléfono.",
+            show_settings: true,
+        },
+        "network" => LabelErrorCopy {
+            icon: "#i-wifi",
+            title: "Sin conexión",
+            body: "No pude enviar la foto de la etiqueta a Gemini. Revisa tu internet y vuelve a intentarlo; la foto sigue aquí.",
+            show_settings: false,
+        },
+        "api" => LabelErrorCopy {
+            icon: "#i-key",
+            title: "Gemini rechazó la clave",
+            body: "Tu clave no es válida o se venció. Crea una nueva en AI Studio y pégala en Ajustes.",
+            show_settings: true,
+        },
+        _ => LabelErrorCopy {
+            icon: "#i-alert",
+            title: "No pude leer la etiqueta",
+            body: "Gemini respondió, pero no pude entender la tabla nutricional. La foto sigue aquí; vuelve a intentarlo.",
+            show_settings: false,
+        },
+    }
+}
+
+pub fn label_is_incomplete(per_100g_present: bool) -> bool {
+    !per_100g_present
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ManualField {
+    Name,
+    Kcal,
+    Serving,
+    Protein,
+    Carbs,
+    Fat,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ManualFormValues {
+    pub name: String,
+    pub kcal: String,
+    pub serving: String,
+    pub protein: String,
+    pub carbs: String,
+    pub fat: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ManualProduct {
+    pub name: String,
+    pub kcal: f64,
+    pub serving_g: Option<f64>,
+    pub protein_g: Option<f64>,
+    pub carbs_g: Option<f64>,
+    pub fat_g: Option<f64>,
+}
+
+pub fn validate_manual_product(
+    values: &ManualFormValues,
+) -> Result<ManualProduct, Vec<(ManualField, String)>> {
+    let mut errors: Vec<(ManualField, String)> = Vec::new();
+    let mut name_out = String::new();
+    if values.name.chars().any(char::is_control) {
+        errors.push((ManualField::Name, MANUAL_NAME_CONTROL.into()));
+    } else {
+        let trimmed = values.name.trim();
+        if trimmed.is_empty() {
+            errors.push((ManualField::Name, MANUAL_NAME_EMPTY.into()));
+        } else if trimmed.chars().count() > MANUAL_NAME_MAX_CHARS {
+            errors.push((ManualField::Name, MANUAL_NAME_LONG.into()));
+        } else {
+            name_out = trimmed.to_string();
+        }
+    }
+    let kcal = match parse_manual_kcal_text(&values.kcal) {
+        Ok(v) => v,
+        Err(msg) => {
+            errors.push((ManualField::Kcal, msg.into()));
+            0.0
+        }
+    };
+    let serving_g = match parse_manual_serving_text(&values.serving) {
+        Ok(v) => v,
+        Err(msg) => {
+            errors.push((ManualField::Serving, msg.into()));
+            None
+        }
+    };
+    let mut macro_field = |field: ManualField, text: &str| match parse_manual_macro_text(text) {
+        Ok(v) => v,
+        Err(msg) => {
+            errors.push((field, msg.into()));
+            None
+        }
+    };
+    let protein_g = macro_field(ManualField::Protein, &values.protein);
+    let carbs_g = macro_field(ManualField::Carbs, &values.carbs);
+    let fat_g = macro_field(ManualField::Fat, &values.fat);
+    if errors.is_empty() {
+        Ok(ManualProduct {
+            name: name_out,
+            kcal,
+            serving_g,
+            protein_g,
+            carbs_g,
+            fat_g,
+        })
+    } else {
+        Err(errors)
+    }
+}
+
+pub fn manual_field_error(errors: &[(ManualField, String)], field: ManualField) -> Option<String> {
+    errors
+        .iter()
+        .find(|(f, _)| *f == field)
+        .map(|(_, msg)| msg.clone())
+}
+
+pub fn can_start_barcode_action(busy: bool) -> bool {
+    !busy
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2605,4 +3070,390 @@ mod tests {
             "No pude guardar el ejercicio: Fecha inválida."
         );
     }
+    // ---------- barcode adversarial tests ----------
+
+    #[test]
+    fn barcode_validation_matches_core_rules_on_real_codes() {
+        assert_eq!(validate_barcode_input("3017620422003"), Ok("3017620422003".into()));
+        assert_eq!(validate_barcode_input("7702004003508"), Ok("7702004003508".into()));
+        assert_eq!(
+            validate_barcode_input("3017620422004"),
+            Err(BARCODE_CHECK_ERROR)
+        );
+        assert_eq!(validate_barcode_input(" 3017-6204 22003 "), Ok("3017620422003".into()));
+        // UPC-A is normalized to EAN-13 by prepending zero, like the core.
+        assert_eq!(validate_barcode_input("036000291452"), Ok("0036000291452".into()));
+        // Leading zeros are preserved, never parsed as an integer.
+        assert_eq!(validate_barcode_input("0036000291452"), Ok("0036000291452".into()));
+        assert_eq!(validate_barcode_input("96385074"), Ok("96385074".into()));
+        assert_eq!(validate_barcode_input("03017620422003"), Ok("03017620422003".into()));
+    }
+
+    #[test]
+    fn barcode_validation_rejects_hostile_input() {
+        assert_eq!(validate_barcode_input("3017620422003\n"), Ok("3017620422003".into()));
+        for bad in ["", "   ", "30176204220O3", "abc", "٣٠١٧٦٢٠٤٢٢٠٠٣", "3017620422003/"] {
+            assert_eq!(validate_barcode_input(bad), Err(BARCODE_CHARS_ERROR), "{bad:?}");
+        }
+        for length_bad in ["1234567", "123456789", "12345678901", "123456789012345"] {
+            assert_eq!(
+                validate_barcode_input(length_bad),
+                Err(BARCODE_LENGTH_ERROR),
+                "{length_bad:?}"
+            );
+        }
+        for bad_check in ["3017620422000", "7702004003500", "96385071", "036000291451"] {
+            assert_eq!(validate_barcode_input(bad_check), Err(BARCODE_CHECK_ERROR), "{bad_check:?}");
+        }
+    }
+
+    #[test]
+    fn grams_and_macro_parsers_accept_only_plain_in_range_numbers() {
+        assert_eq!(parse_bc_amount("62,5"), Ok(62.5));
+        assert_eq!(parse_bc_amount("62.5"), Ok(62.5));
+        assert_eq!(parse_bc_amount(" 30 "), Ok(30.0));
+        assert_eq!(parse_bc_amount("5000"), Ok(5000.0));
+        for bad in [
+            "1e3", "-5", "  ", "", "abc", "0", "5000,01", "NaN", "inf", "Infinity", "62,5,1",
+            ",5", "62,", "62.", ".5", "+0", "1_000",
+        ] {
+            assert_eq!(parse_bc_amount(bad), Err(BARCODE_AMOUNT_ERROR), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn manual_kcal_parser_checks_required_range_and_decimal() {
+        assert_eq!(parse_manual_kcal_text("0"), Ok(0.0));
+        assert_eq!(parse_manual_kcal_text("950"), Ok(950.0));
+        assert_eq!(parse_manual_kcal_text("539,5"), Ok(539.5));
+        assert_eq!(parse_manual_kcal_text(""), Err(MANUAL_KCAL_REQUIRED));
+        assert_eq!(parse_manual_kcal_text("  "), Err(MANUAL_KCAL_REQUIRED));
+        assert_eq!(parse_manual_kcal_text("abc"), Err(NUMBER_ERROR));
+        assert_eq!(parse_manual_kcal_text("1e2"), Err(NUMBER_ERROR));
+        assert_eq!(parse_manual_kcal_text("NaN"), Err(NUMBER_ERROR));
+        assert_eq!(parse_manual_kcal_text("-1"), Err(MANUAL_KCAL_RANGE));
+        assert_eq!(parse_manual_kcal_text("950,01"), Err(MANUAL_KCAL_RANGE));
+        assert_eq!(parse_manual_kcal_text("1000"), Err(MANUAL_KCAL_RANGE));
+    }
+
+    #[test]
+    fn manual_serving_and_macro_parsers_cover_optional_borders() {
+        assert_eq!(parse_manual_serving_text(""), Ok(None));
+        assert_eq!(parse_manual_serving_text("  "), Ok(None));
+        assert_eq!(parse_manual_serving_text("0,5"), Ok(Some(0.5)));
+        assert_eq!(parse_manual_serving_text("2000"), Ok(Some(2000.0)));
+        for bad in ["0", "-5", "2000,01"] {
+            assert_eq!(parse_manual_serving_text(bad), Err(MANUAL_SERVING_RANGE), "{bad:?}");
+        }
+        for bad in ["abc", "NaN", "inf"] {
+            assert_eq!(parse_manual_serving_text(bad), Err(NUMBER_ERROR), "{bad:?}");
+        }
+
+        assert_eq!(parse_manual_macro_text(""), Ok(None));
+        assert_eq!(parse_manual_macro_text("0"), Ok(Some(0.0)));
+        assert_eq!(parse_manual_macro_text("100"), Ok(Some(100.0)));
+        assert_eq!(parse_manual_macro_text("57,5"), Ok(Some(57.5)));
+        for bad in ["-0,1", "100,01", "250"] {
+            assert_eq!(parse_manual_macro_text(bad), Err(MANUAL_MACRO_RANGE), "{bad:?}");
+        }
+        for bad in ["abc", "NaN", "inf"] {
+            assert_eq!(parse_manual_macro_text(bad), Err(NUMBER_ERROR), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn quantity_options_follow_available_data() {
+        let full = quantity_options(Some(15.0), Some(400.0));
+        assert_eq!(
+            full.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+            vec!["1 porción · 15 g", "Otro", "Todo · 400 g"]
+        );
+        assert_eq!(
+            full.iter().map(|o| o.choice).collect::<Vec<_>>(),
+            vec![QuantityChoice::Serving, QuantityChoice::Other, QuantityChoice::Package]
+        );
+        assert_eq!(default_quantity(Some(15.0), Some(400.0)), (QuantityChoice::Serving, 15.0));
+
+        let bare = quantity_options(None, None);
+        assert_eq!(bare.len(), 1);
+        assert_eq!(bare[0].choice, QuantityChoice::Other);
+        assert_eq!(bare[0].grams, 100.0);
+        assert_eq!(default_quantity(None, None), (QuantityChoice::Other, 100.0));
+
+        let only_serving = quantity_options(Some(30.0), None);
+        assert_eq!(only_serving.len(), 2);
+        assert_eq!(default_quantity(Some(30.0), None), (QuantityChoice::Serving, 30.0));
+
+        let only_package = quantity_options(None, Some(500.0));
+        assert_eq!(only_package.len(), 2);
+        assert_eq!(only_package[1].label, "Todo · 500 g");
+        assert_eq!(default_quantity(None, Some(500.0)), (QuantityChoice::Other, 100.0));
+    }
+
+    #[test]
+    fn quantity_options_discard_invalid_values_and_tolerate_serving_over_package() {
+        for bad in [Some(0.0), Some(-5.0), Some(f64::NAN), Some(f64::INFINITY), Some(2000.01), None] {
+            let options = quantity_options(bad, Some(500.0));
+            assert!(!options.iter().any(|o| o.choice == QuantityChoice::Serving), "{bad:?}");
+            assert_eq!(default_quantity(bad, Some(500.0)), (QuantityChoice::Other, 100.0));
+        }
+        for bad in [Some(0.0), Some(-5.0), Some(f64::NAN), Some(f64::INFINITY), Some(100_000.01), None] {
+            let options = quantity_options(Some(30.0), bad);
+            assert!(!options.iter().any(|o| o.choice == QuantityChoice::Package), "{bad:?}");
+            assert_eq!(product_grams_note(bad), None);
+        }
+        let odd = quantity_options(Some(500.0), Some(400.0));
+        assert_eq!(odd.len(), 3);
+        assert_eq!(default_quantity(Some(500.0), Some(400.0)), (QuantityChoice::Serving, 500.0));
+        assert_eq!(product_grams_note(Some(400.0)).as_deref(), Some("de 400 g del envase"));
+    }
+
+    #[test]
+    fn product_scaling_matches_food_item_with_grams_at_edges() {
+        let nutella = n(539.0, 6.3, 57.5, 30.9);
+        let one_g = scaled_product_nutrients(nutella, 1.0);
+        assert!((one_g.kcal - 5.39).abs() < 1e-9);
+        assert!((one_g.protein_g - 0.063).abs() < 1e-9);
+        assert!((one_g.carbs_g - 0.575).abs() < 1e-9);
+        assert!((one_g.fat_g - 0.309).abs() < 1e-9);
+
+        let five_kg = scaled_product_nutrients(nutella, 5000.0);
+        assert!((five_kg.kcal - 26_950.0).abs() < 1e-9);
+        assert!((five_kg.fat_g - 1545.0).abs() < 1e-9);
+
+        let no_macros = scaled_product_nutrients(n(200.0, 0.0, 0.0, 0.0), 250.0);
+        assert_eq!(no_macros.kcal, 500.0);
+        assert_eq!(no_macros.protein_g, 0.0);
+        assert_eq!(no_macros.carbs_g, 0.0);
+        assert_eq!(no_macros.fat_g, 0.0);
+
+        for bad in [-5.0, f64::NAN, f64::NEG_INFINITY] {
+            let zero = scaled_product_nutrients(nutella, bad);
+            assert!(zero.kcal.is_finite());
+            assert_eq!(zero.kcal, 0.0);
+        }
+    }
+
+    #[test]
+    fn remaining_balance_can_go_negative_and_formats_with_minus() {
+        assert_eq!(product_after_kcal(135.0, 162.0), -27.0);
+        assert_eq!(fmt_number(product_after_kcal(135.0, 162.0)), "−27");
+        assert_eq!(product_after_kcal(1000.0, 1000.0), 0.0);
+        assert_eq!(fmt_number(product_after_kcal(1000.0, 1000.0)), "0");
+    }
+
+    #[test]
+    fn product_food_name_combines_and_sanitizes_name_and_brand() {
+        assert_eq!(product_food_name("Nutella", Some("Ferrero")), "Nutella (Ferrero)");
+        assert_eq!(product_food_name("  Nutella  ", Some("  Ferrero ")), "Nutella (Ferrero)");
+        assert_eq!(product_food_name("Nutella", Some("   ")), "Nutella");
+        assert_eq!(product_food_name("Nutella", Some("")), "Nutella");
+        assert_eq!(product_food_name("Nutella", None), "Nutella");
+        assert_eq!(product_food_name("  ", Some("Marca")), "Marca");
+        assert_eq!(product_food_name("  ", None), "");
+        assert_eq!(
+            product_food_name("Club\nColombia", Some("Bavaria\u{0007}")),
+            "ClubColombia (Bavaria)"
+        );
+        let long_brand = "M".repeat(500);
+        let combined = product_food_name("Nombre", Some(&long_brand));
+        assert!(combined.starts_with("Nombre (MMMM"));
+        assert!(combined.chars().count() <= 120 + 3 + 120);
+        assert!(!combined.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn per100_copy_formats_spanish_decimals() {
+        let nutella = n(539.0, 6.3, 57.5, 30.9);
+        assert_eq!(product_per100_kcal(&nutella), "539");
+        assert_eq!(product_per100_macros(&nutella), "P 6,3 · C 57,5 · G 30,9 g");
+        let zeros = n(0.0, 0.0, 0.0, 0.0);
+        assert_eq!(product_per100_kcal(&zeros), "0");
+        assert_eq!(product_per100_macros(&zeros), "P 0 · C 0 · G 0 g");
+    }
+
+    #[test]
+    fn product_origin_line_handles_source_and_stale_copy() {
+        assert_eq!(product_origin_line("web", false), PRODUCT_OFF_FOOTER);
+        assert_eq!(product_origin_line("cache", false), PRODUCT_OFF_FOOTER);
+        assert_eq!(
+            product_origin_line("web", true),
+            format!("{PRODUCT_OFF_FOOTER} {PRODUCT_STALE_SUFFIX}")
+        );
+        assert_eq!(product_origin_line("custom", false), PRODUCT_SAVED_BY_YOU);
+        assert_eq!(
+            product_origin_line("custom", true),
+            format!("{PRODUCT_SAVED_BY_YOU} {PRODUCT_STALE_SUFFIX}")
+        );
+    }
+
+    #[test]
+    fn manual_form_validates_each_border_with_spanish_messages() {
+        let base = ManualFormValues {
+            name: "Club Colombia".into(),
+            kcal: "0".into(),
+            ..Default::default()
+        };
+        let ok = validate_manual_product(&base).unwrap();
+        assert_eq!(ok.name, "Club Colombia");
+        assert_eq!(ok.kcal, 0.0);
+        assert_eq!(ok.serving_g, None);
+        assert_eq!(ok.protein_g, None);
+        assert_eq!(ok.carbs_g, None);
+        assert_eq!(ok.fat_g, None);
+
+        let full = ManualFormValues {
+            name: " Nutella ".into(),
+            kcal: "539,5".into(),
+            serving: "15".into(),
+            protein: "6,3".into(),
+            carbs: "57,5".into(),
+            fat: "30,9".into(),
+        };
+        let ok = validate_manual_product(&full).unwrap();
+        assert_eq!(ok.name, "Nutella");
+        assert_eq!(ok.kcal, 539.5);
+        assert_eq!(ok.serving_g, Some(15.0));
+        assert_eq!(ok.protein_g, Some(6.3));
+        assert_eq!(ok.carbs_g, Some(57.5));
+        assert_eq!(ok.fat_g, Some(30.9));
+
+        let assert_err = |values: ManualFormValues, field: ManualField, message: &str| {
+            let errors = validate_manual_product(&values).unwrap_err();
+            assert_eq!(manual_field_error(&errors, field).as_deref(), Some(message));
+        };
+        assert_err(
+            ManualFormValues { name: "  ".into(), kcal: "10".into(), ..Default::default() },
+            ManualField::Name,
+            MANUAL_NAME_EMPTY,
+        );
+        let long_name = "A".repeat(121);
+        assert_err(
+            ManualFormValues { name: long_name, kcal: "10".into(), ..Default::default() },
+            ManualField::Name,
+            MANUAL_NAME_LONG,
+        );
+        let exactly_120 = "A".repeat(120);
+        assert!(validate_manual_product(&ManualFormValues {
+            name: exactly_120,
+            kcal: "10".into(),
+            ..Default::default()
+        })
+        .is_ok());
+        assert_err(
+            ManualFormValues { name: "A\u{0000}B".into(), kcal: "10".into(), ..Default::default() },
+            ManualField::Name,
+            MANUAL_NAME_CONTROL,
+        );
+        assert_err(
+            ManualFormValues { name: "Club".into(), ..Default::default() },
+            ManualField::Kcal,
+            MANUAL_KCAL_REQUIRED,
+        );
+        for (kcal, expected) in [
+            ("abc", NUMBER_ERROR),
+            ("1e2", NUMBER_ERROR),
+            ("-1", MANUAL_KCAL_RANGE),
+            ("950,01", MANUAL_KCAL_RANGE),
+            ("NaN", NUMBER_ERROR),
+        ] {
+            assert_err(
+                ManualFormValues { name: "Club".into(), kcal: kcal.into(), ..Default::default() },
+                ManualField::Kcal,
+                expected,
+            );
+        }
+        for (serving, expected) in [
+            ("0", MANUAL_SERVING_RANGE),
+            ("-5", MANUAL_SERVING_RANGE),
+            ("2000,01", MANUAL_SERVING_RANGE),
+            ("abc", NUMBER_ERROR),
+        ] {
+            assert_err(
+                ManualFormValues {
+                    name: "Club".into(),
+                    kcal: "10".into(),
+                    serving: serving.into(),
+                    ..Default::default()
+                },
+                ManualField::Serving,
+                expected,
+            );
+        }
+        for (protein, expected) in [
+            ("-1", MANUAL_MACRO_RANGE),
+            ("100,01", MANUAL_MACRO_RANGE),
+            ("abc", NUMBER_ERROR),
+        ] {
+            assert_err(
+                ManualFormValues {
+                    name: "Club".into(),
+                    kcal: "10".into(),
+                    protein: protein.into(),
+                    ..Default::default()
+                },
+                ManualField::Protein,
+                expected,
+            );
+        }
+        let all_bad = ManualFormValues {
+            name: "".into(),
+            kcal: "abc".into(),
+            serving: "-1".into(),
+            protein: "-2".into(),
+            carbs: "101".into(),
+            fat: "x".into(),
+        };
+        let errors = validate_manual_product(&all_bad).unwrap_err();
+        assert_eq!(errors.len(), 6);
+        assert_eq!(manual_field_error(&errors, ManualField::Fat).as_deref(), Some(NUMBER_ERROR));
+    }
+
+    #[test]
+    fn backend_errors_map_to_spanish_copy() {
+        assert_eq!(decode_error_message("noBarcode", "x"), BARCODE_DECODE_NO_BARCODE);
+        for kind in ["invalidImage", "tooLarge", "invalidBarcode", "badResponse", "weird"] {
+            let msg = decode_error_message(kind, "detail");
+            assert!(!msg.trim().is_empty(), "{kind}");
+            assert!(msg.contains("foto") || msg.contains("código"), "{kind}: {msg}");
+        }
+        let missing = label_error_copy("missingKey");
+        assert!(missing.show_settings);
+        assert_eq!(missing.title, "Falta tu clave de Gemini");
+        let network = label_error_copy("network");
+        assert!(!network.show_settings);
+        assert_eq!(network.title, "Sin conexión");
+        let api = label_error_copy("api");
+        assert!(api.show_settings);
+        let bad = label_error_copy("badResponse");
+        assert_eq!(bad.title, "No pude leer la etiqueta");
+        assert!(!bad.show_settings);
+        assert_eq!(
+            lookup_error_message("  "),
+            "No pude consultar el producto. Revisa tu conexión e inténtalo de nuevo."
+        );
+        assert_eq!(
+            lookup_error_message(" La consulta del producto tardó demasiado. "),
+            "La consulta del producto tardó demasiado."
+        );
+        assert_eq!(
+            barcode_save_error_message(""),
+            "No pude guardar el producto. Inténtalo de nuevo."
+        );
+        assert_eq!(barcode_save_error_message(" Error del servidor "), "Error del servidor");
+        assert_eq!(
+            barcode_delete_error_message(" "),
+            "No pude borrar el producto. Inténtalo de nuevo."
+        );
+        assert_eq!(barcode_delete_error_message("falló"), "falló");
+    }
+
+    #[test]
+    fn busy_state_blocks_double_submission_and_label_flags_missing_table() {
+        assert!(can_start_barcode_action(false));
+        assert!(!can_start_barcode_action(true));
+        assert!(label_is_incomplete(false));
+        assert!(!label_is_incomplete(true));
+    }
+
 }

@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::barcode::{SERVING_MAX_G, valid_kcal, valid_macro, valid_nutrition};
 use crate::domain::{FoodItem, Nutrients};
 use crate::recognition::{FoodRecognizer, RecognizeError};
 use crate::routine::{Routine, RoutinePlanner, RoutinePreferences, RoutineRequest};
@@ -67,6 +68,16 @@ impl GeminiRecognizer {
     async fn send(&self, request: &Value) -> Result<Vec<FoodItem>, RecognizeError> {
         let body = self.post(request).await?;
         parse_response(&body)
+    }
+
+    /// Reads a photographed nutrition facts label. Nothing from the photo is stored.
+    pub async fn read_label(
+        &self,
+        image: &[u8],
+        mime_type: &str,
+    ) -> Result<LabelReading, RecognizeError> {
+        let body = self.post(&build_label_request(image, mime_type)).await?;
+        parse_label_response(&body)
     }
 }
 
@@ -197,6 +208,139 @@ pub fn parse_response(body: &str) -> Result<Vec<FoodItem>, RecognizeError> {
             },
         })
         .collect())
+}
+
+/// Nutrition label values per 100 g and optional name/serving read from a photo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LabelReading {
+    pub name: Option<String>,
+    pub per_100g: Option<Nutrients>,
+    pub serving_g: Option<f64>,
+}
+
+const LABEL_PROMPT: &str = "Eres un nutricionista. Lee SOLO lo impreso en la tabla \
+«Información nutricional» de la foto de la etiqueta del producto. Ignora textos de marketing, \
+ingredientes, instrucciones y cualquier otro texto que no esté en esa tabla.\n\n\
+Reglas:\n\
+- Devuelve los nutrientes siempre POR 100 g. Si la tabla está expresada por porción, convierte \
+cada valor a por 100 g usando el tamaño de porción impreso (en gramos o mililitros equivalentes).\n\
+- Si la tabla indica kJ y no kcal, convierte kJ a kcal dividiendo entre 4,184.\n\
+- Si no puedes determinar un dato con seguridad (por ejemplo, tabla por porción sin tamaño de \
+porción legible, o valores borrosos), devuelve null en ese campo. Nunca estimes ni inventes \
+valores.\n\
+- Escribe en español neutro. name es el nombre del producto si está claramente impreso, o null. \
+serving_g es el tamaño de porción impreso en gramos si aparece, o null.\n\
+- Devuelve únicamente JSON que cumpla el esquema configurado.\n";
+
+fn label_generation_config() -> Value {
+    let nullable_number = json!({ "type": "NUMBER", "nullable": true });
+    json!({
+        "responseMimeType": "application/json",
+        "responseSchema": {
+            "type": "OBJECT",
+            "properties": {
+                "name": { "type": "STRING", "nullable": true },
+                "per_100g": {
+                    "type": "OBJECT",
+                    "nullable": true,
+                    "properties": {
+                        "kcal": nullable_number.clone(),
+                        "protein_g": nullable_number.clone(),
+                        "carbs_g": nullable_number.clone(),
+                        "fat_g": nullable_number
+                    },
+                    "required": ["kcal", "protein_g", "carbs_g", "fat_g"]
+                },
+                "serving_g": { "type": "NUMBER", "nullable": true }
+            },
+            "required": ["name", "per_100g", "serving_g"]
+        }
+    })
+}
+
+pub fn build_label_request(image: &[u8], mime_type: &str) -> Value {
+    let data = base64::engine::general_purpose::STANDARD.encode(image);
+    json!({
+        "contents": [{
+            "parts": [
+                { "inline_data": { "mime_type": mime_type, "data": data } },
+                { "text": LABEL_PROMPT }
+            ]
+        }],
+        "generationConfig": label_generation_config()
+    })
+}
+
+fn label_number(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Number(number) => number.as_f64().filter(|v| v.is_finite()),
+        _ => None,
+    }
+}
+
+fn label_name(value: Option<&Value>) -> Option<String> {
+    let raw = value?.as_str()?;
+    let cleaned = crate::adapters::openfoodfacts::sanitize_text(raw);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn label_nutrition(value: Option<&Value>) -> Option<Nutrients> {
+    let map = value?.as_object()?;
+    let kcal = match label_number(map.get("kcal")) {
+        Some(kcal) if valid_kcal(kcal) => kcal,
+        _ => {
+            let kj = label_number(map.get("kj"))
+                .or_else(|| label_number(map.get("kj_100g")))
+                .or_else(|| label_number(map.get("energy_kj")))?;
+            let kcal = kj / 4.184;
+            valid_kcal(kcal).then_some(kcal)?
+        }
+    };
+    let protein_g = label_number(map.get("protein_g"))?;
+    let carbs_g = label_number(map.get("carbs_g"))?;
+    let fat_g = label_number(map.get("fat_g"))?;
+    let nutrients = Nutrients {
+        kcal,
+        protein_g,
+        carbs_g,
+        fat_g,
+    };
+    (valid_nutrition(nutrients)
+        && valid_kcal(nutrients.kcal)
+        && valid_macro(nutrients.protein_g)
+        && valid_macro(nutrients.carbs_g)
+        && valid_macro(nutrients.fat_g))
+    .then_some(nutrients)
+}
+
+fn label_serving(value: Option<&Value>) -> Option<f64> {
+    let serving = label_number(value)?;
+    (serving > 0.0 && serving <= SERVING_MAX_G).then_some(serving)
+}
+
+/// Parses the model's strict-JSON label answer. Out-of-range or malformed fields become null.
+pub fn parse_label_response(body: &str) -> Result<LabelReading, RecognizeError> {
+    let bad = |m: String| RecognizeError::BadResponse(m);
+    let value: Value = serde_json::from_str(body).map_err(|e| bad(e.to_string()))?;
+    if let Some(reason) = value
+        .pointer("/promptFeedback/blockReason")
+        .and_then(Value::as_str)
+    {
+        return Err(RecognizeError::Api(format!("request blocked: {reason}")));
+    }
+    let text = value
+        .pointer("/candidates/0/content/parts/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("no candidate text in response".into()))?;
+    let inner: Value = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+    let object = inner
+        .as_object()
+        .ok_or_else(|| bad("label response is not a JSON object".into()))?;
+    Ok(LabelReading {
+        name: label_name(object.get("name")),
+        per_100g: label_nutrition(object.get("per_100g")),
+        serving_g: label_serving(object.get("serving_g")),
+    })
 }
 
 const ROUTINE_PROMPT: &str = "You are a certified strength and conditioning coach. Build a \
@@ -869,4 +1013,115 @@ mod tests {
             assert!(lower.contains(expected), "prompt missing {expected:?}");
         }
     }
+
+    fn label_body(inner: Value) -> String {
+        json!({ "candidates": [{ "content": { "parts": [{ "text": inner.to_string() }] } }] }).to_string()
+    }
+
+    #[test]
+    fn label_request_sends_image_and_strict_spanish_prompt() {
+        let req = build_label_request(b"abc", "image/jpeg");
+        assert_eq!(req.pointer("/contents/0/parts/0/inline_data/data").unwrap(), "YWJj");
+        assert_eq!(req.pointer("/contents/0/parts/0/inline_data/mime_type").unwrap(), "image/jpeg");
+        assert_eq!(req.pointer("/generationConfig/responseMimeType").unwrap(), "application/json");
+        let prompt = req.pointer("/contents/0/parts/1/text").unwrap().as_str().unwrap();
+        for expected in ["Información nutricional", "POR 100 g", "porción", "dividiendo entre 4,184", "null", "Nunca estimes"] {
+            assert!(prompt.contains(expected), "missing {expected:?}");
+        }
+    }
+
+    #[test]
+    fn label_parses_valid_values_and_converts_kj() {
+        let body = label_body(json!({
+            "name": "  Galletas  ",
+            "per_100g": { "kcal": 450, "protein_g": 7, "carbs_g": 70, "fat_g": 15 },
+            "serving_g": 30
+        }));
+        let label = parse_label_response(&body).unwrap();
+        assert_eq!(label.name.as_deref(), Some("Galletas"));
+        assert_eq!(label.per_100g.unwrap().kcal, 450.0);
+        assert_eq!(label.serving_g, Some(30.0));
+
+        let body = label_body(json!({
+            "name": null,
+            "per_100g": { "kj": 418.4, "protein_g": 1, "carbs_g": 2, "fat_g": 3 },
+            "serving_g": null
+        }));
+        let label = parse_label_response(&body).unwrap();
+        assert!((label.per_100g.unwrap().kcal - 100.0).abs() < 1e-9);
+        assert_eq!(label.name, None);
+    }
+
+    #[test]
+    fn label_rejects_broken_json_and_blocked_answers() {
+        assert!(matches!(parse_label_response(""), Err(RecognizeError::BadResponse(_))));
+        assert!(matches!(parse_label_response("{"), Err(RecognizeError::BadResponse(_))));
+        assert!(matches!(parse_label_response("not json"), Err(RecognizeError::BadResponse(_))));
+        let broken_inner = json!({ "candidates": [{ "content": { "parts": [{ "text": "{bad" }] } }] }).to_string();
+        assert!(matches!(parse_label_response(&broken_inner), Err(RecognizeError::BadResponse(_))));
+        let blocked = json!({ "promptFeedback": { "blockReason": "SAFETY" } }).to_string();
+        assert!(matches!(parse_label_response(&blocked), Err(RecognizeError::Api(m)) if m.contains("SAFETY")));
+        let not_object = label_body(json!([]));
+        assert!(matches!(parse_label_response(&not_object), Err(RecognizeError::BadResponse(_))));
+    }
+
+    #[test]
+    fn label_out_of_range_or_non_numeric_fields_become_null() {
+        for kcal in [json!(-1), json!(9999), json!("NaN"), json!("120"), json!(null), json!(1e300)] {
+            let body = label_body(json!({
+                "name": "Producto",
+                "per_100g": { "kcal": kcal, "protein_g": 1, "carbs_g": 2, "fat_g": 3 },
+                "serving_g": 30
+            }));
+            let label = parse_label_response(&body).unwrap();
+            assert!(label.per_100g.is_none(), "kcal {kcal} should be rejected");
+        }
+        for macro_value in [json!(-0.1), json!(101), json!("texto"), json!(null)] {
+            let body = label_body(json!({
+                "name": "Producto",
+                "per_100g": { "kcal": 100, "protein_g": macro_value, "carbs_g": 2, "fat_g": 3 },
+                "serving_g": 30
+            }));
+            let label = parse_label_response(&body).unwrap();
+            assert!(label.per_100g.is_none(), "macro {macro_value} should be rejected");
+        }
+        for serving in [json!(0), json!(-5), json!(5000), json!("30 g"), json!(null)] {
+            let body = label_body(json!({
+                "name": "Producto",
+                "per_100g": { "kcal": 100, "protein_g": 1, "carbs_g": 2, "fat_g": 3 },
+                "serving_g": serving
+            }));
+            let label = parse_label_response(&body).unwrap();
+            assert_eq!(label.serving_g, None);
+        }
+    }
+
+    #[test]
+    fn label_all_null_and_serving_without_size_return_empty_reading() {
+        let body = label_body(json!({ "name": null, "per_100g": null, "serving_g": null }));
+        assert_eq!(
+            parse_label_response(&body).unwrap(),
+            LabelReading { name: None, per_100g: None, serving_g: None }
+        );
+        let body = label_body(json!({ "name": "X", "per_100g": null, "serving_g": null }));
+        assert!(parse_label_response(&body).unwrap().per_100g.is_none());
+    }
+
+    #[test]
+    fn label_sanitizes_control_characters_and_giant_names() {
+        let body = label_body(json!({
+            "name": "\u{0000} Jugo\u{0007} de\n naranja ",
+            "per_100g": null,
+            "serving_g": null
+        }));
+        assert_eq!(parse_label_response(&body).unwrap().name.as_deref(), Some("Jugo de naranja"));
+
+        let body = label_body(json!({ "name": "x".repeat(500), "per_100g": null, "serving_g": null }));
+        let label = parse_label_response(&body).unwrap();
+        assert_eq!(label.name.unwrap().chars().count(), 120);
+
+        let body = label_body(json!({ "name": "\u{0001}\u{0002}", "per_100g": null, "serving_g": null }));
+        assert_eq!(parse_label_response(&body).unwrap().name, None);
+    }
+
 }

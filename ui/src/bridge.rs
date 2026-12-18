@@ -200,6 +200,32 @@ pub struct AnalyzeErrorDto {
     pub message: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct BarcodeProductDto {
+    pub barcode: String,
+    pub name: String,
+    pub brand: Option<String>,
+    pub per_100g: Option<NutrientsDto>,
+    pub serving_g: Option<f64>,
+    pub package_g: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct BarcodeLookupDto {
+    pub status: String,
+    pub product: Option<BarcodeProductDto>,
+    pub from_cache: bool,
+    pub stale: bool,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct LabelReadingDto {
+    pub name: Option<String>,
+    pub per_100g: Option<NutrientsDto>,
+    pub serving_g: Option<f64>,
+}
+
 #[derive(Serialize)]
 struct LoadTodayPayload<'a> {
     date: &'a str,
@@ -213,6 +239,47 @@ struct AnalyzePayload<'a> {
 #[derive(Serialize)]
 struct AnalyzeTextPayload<'a> {
     description: &'a str,
+}
+
+#[derive(Serialize)]
+struct LookupBarcodePayload<'a> {
+    barcode: &'a str,
+}
+
+#[derive(Serialize)]
+struct CustomNutrientsPayload {
+    kcal: Option<f64>,
+    protein_g: Option<f64>,
+    carbs_g: Option<f64>,
+    fat_g: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct SaveCustomProductPayload<'a> {
+    barcode: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brand: Option<&'a str>,
+    per_100g: CustomNutrientsPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    serving_g: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NewCustomProduct<'a> {
+    pub barcode: &'a str,
+    pub name: &'a str,
+    pub brand: Option<&'a str>,
+    pub kcal: Option<f64>,
+    pub protein_g: Option<f64>,
+    pub carbs_g: Option<f64>,
+    pub fat_g: Option<f64>,
+    pub serving_g: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct DeleteCustomProductPayload<'a> {
+    barcode: &'a str,
 }
 
 #[derive(Serialize)]
@@ -464,6 +531,90 @@ pub async fn analyze_text(description: &str) -> Result<Vec<FoodItemDto>, Analyze
     .await
 }
 
+async fn invoke_error_command<T: DeserializeOwned>(
+    cmd: &str,
+    payload: Result<JsValue, String>,
+    prepare_error: &str,
+) -> Result<T, AnalyzeErrorDto> {
+    let payload = match payload {
+        Ok(p) => p,
+        Err(message) => {
+            return Err(AnalyzeErrorDto {
+                kind: "badResponse".into(),
+                message,
+            });
+        }
+    };
+    let args = js_sys::Object::new();
+    if js_sys::Reflect::set(&args, &JsValue::from_str("payload"), &payload).is_err() {
+        return Err(AnalyzeErrorDto {
+            kind: "badResponse".into(),
+            message: prepare_error.into(),
+        });
+    }
+    match invoke_raw(cmd, args.into()).await {
+        Ok(value) => serde_wasm_bindgen::from_value(value).map_err(|e| AnalyzeErrorDto {
+            kind: "badResponse".into(),
+            message: e.to_string(),
+        }),
+        Err(err) => {
+            let fallback = js_err(err.clone());
+            Err(serde_wasm_bindgen::from_value::<AnalyzeErrorDto>(err).unwrap_or(AnalyzeErrorDto {
+                kind: "badResponse".into(),
+                message: fallback,
+            }))
+        }
+    }
+}
+
+pub async fn lookup_barcode(barcode: &str) -> Result<BarcodeLookupDto, String> {
+    let payload = payload_of(&LookupBarcodePayload { barcode })?;
+    invoke("lookup_barcode", Some(payload)).await
+}
+
+pub async fn decode_barcode_image(data_url: &str) -> Result<String, AnalyzeErrorDto> {
+    invoke_error_command(
+        "decode_barcode_image",
+        payload_of(&AnalyzePayload { data_url }),
+        "No pude preparar la foto.",
+    )
+    .await
+}
+
+pub async fn read_nutrition_label(data_url: &str) -> Result<LabelReadingDto, AnalyzeErrorDto> {
+    invoke_error_command(
+        "read_nutrition_label",
+        payload_of(&AnalyzePayload { data_url }),
+        "No pude preparar la foto.",
+    )
+    .await
+}
+
+pub async fn save_custom_product(
+    product: NewCustomProduct<'_>,
+) -> Result<BarcodeLookupDto, String> {
+    let payload = payload_of(&SaveCustomProductPayload {
+        barcode: product.barcode,
+        name: product.name,
+        brand: product.brand,
+        per_100g: CustomNutrientsPayload {
+            kcal: product.kcal,
+            protein_g: product.protein_g,
+            carbs_g: product.carbs_g,
+            fat_g: product.fat_g,
+        },
+        serving_g: product.serving_g,
+    })?;
+    invoke("save_custom_product", Some(payload)).await
+}
+
+pub async fn delete_custom_product(barcode: &str) -> Result<(), String> {
+    let payload = payload_of(&DeleteCustomProductPayload { barcode })?;
+    invoke::<serde::de::IgnoredAny>("delete_custom_product", Some(payload))
+        .await
+        .map(|_| ())
+}
+
 pub async fn save_meal(
     date: &str,
     eaten_at_unix: i64,
@@ -509,12 +660,12 @@ async fn load_image_element(data_url: &str) -> Option<web_sys::HtmlImageElement>
         .ok()
 }
 
-async fn compress_image_data_url(data_url: &str) -> Option<String> {
+async fn compress_image_data_url(data_url: &str, max_side: u32, quality: f64) -> Option<String> {
     let img = load_image_element(data_url).await?;
     let (width, height) = crate::logic::scaled_dimensions(
         img.natural_width(),
         img.natural_height(),
-        crate::logic::MAX_PHOTO_SIDE,
+        max_side,
     );
     if width == 0 || height == 0 {
         return None;
@@ -544,7 +695,7 @@ async fn compress_image_data_url(data_url: &str) -> Option<String> {
     let out = canvas
         .to_data_url_with_type_and_encoder_options(
             "image/jpeg",
-            &JsValue::from_f64(crate::logic::PHOTO_JPEG_QUALITY),
+            &JsValue::from_f64(quality),
         )
         .ok()?;
     if out.starts_with("data:image/jpeg;base64,") && out.len() > "data:image/jpeg;base64,".len() {
@@ -555,6 +706,19 @@ async fn compress_image_data_url(data_url: &str) -> Option<String> {
 }
 
 pub async fn read_file_data_url(input: &web_sys::HtmlInputElement) -> Option<String> {
+    read_file_data_url_sized(
+        input,
+        crate::logic::MAX_PHOTO_SIDE,
+        crate::logic::PHOTO_JPEG_QUALITY,
+    )
+    .await
+}
+
+pub async fn read_file_data_url_sized(
+    input: &web_sys::HtmlInputElement,
+    max_side: u32,
+    quality: f64,
+) -> Option<String> {
     let files = input.files()?;
     let file = files.get(0)?;
     input.set_value("");
@@ -581,7 +745,7 @@ pub async fn read_file_data_url(input: &web_sys::HtmlInputElement) -> Option<Str
         let _ = reader_for_promise.read_as_data_url(&file);
     });
     let raw = JsFuture::from(promise).await.ok()?.as_string()?;
-    Some(compress_image_data_url(&raw).await.unwrap_or(raw))
+    Some(compress_image_data_url(&raw, max_side, quality).await.unwrap_or(raw))
 }
 
 fn local_now() -> js_sys::Date {

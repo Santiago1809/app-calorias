@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use calorias_core::adapters::gemini::DEFAULT_MODEL;
 use calorias_core::adapters::sqlite::StoreError;
+use calorias_core::barcode::{
+    Barcode, CachedProduct, LookupError, LookupOutcome, PRODUCT_NAME_MAX_CHARS, Product,
+    KCAL_MAX_PER_100G, MACRO_MAX_G, SERVING_MAX_G,
+};
 use calorias_core::domain::{FoodItem, Nutrients};
 use calorias_core::plan::{
     Measurement, PersonalPlan, PlanError, Profile, ProgressSummary, calculate_plan,
@@ -160,6 +164,257 @@ pub struct PlanOverviewDto {
     pub progress: Option<ProgressSummary>,
     pub plan: Option<PersonalPlan>,
     pub fallback_goal_kcal: f64,
+}
+
+
+pub const BARCODE_STATUS_FOUND: &str = "found";
+pub const BARCODE_SOURCE_CUSTOM: &str = "custom";
+pub const BARCODE_SOURCE_CACHE: &str = "cache";
+pub const BARCODE_SOURCE_WEB: &str = "web";
+pub const BARCODE_STATUS_WITHOUT_NUTRITION: &str = "without_nutrition";
+pub const BARCODE_STATUS_NOT_FOUND: &str = "not_found";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BarcodeProductDto {
+    pub barcode: String,
+    pub name: String,
+    pub brand: Option<String>,
+    pub per_100g: Option<Nutrients>,
+    pub serving_g: Option<f64>,
+    pub package_g: Option<f64>,
+}
+
+impl From<&Product> for BarcodeProductDto {
+    fn from(product: &Product) -> Self {
+        Self {
+            barcode: product.barcode.clone(),
+            name: product.name.clone(),
+            brand: product.brand.clone(),
+            per_100g: product.per_100g,
+            serving_g: product.serving_g,
+            package_g: product.package_g,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BarcodeLookupDto {
+    pub status: String,
+    pub product: Option<BarcodeProductDto>,
+    pub from_cache: bool,
+    pub stale: bool,
+    pub source: String,
+}
+
+pub fn parse_barcode_input(input: &str) -> Result<Barcode, String> {
+    Barcode::parse(input).map_err(|err| err.to_string())
+}
+
+pub fn map_lookup_error(err: LookupError) -> String {
+    match err {
+        LookupError::Network(_) => {
+            "No pude conectar con el servicio de productos. Revisa tu conexión a internet.".into()
+        }
+        LookupError::Timeout => {
+            "La consulta del producto tardó demasiado. Inténtalo de nuevo.".into()
+        }
+        LookupError::RateLimited => {
+            "El servicio de productos recibió demasiadas consultas. Espera un momento y vuelve a intentar."
+                .into()
+        }
+        LookupError::BadResponse(detail) => {
+            format!("El servicio de productos respondió algo que no pude entender: {detail}")
+        }
+        LookupError::Api(status) => {
+            format!("El servicio de productos respondió con error HTTP {status}.")
+        }
+    }
+}
+
+pub fn barcode_status(product: &Product) -> &'static str {
+    if product.per_100g.is_some() {
+        BARCODE_STATUS_FOUND
+    } else {
+        BARCODE_STATUS_WITHOUT_NUTRITION
+    }
+}
+
+pub fn barcode_dto_from_product(
+    product: &Product,
+    from_cache: bool,
+    stale: bool,
+) -> BarcodeLookupDto {
+    BarcodeLookupDto {
+        status: barcode_status(product).into(),
+        product: Some(BarcodeProductDto::from(product)),
+        from_cache,
+        stale,
+        source: if from_cache {
+            BARCODE_SOURCE_CACHE
+        } else {
+            BARCODE_SOURCE_WEB
+        }
+        .into(),
+    }
+}
+
+pub fn barcode_dto_from_custom(product: &Product) -> BarcodeLookupDto {
+    BarcodeLookupDto {
+        status: barcode_status(product).into(),
+        product: Some(BarcodeProductDto::from(product)),
+        from_cache: false,
+        stale: false,
+        source: BARCODE_SOURCE_CUSTOM.into(),
+    }
+}
+
+pub fn barcode_dto_from_cached(cached: &CachedProduct, stale: bool) -> BarcodeLookupDto {
+    barcode_dto_from_product(&cached.product, true, stale)
+}
+
+pub fn barcode_dto_from_outcome(outcome: LookupOutcome) -> BarcodeLookupDto {
+    match outcome {
+        LookupOutcome::Found(product) | LookupOutcome::FoundWithoutNutrition(product) => {
+            barcode_dto_from_product(&product, false, false)
+        }
+        LookupOutcome::NotFound => BarcodeLookupDto {
+            status: BARCODE_STATUS_NOT_FOUND.into(),
+            product: None,
+            from_cache: false,
+            stale: false,
+            source: BARCODE_SOURCE_WEB.into(),
+        },
+    }
+}
+
+/// Priority before any network lookup: manual product first, then fresh cache.
+pub fn resolve_stored_barcode_lookup(
+    custom: Option<Product>,
+    cached: Option<&CachedProduct>,
+    now_unix: i64,
+) -> Option<BarcodeLookupDto> {
+    if let Some(product) = custom {
+        return Some(barcode_dto_from_custom(&product));
+    }
+    cached
+        .filter(|c| c.is_fresh(now_unix))
+        .map(|c| barcode_dto_from_cached(c, false))
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CustomNutrientsInput {
+    #[serde(default)]
+    pub kcal: Option<f64>,
+    #[serde(default)]
+    pub protein_g: Option<f64>,
+    #[serde(default)]
+    pub carbs_g: Option<f64>,
+    #[serde(default)]
+    pub fat_g: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomProductInput {
+    pub barcode: String,
+    pub name: String,
+    #[serde(default)]
+    pub brand: Option<String>,
+    #[serde(default)]
+    pub per_100g: Option<CustomNutrientsInput>,
+    #[serde(default)]
+    pub serving_g: Option<f64>,
+}
+
+/// Validates and normalizes a manual product payload into a storable [`Product`].
+pub fn build_custom_product(input: CustomProductInput) -> Result<Product, String> {
+    let barcode = parse_barcode_input(&input.barcode)?;
+    let raw_name = input.name;
+    if raw_name.chars().any(char::is_control) {
+        return Err("El nombre del producto contiene caracteres no válidos.".into());
+    }
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return Err("Escribe el nombre del producto.".into());
+    }
+    if name.chars().count() > PRODUCT_NAME_MAX_CHARS {
+        return Err(format!(
+            "El nombre del producto no puede superar los {PRODUCT_NAME_MAX_CHARS} caracteres."
+        ));
+    }
+    let Some(per_100g) = input.per_100g else {
+        return Err("Las calorías por 100 g son obligatorias.".into());
+    };
+    let Some(kcal) = per_100g.kcal.filter(|v| v.is_finite()) else {
+        return Err("Las calorías por 100 g son obligatorias.".into());
+    };
+    if !(0.0..=KCAL_MAX_PER_100G).contains(&kcal) {
+        return Err(format!(
+            "Las calorías por 100 g deben estar entre 0 y {KCAL_MAX_PER_100G:.0}."
+        ));
+    }
+    let macro_value = |value: Option<f64>| -> Result<f64, String> {
+        let grams = value.unwrap_or(0.0);
+        if grams.is_finite() && (0.0..=MACRO_MAX_G).contains(&grams) {
+            Ok(grams)
+        } else {
+            Err(format!(
+                "Los macronutrientes por 100 g deben estar entre 0 y {MACRO_MAX_G:.0} g."
+            ))
+        }
+    };
+    let protein_g = macro_value(per_100g.protein_g)?;
+    let carbs_g = macro_value(per_100g.carbs_g)?;
+    let fat_g = macro_value(per_100g.fat_g)?;
+    if let Some(serving) = input.serving_g
+        && !(serving.is_finite() && serving > 0.0 && serving <= SERVING_MAX_G)
+    {
+        return Err(format!(
+            "La porción debe ser mayor que 0 y hasta {SERVING_MAX_G:.0} g."
+        ));
+    }
+    let brand = input
+        .brand
+        .as_deref()
+        .map(calorias_core::adapters::openfoodfacts::sanitize_text)
+        .filter(|value| !value.is_empty());
+    let product = Product {
+        barcode: barcode.as_str().to_string(),
+        name: name.to_string(),
+        brand,
+        per_100g: Some(Nutrients {
+            kcal,
+            protein_g,
+            carbs_g,
+            fat_g,
+        }),
+        serving_g: input.serving_g,
+        package_g: None,
+    };
+    if !product.is_valid() {
+        return Err("El producto no es válido.".into());
+    }
+    Ok(product)
+}
+
+/// Only found products are cached; `NotFound` may be added to the database later.
+pub fn barcode_product_to_cache(outcome: &LookupOutcome) -> Option<Product> {
+    match outcome {
+        LookupOutcome::Found(product) | LookupOutcome::FoundWithoutNutrition(product) => {
+            Some(product.clone())
+        }
+        LookupOutcome::NotFound => None,
+    }
+}
+
+/// Uses a stale cached product when the network lookup fails.
+pub fn resolve_failed_barcode_lookup(
+    cached: Option<&CachedProduct>,
+    error: LookupError,
+) -> Result<BarcodeLookupDto, String> {
+    match cached {
+        Some(cached) => Ok(barcode_dto_from_cached(cached, true)),
+        None => Err(map_lookup_error(error)),
+    }
 }
 
 pub fn validate_settings(goal_kcal: Option<f64>, model: &str) -> Result<String, String> {
@@ -1389,4 +1644,184 @@ mod tests {
             assert!(build_routine_log_state(bad_date, None, vec![], &HashMap::new()).is_err());
         }
     }
+    fn sample_barcode_product(with_kcal: bool) -> Product {
+        Product {
+            barcode: "3017620422003".into(),
+            name: "Crema de avellanas".into(),
+            brand: Some("Marca".into()),
+            per_100g: with_kcal.then_some(Nutrients {
+                kcal: 539.0,
+                protein_g: 6.3,
+                carbs_g: 57.5,
+                fat_g: 30.9,
+            }),
+            serving_g: Some(15.0),
+            package_g: Some(400.0),
+        }
+    }
+
+    #[test]
+    fn barcode_dtos_cover_found_without_nutrition_and_not_found() {
+        let found = barcode_dto_from_outcome(LookupOutcome::Found(sample_barcode_product(true)));
+        assert_eq!(found.status, "found");
+        assert_eq!(found.product.unwrap().name, "Crema de avellanas");
+        assert!(!found.from_cache && !found.stale);
+        assert_eq!(found.source, "web");
+
+        let without =
+            barcode_dto_from_outcome(LookupOutcome::FoundWithoutNutrition(sample_barcode_product(
+                false,
+            )));
+        assert_eq!(without.status, "without_nutrition");
+        assert!(without.product.unwrap().per_100g.is_none());
+
+        let none = barcode_dto_from_outcome(LookupOutcome::NotFound);
+        assert_eq!(none.status, "not_found");
+        assert_eq!(none.product, None);
+        assert!(!none.from_cache && !none.stale);
+        assert_eq!(none.source, "web");
+    }
+
+    #[test]
+    fn barcode_cache_only_stores_found_outcomes() {
+        let found = LookupOutcome::Found(sample_barcode_product(true));
+        assert!(barcode_product_to_cache(&found).is_some());
+        let without = LookupOutcome::FoundWithoutNutrition(sample_barcode_product(false));
+        assert!(barcode_product_to_cache(&without).is_some());
+        assert!(barcode_product_to_cache(&LookupOutcome::NotFound).is_none());
+    }
+
+    #[test]
+    fn stale_cache_is_used_when_network_fails_and_errors_are_clear() {
+        let now = 100_000_000;
+        let cached = CachedProduct {
+            product: sample_barcode_product(true),
+            fetched_at_unix: now - calorias_core::barcode::CACHE_MAX_AGE_SECS - 1,
+        };
+        assert!(!cached.is_fresh(now));
+
+        let dto = resolve_failed_barcode_lookup(Some(&cached), LookupError::Timeout).unwrap();
+        assert_eq!(dto.status, "found");
+        assert!(dto.from_cache);
+        assert!(dto.stale);
+        assert_eq!(dto.source, "cache");
+        assert_eq!(dto.product.unwrap().per_100g.unwrap().kcal, 539.0);
+
+        let err = resolve_failed_barcode_lookup(None, LookupError::Network("boom".into()))
+            .unwrap_err();
+        assert!(err.contains("conectar") && err.contains("internet"), "{err}");
+        let err = resolve_failed_barcode_lookup(None, LookupError::Timeout).unwrap_err();
+        assert!(err.contains("tardó demasiado"), "{err}");
+        let err = resolve_failed_barcode_lookup(None, LookupError::RateLimited).unwrap_err();
+        assert!(err.contains("demasiadas consultas"), "{err}");
+        let err = resolve_failed_barcode_lookup(None, LookupError::Api(500)).unwrap_err();
+        assert!(err.contains("HTTP 500"), "{err}");
+        let err = resolve_failed_barcode_lookup(None, LookupError::BadResponse("x".into()))
+            .unwrap_err();
+        assert!(err.contains("entender"), "{err}");
+    }
+
+    #[test]
+    fn barcode_input_validation_errors_are_spanish() {
+        let ok = parse_barcode_input(" 301-7620-422003 ").unwrap();
+        assert_eq!(ok.as_str(), "3017620422003");
+        let err = parse_barcode_input("abc").unwrap_err();
+        assert!(err.contains("solo puede contener dígitos"), "{err}");
+        let err = parse_barcode_input("1234567").unwrap_err();
+        assert!(err.contains("8, 12, 13 o 14"), "{err}");
+        let err = parse_barcode_input("3017620422004").unwrap_err();
+        assert!(err.contains("dígito verificador"), "{err}");
+    }
+
+
+    #[test]
+    fn custom_product_validation_rejects_abusive_payloads() {
+        let base = || CustomProductInput {
+            barcode: "3017620422003".into(),
+            name: "Producto".into(),
+            brand: Some("Marca".into()),
+            per_100g: Some(CustomNutrientsInput {
+                kcal: Some(250.0),
+                protein_g: Some(10.0),
+                carbs_g: Some(30.0),
+                fat_g: Some(9.0),
+            }),
+            serving_g: Some(25.0),
+        };
+        let product = build_custom_product(base()).unwrap();
+        assert_eq!(product.barcode, "3017620422003");
+        assert_eq!(product.name, "Producto");
+        assert_eq!(product.per_100g.unwrap().kcal, 250.0);
+
+        // Missing kcal (or missing per_100g) is rejected.
+        for mutate in [
+            |p: &mut CustomProductInput| p.per_100g = None,
+            |p: &mut CustomProductInput| p.per_100g.as_mut().unwrap().kcal = None,
+            |p: &mut CustomProductInput| p.per_100g.as_mut().unwrap().kcal = Some(f64::NAN),
+        ] {
+            let mut input = base();
+            mutate(&mut input);
+            let err = build_custom_product(input).unwrap_err();
+            assert!(err.contains("calorías"), "{err}");
+        }
+        for kcal in [-1.0, 951.0, f64::INFINITY] {
+            let mut input = base();
+            input.per_100g.as_mut().unwrap().kcal = Some(kcal);
+            assert!(build_custom_product(input).unwrap_err().contains("calorías"));
+        }
+        for macro_value in [-1.0, 101.0, f64::NAN] {
+            let mut input = base();
+            input.per_100g.as_mut().unwrap().protein_g = Some(macro_value);
+            assert!(build_custom_product(input).unwrap_err().contains("macronutrientes"));
+        }
+        for name in ["", "   ", "mal\u{0007}nombre", "\n"] {
+            let mut input = base();
+            input.name = name.into();
+            assert!(build_custom_product(input).is_err(), "name {name:?} should be rejected");
+        }
+        let mut input = base();
+        input.name = "x".repeat(121);
+        assert!(build_custom_product(input).unwrap_err().contains("120"));
+        let mut input = base();
+        input.serving_g = Some(0.0);
+        assert!(build_custom_product(input).is_err());
+        let mut input = base();
+        input.barcode = "no-es-codigo".into();
+        assert!(build_custom_product(input).is_err());
+        // Optional macros default to zero and invalid brand is sanitized.
+        let mut input = base();
+        input.per_100g = Some(CustomNutrientsInput { kcal: Some(100.0), ..Default::default() });
+        input.brand = Some("  \u{0007} ".into());
+        let product = build_custom_product(input).unwrap();
+        assert_eq!(product.per_100g.unwrap().protein_g, 0.0);
+        assert_eq!(product.brand, None);
+    }
+
+    #[test]
+    fn manual_product_wins_over_fresh_and_stale_cache() {
+        let barcode = Barcode::parse("3017620422003").unwrap();
+        let custom_product = sample_barcode_product(true);
+        assert_eq!(custom_product.barcode, barcode.as_str());
+        let mut cached_product = sample_barcode_product(true);
+        cached_product.name = "De caché".into();
+        let cached = CachedProduct {
+            product: cached_product,
+            fetched_at_unix: 1000,
+        };
+        let dto = resolve_stored_barcode_lookup(Some(custom_product.clone()), Some(&cached), 1001)
+            .unwrap();
+        assert_eq!(dto.source, "custom");
+        assert_eq!(dto.status, "found");
+        assert!(!dto.from_cache && !dto.stale);
+        assert_eq!(dto.product.unwrap().name, custom_product.name);
+
+        let dto = resolve_stored_barcode_lookup(None, Some(&cached), 1001).unwrap();
+        assert_eq!(dto.source, "cache");
+        assert!(dto.from_cache && !dto.stale);
+
+        // Stale cache yields None so the web lookup can run; if it fails the stale cache is used.
+        assert!(resolve_stored_barcode_lookup(None, Some(&cached), 1000 + 31 * 24 * 60 * 60).is_none());
+        assert!(resolve_stored_barcode_lookup(None, None, 1001).is_none());
+    }
+
 }

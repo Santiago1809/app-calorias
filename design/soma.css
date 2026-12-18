@@ -122,6 +122,7 @@ svg { display: block; }
 .btn-primary:active { background: #E65300; }
 .btn-primary[disabled] { background: #3A2A20; color: #8A7A70; }
 .btn-secondary { background: var(--surface); border: 1px solid var(--seam); color: var(--text); }
+.dock .btn-secondary { flex: 1; padding: 0 var(--s-3); font-size: var(--t-md); white-space: nowrap; }
 .btn-secondary svg { stroke: var(--text); }
 .btn-square { width: 56px; padding: 0; flex: none; }
 .btn-danger { background: transparent; border: 1px solid var(--seam); color: var(--danger); width: 100%; }
@@ -276,6 +277,19 @@ svg { display: block; }
 .exercise .dose { text-align: right; flex: none; }
 .exercise .sets { font-weight: 600; white-space: nowrap; }
 .exercise .rest { font-size: var(--t-xs); color: var(--text-3); margin-top: 2px; }
+/* día seleccionado: solo se ve un día a la vez */
+.routine-day[hidden] { display: none; }
+.day-tabs { display: flex; gap: var(--s-2); padding: var(--s-4) var(--pad) 0; }
+.day-tabs button { flex: 1 1 0; min-width: 0; min-height: var(--tap); border: 1px solid var(--seam); border-radius: var(--r-sm); background: var(--surface);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--text-2); font-weight: 600; font-size: var(--t-sm); line-height: 1.1;
+  transition: background .15s var(--ease), border-color .15s var(--ease); }
+.day-tabs button small { font-weight: 500; font-size: var(--t-xs); color: var(--text-3); }
+.day-tabs button small.today { color: var(--text); }
+.day-tabs button.on { background: var(--seam); border-color: var(--text-3); color: var(--text); }
+.pending { position: fixed; left: var(--pad); right: var(--pad); bottom: calc(var(--dock-h) + var(--s-1)); padding: var(--s-2) var(--s-3); border: 1px solid var(--orange); border-radius: var(--r-sm);
+  background: var(--ground); color: var(--orange); font-size: var(--t-sm); font-weight: 500; text-align: center; }
+.pending[hidden] { display: none; }
+.summary.diff dd { font-weight: 600; }
 .routine-block { margin: var(--s-4) var(--pad) 0; padding: var(--s-4); border: 1px solid var(--seam); border-radius: var(--r-md); background: var(--surface); }
 .routine-block .label { font-size: var(--t-sm); color: var(--text-3); }
 .routine-block p { margin-top: var(--s-2); color: var(--text-2); }

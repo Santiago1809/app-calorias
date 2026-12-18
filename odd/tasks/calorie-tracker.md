@@ -96,6 +96,8 @@ ui/**
 src-tauri/**
 ```
 
+- S9 Rutina: crítica de Impeccable F1+F2+F7 (L47). (a) F1: "Actualizar rutina" ya no pisa la rutina guardada: la nueva rutina se muestra como borrador ("Borrador · aún no reemplaza la actual", comparación Actual/Nueva, botones "Conservar actual" y "Usar esta"); solo "Usar esta" reemplaza la guardada; si la generación falla, la guardada sigue intacta. (b) F2: la rutina muestra un día a la vez con pestañas `Día N` + día sugerido (Lun/Mar/Jue/Sáb según nº de días) y la pestaña del próximo día marcada "Te toca hoy" (por defecto abierta). (c) F7: cuando las preferencias difieren de las que generaron la rutina aparece "Cambios sin aplicar · se usan al actualizar la rutina" (naranja) sobre el dock. Referencia visual: `design/index.html#rutina` y `#rutina-borrador`, `design/soma.css` (`.day-tabs`, `.pending`, `.summary.diff`).
+
 ## Tasks
 
 | ID | Specs | Ruta | Estado | Evidencia |
@@ -124,6 +126,7 @@ src-tauri/**
 | T15 | S6 | orquestador (Impeccable) | hecho | Prototipo `hoy-actualizar` (tarjeta Nueva versión 0.3.0 con Actualizar/Ahora no), sección Actualizaciones en Ajustes, estilos `.update-card` e icono `i-download`; capturas 360×800; `impeccable detect --json` = `[]` |
 | T16 | S6 | Pi deepseek-v4.1-flash (delegado) | hecho | Updater completo (check/download/install/open), plugin Kotlin `InstallerPlugin`, permiso REQUEST_INSTALL_PACKAGES, UI tarjeta/Ajustes; 103 tests adversarios verdes, clippy 0, trunk ok, APK 360 MiB; falta prueba real en teléfono |
 | T17 | S6 | orquestador | hecho | Updater publicado y releases 0.2.0→0.2.3; 0.2.3 corrige TLS Android (webpki roots) para updater/Gemini |
+| T24 | S9 | Pi deepseek-v4.1-flash (delegado) | hecho; 145 tests (61+41+43), clippy 0, trunk ok, re-corridos por el orquestador; release 0.3.1 | Rutina: borrador antes de reemplazar, pestañas por día + "Te toca hoy", aviso de cambios sin aplicar; tests adversariales |
 
 ## Log
 
@@ -172,3 +175,4 @@ src-tauri/**
 - L44 (2026-12-18) T22 completado. Widget nativo + puente Rust listo (puede haber artefacto de tamaño en APK local; release script lo empaqueta). Lanzo T20 UI de rutinas con thinking low; luego build/release 0.3.0 (rutinas + widget) y prueba en teléfono.
 - L45 (2026-12-18) T22 widget completado (reporte: 131 tests, clippy 0, APK con receiver/recursos/widget info; falta prueba visual en teléfono). T20 UI de rutinas delegado con thinking low. Tras T20: build final 0.3.0 con rutinas + widget, commit/push y release; prueba en teléfono.
 - L46 (2026-12-18) T20 completado y spot check (140 tests verdes). T21/T23: bump 0.3.0, commit/push main, publicar release 0.3.0 (rutinas + widget) y verificar latest.json; falta prueba en teléfono.
+- L47 (2026-12-18) Usuario: "/impeccable critic la pantalla de la rutina"; crítica 27/40, hallazgos F1-F9. Elegido: "F1+F2+F7 (Recomendado)". Diseño actualizado en `design/`; T24 delegado a Pi (no Claude, por regla del usuario). Críticas pendientes (F3 registro de pesos, F4-F6, F8-F9) sin hacer.

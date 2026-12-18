@@ -1064,6 +1064,185 @@ pub fn warmup_line(warmup: Option<&str>) -> Option<String> {
     }
 }
 
+pub const ROUTINE_DRAFT_TITLE: &str = "Nueva rutina";
+pub const ROUTINE_DRAFT_LABEL: &str = "Borrador · aún no reemplaza la actual";
+pub const ROUTINE_KEEP_CURRENT_LABEL: &str = "Conservar actual";
+pub const ROUTINE_USE_THIS_LABEL: &str = "Usar esta";
+pub const ROUTINE_TODAY_LABEL: &str = "Te toca hoy";
+pub const ROUTINE_PENDING_COPY: &str =
+    "Cambios sin aplicar · se usan al actualizar la rutina";
+
+const ROUTINE_SLOTS_2: [u8; 2] = [0, 3];
+const ROUTINE_SLOTS_3: [u8; 3] = [0, 2, 4];
+const ROUTINE_SLOTS_4: [u8; 4] = [0, 1, 3, 5];
+const ROUTINE_SLOTS_5: [u8; 5] = [0, 1, 2, 4, 5];
+const ROUTINE_SLOTS_6: [u8; 6] = [0, 1, 2, 3, 4, 5];
+
+const ROUTINE_NAMES_2: [&str; 2] = ["Lun", "Jue"];
+const ROUTINE_NAMES_3: [&str; 3] = ["Lun", "Mié", "Vie"];
+const ROUTINE_NAMES_4: [&str; 4] = ["Lun", "Mar", "Jue", "Sáb"];
+const ROUTINE_NAMES_5: [&str; 5] = ["Lun", "Mar", "Mié", "Vie", "Sáb"];
+const ROUTINE_NAMES_6: [&str; 6] = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+
+fn routine_slots(days_per_week: u8) -> &'static [u8] {
+    match days_per_week {
+        2 => &ROUTINE_SLOTS_2,
+        3 => &ROUTINE_SLOTS_3,
+        4 => &ROUTINE_SLOTS_4,
+        5 => &ROUTINE_SLOTS_5,
+        6 => &ROUTINE_SLOTS_6,
+        _ => &[],
+    }
+}
+
+/// Suggested training weekdays for a weekly frequency (`2..=6`), Monday first.
+pub fn routine_day_names(days_per_week: u8) -> &'static [&'static str] {
+    match days_per_week {
+        2 => &ROUTINE_NAMES_2,
+        3 => &ROUTINE_NAMES_3,
+        4 => &ROUTINE_NAMES_4,
+        5 => &ROUTINE_NAMES_5,
+        6 => &ROUTINE_NAMES_6,
+        _ => &[],
+    }
+}
+
+fn parse_valid_ymd(date: &str) -> Option<(i32, u32, u32)> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let digits = |slice: &[u8]| -> Option<u32> {
+        slice.iter().try_fold(0u32, |acc, &byte| {
+            byte.is_ascii_digit()
+                .then(|| acc * 10 + u32::from(byte - b'0'))
+        })
+    };
+    let year = i32::try_from(digits(&bytes[0..4])?).ok()?;
+    let month = digits(&bytes[5..7])?;
+    let day = digits(&bytes[8..10])?;
+    if year == 0 || !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    (day <= max_day).then_some((year, month, day))
+}
+
+/// Weekday of a local `YYYY-MM-DD` date with Monday as `0` and Sunday as `6`.
+pub fn weekday_monday_zero(date: &str) -> Option<u8> {
+    let (year, month, day) = parse_valid_ymd(date)?;
+    Some(((days_from_civil(year, month, day) + 3).rem_euclid(7)) as u8)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoutineTodayTab {
+    pub index: usize,
+    pub is_today: bool,
+}
+
+/// Tab opened by default: today's training day, or the next one when today is rest.
+pub fn routine_today_tab(days_per_week: u8, today: &str) -> RoutineTodayTab {
+    let slots = routine_slots(days_per_week);
+    if slots.is_empty() {
+        return RoutineTodayTab {
+            index: 0,
+            is_today: false,
+        };
+    }
+    let Some(weekday) = weekday_monday_zero(today) else {
+        return RoutineTodayTab {
+            index: 0,
+            is_today: false,
+        };
+    };
+    if let Some(index) = slots.iter().position(|&slot| slot == weekday) {
+        return RoutineTodayTab {
+            index,
+            is_today: true,
+        };
+    }
+    let mut index = 0usize;
+    let mut best_delta = 8u8;
+    for (position, &slot) in slots.iter().enumerate() {
+        let delta = (slot + 7 - weekday) % 7;
+        if delta > 0 && delta < best_delta {
+            best_delta = delta;
+            index = position;
+        }
+    }
+    RoutineTodayTab {
+        index,
+        is_today: false,
+    }
+}
+
+pub fn routine_day_is_today(days_per_week: u8, today: &str, index: usize) -> bool {
+    let tab = routine_today_tab(days_per_week, today);
+    tab.is_today && tab.index == index
+}
+
+pub fn routine_day_sublabel(days_per_week: u8, today: &str, index: usize) -> &'static str {
+    if routine_day_is_today(days_per_week, today, index) {
+        return ROUTINE_TODAY_LABEL;
+    }
+    routine_day_names(days_per_week)
+        .get(index)
+        .copied()
+        .unwrap_or("")
+}
+
+fn normalize_prefs_for_compare(prefs: &RoutinePrefs) -> RoutinePrefs {
+    RoutinePrefs {
+        days_per_week: prefs.days_per_week,
+        level: prefs.level.trim().to_owned(),
+        session_minutes: prefs.session_minutes,
+        equipment: prefs.equipment.trim().to_owned(),
+        limitations: prefs
+            .limitations
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+/// True when form preferences differ from the ones that generated the saved routine.
+pub fn routine_prefs_changed(generated: &RoutinePrefs, current: &RoutinePrefs) -> bool {
+    normalize_prefs_for_compare(generated) != normalize_prefs_for_compare(current)
+}
+
+pub fn routine_days_minutes_line(days_per_week: u8, session_minutes: u16) -> String {
+    let days = if days_per_week == 1 {
+        "1 día".to_string()
+    } else {
+        format!("{days_per_week} días")
+    };
+    format!("{days} · {session_minutes} min")
+}
+
+pub fn routine_draft_meta_line(
+    days_per_week: u8,
+    session_minutes: u16,
+    equipment: &str,
+) -> String {
+    let days = if days_per_week == 1 {
+        "1 día/semana".to_string()
+    } else {
+        format!("{days_per_week} días/semana")
+    };
+    format!(
+        "{days} · {session_minutes} min · {}",
+        equipment_label(equipment)
+    )
+}
+
 pub fn routine_dock_label(has_record: bool, busy: bool) -> &'static str {
     if busy {
         ROUTINE_CREATING_LABEL
@@ -1996,4 +2175,144 @@ mod tests {
         );
         assert_eq!(routine_error_message("weird", "detalle"), "detalle");
     }
+    #[test]
+    fn routine_day_names_and_default_tab_cover_all_weekdays_and_edges() {
+        assert_eq!(routine_day_names(2), &["Lun", "Jue"]);
+        assert_eq!(routine_day_names(3), &["Lun", "Mié", "Vie"]);
+        assert_eq!(routine_day_names(4), &["Lun", "Mar", "Jue", "Sáb"]);
+        assert_eq!(routine_day_names(5), &["Lun", "Mar", "Mié", "Vie", "Sáb"]);
+        assert_eq!(routine_day_names(6), &["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"]);
+        for invalid in [0u8, 1, 7, 8, 255] {
+            assert!(routine_day_names(invalid).is_empty());
+            assert_eq!(
+                routine_today_tab(invalid, "2026-12-18"),
+                RoutineTodayTab { index: 0, is_today: false }
+            );
+            assert_eq!(routine_day_sublabel(invalid, "2026-12-18", 0), "");
+        }
+
+        assert_eq!(weekday_monday_zero("1970-01-01"), Some(3));
+        assert_eq!(weekday_monday_zero("2026-12-18"), Some(4));
+        assert_eq!(weekday_monday_zero("2026-12-20"), Some(6));
+        assert_eq!(weekday_monday_zero("2026-12-21"), Some(0));
+        assert_eq!(weekday_monday_zero("2026-12-31"), Some(3));
+        assert_eq!(weekday_monday_zero("2027-01-01"), Some(4));
+        assert_eq!(weekday_monday_zero("2028-02-29"), Some(1));
+        assert_eq!(weekday_monday_zero("2024-02-29"), Some(3));
+        assert_eq!(weekday_monday_zero("2026-02-29"), None);
+        assert_eq!(weekday_monday_zero("2026-13-01"), None);
+        assert_eq!(weekday_monday_zero("2026-00-10"), None);
+        assert_eq!(weekday_monday_zero("2026-12-32"), None);
+        assert_eq!(weekday_monday_zero("2026-1-1"), None);
+        assert_eq!(weekday_monday_zero(""), None);
+
+        // 4 days Mon/Tue/Thu/Sat around Friday, weekend, month/year change and leap day.
+        assert_eq!(routine_today_tab(4, "2026-12-17"), RoutineTodayTab { index: 2, is_today: true });
+        assert_eq!(routine_today_tab(4, "2026-12-18"), RoutineTodayTab { index: 3, is_today: false });
+        assert_eq!(routine_today_tab(4, "2026-12-20"), RoutineTodayTab { index: 0, is_today: false });
+        assert_eq!(routine_today_tab(4, "2026-12-31"), RoutineTodayTab { index: 2, is_today: true });
+        assert_eq!(routine_today_tab(4, "2027-01-01"), RoutineTodayTab { index: 3, is_today: false });
+        assert_eq!(routine_today_tab(4, "2028-02-29"), RoutineTodayTab { index: 1, is_today: true });
+        assert_eq!(routine_today_tab(4, "2026-03-01"), RoutineTodayTab { index: 0, is_today: false });
+
+        // 2 days Mon/Thu and 6 days Mon-Sat.
+        assert_eq!(routine_today_tab(2, "2026-12-20"), RoutineTodayTab { index: 0, is_today: false });
+        assert_eq!(routine_today_tab(2, "2026-12-19"), RoutineTodayTab { index: 0, is_today: false });
+        assert_eq!(routine_today_tab(2, "2026-12-17"), RoutineTodayTab { index: 1, is_today: true });
+        assert_eq!(routine_today_tab(6, "2026-12-20"), RoutineTodayTab { index: 0, is_today: false });
+        assert_eq!(routine_today_tab(6, "2026-12-19"), RoutineTodayTab { index: 5, is_today: true });
+        assert_eq!(routine_today_tab(3, "2026-12-16"), RoutineTodayTab { index: 1, is_today: true });
+
+        // Invalid local date falls back safely without panicking.
+        assert_eq!(routine_today_tab(4, "bad"), RoutineTodayTab { index: 0, is_today: false });
+
+        assert_eq!(routine_day_sublabel(4, "2026-12-17", 2), "Te toca hoy");
+        assert_eq!(routine_day_sublabel(4, "2026-12-17", 0), "Lun");
+        assert_eq!(routine_day_sublabel(4, "2026-12-17", 1), "Mar");
+        assert_eq!(routine_day_sublabel(4, "2026-12-17", 3), "Sáb");
+        assert_eq!(routine_day_sublabel(4, "2026-12-17", 9), "");
+        assert_eq!(routine_day_sublabel(4, "2026-12-20", 0), "Lun");
+        assert_eq!(routine_day_sublabel(4, "2026-12-20", 1), "Mar");
+        assert_eq!(routine_day_sublabel(2, "2026-12-20", 0), "Lun");
+        assert_eq!(routine_day_sublabel(6, "2026-12-20", 5), "Sáb");
+        assert!(routine_day_is_today(4, "2026-12-17", 2));
+        assert!(!routine_day_is_today(4, "2026-12-17", 0));
+        assert!(!routine_day_is_today(4, "2026-12-18", 2));
+        assert!(!routine_day_is_today(4, "2026-12-20", 0));
+    }
+
+    #[test]
+    fn routine_prefs_comparison_trims_edges_and_flags_real_changes() {
+        let base = RoutinePrefs {
+            days_per_week: 4,
+            level: "beginner".into(),
+            session_minutes: 60,
+            equipment: "full_gym".into(),
+            limitations: Some("dolor de rodilla".into()),
+        };
+        let padded = RoutinePrefs {
+            days_per_week: 4,
+            level: "  beginner  ".into(),
+            session_minutes: 60,
+            equipment: "\tfull_gym ".into(),
+            limitations: Some("  dolor de rodilla  ".into()),
+        };
+        assert!(!routine_prefs_changed(&base, &padded));
+        assert!(!routine_prefs_changed(&padded, &base));
+
+        let blank = RoutinePrefs {
+            limitations: Some("  \n\t ".into()),
+            ..base.clone()
+        };
+        let none = RoutinePrefs {
+            limitations: None,
+            ..base.clone()
+        };
+        assert!(!routine_prefs_changed(&blank, &none));
+
+        let long = "á".repeat(500);
+        let long_saved = RoutinePrefs { limitations: Some(long.clone()), ..base.clone() };
+        let long_padded = RoutinePrefs {
+            limitations: Some(format!("  {long} \t")),
+            ..base.clone()
+        };
+        assert!(!routine_prefs_changed(&long_saved, &long_padded));
+        let too_long = RoutinePrefs { limitations: Some("á".repeat(501)), ..base.clone() };
+        assert!(routine_prefs_changed(&long_saved, &too_long));
+
+        assert!(routine_prefs_changed(&base, &RoutinePrefs { days_per_week: 5, ..base.clone() }));
+        assert!(routine_prefs_changed(&base, &RoutinePrefs { session_minutes: 45, ..base.clone() }));
+        assert!(routine_prefs_changed(&base, &RoutinePrefs { level: "advanced".into(), ..base.clone() }));
+        assert!(routine_prefs_changed(&base, &RoutinePrefs { equipment: "home".into(), ..base.clone() }));
+        assert!(routine_prefs_changed(&base, &RoutinePrefs { limitations: Some("dolor de rodilla\nbajo carga".into()), ..base.clone() }));
+        assert!(routine_prefs_changed(&base, &none));
+        assert!(!routine_prefs_changed(&base, &base));
+    }
+
+    #[test]
+    fn routine_diff_and_draft_meta_lines_match_copy() {
+        assert_eq!(routine_days_minutes_line(4, 60), "4 días · 60 min");
+        assert_eq!(routine_days_minutes_line(5, 45), "5 días · 45 min");
+        assert_eq!(routine_days_minutes_line(1, 30), "1 día · 30 min");
+        assert_eq!(routine_days_minutes_line(0, 0), "0 días · 0 min");
+        assert_eq!(
+            routine_draft_meta_line(5, 45, "full_gym"),
+            "5 días/semana · 45 min · Gimnasio completo"
+        );
+        assert_eq!(
+            routine_draft_meta_line(2, 30, "bodyweight"),
+            "2 días/semana · 30 min · Peso corporal"
+        );
+        assert_eq!(routine_draft_meta_line(1, 60, "weird"), "1 día/semana · 60 min · —");
+        assert_eq!(ROUTINE_DRAFT_TITLE, "Nueva rutina");
+        assert_eq!(ROUTINE_DRAFT_LABEL, "Borrador · aún no reemplaza la actual");
+        assert_eq!(ROUTINE_KEEP_CURRENT_LABEL, "Conservar actual");
+        assert_eq!(ROUTINE_USE_THIS_LABEL, "Usar esta");
+        assert_eq!(ROUTINE_TODAY_LABEL, "Te toca hoy");
+        assert_eq!(
+            ROUTINE_PENDING_COPY,
+            "Cambios sin aplicar · se usan al actualizar la rutina"
+        );
+    }
+
 }

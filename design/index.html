@@ -585,7 +585,13 @@
     <p class="routine-summary">Fuerza de cuerpo completo en 4 sesiones para mantener músculo mientras pierdes grasa, con cardio suave al final.</p>
     <div class="routine-meta">4 días/semana · 60 min · Gimnasio completo · Actualizada el 18 dic</div>
   </section>
-  <section class="routine-day">
+  <div class="day-tabs" role="tablist" aria-label="Días de la rutina">
+    <button type="button" role="tab" data-tab="1"><span>Día 1</span><small>Lun</small></button>
+    <button type="button" role="tab" data-tab="2" class="on"><span>Día 2</span><small class="today">Te toca hoy</small></button>
+    <button type="button" role="tab" data-tab="3"><span>Día 3</span><small>Jue</small></button>
+    <button type="button" role="tab" data-tab="4"><span>Día 4</span><small>Sáb</small></button>
+  </div>
+  <section class="routine-day" data-day="1" hidden>
     <div class="day-head">
       <div class="day-label">Día 1</div>
       <h2>Tren inferior + core</h2>
@@ -597,7 +603,7 @@
     <div class="exercise"><div class="info"><div class="name">Elevación de talones en máquina</div></div><div class="dose"><div class="sets">3 × 12-15</div><div class="rest">60 s descanso</div></div></div>
     <div class="exercise"><div class="info"><div class="name">Plancha frontal</div><div class="notes">30 s activos sin arquear la espalda.</div></div><div class="dose"><div class="sets">3 × 30-45 s</div><div class="rest">60 s descanso</div></div></div>
   </section>
-  <section class="routine-day">
+  <section class="routine-day" data-day="2">
     <div class="day-head">
       <div class="day-label">Día 2</div>
       <h2>Empuje: pecho, hombro y tríceps</h2>
@@ -609,7 +615,7 @@
     <div class="exercise"><div class="info"><div class="name">Extensión de tríceps en polea</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">60 s descanso</div></div></div>
     <div class="exercise"><div class="info"><div class="name">Cinta inclinada</div><div class="notes">Ritmo conversacional para sumar gasto sin castigar las piernas.</div></div><div class="dose"><div class="sets">1 × 10 min</div><div class="rest">—</div></div></div>
   </section>
-  <section class="routine-day">
+  <section class="routine-day" data-day="3" hidden>
     <div class="day-head">
       <div class="day-label">Día 3</div>
       <h2>Tirón: espalda y bíceps</h2>
@@ -621,7 +627,7 @@
     <div class="exercise"><div class="info"><div class="name">Curl de bíceps con mancuernas</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">60 s descanso</div></div></div>
     <div class="exercise"><div class="info"><div class="name">Elevación de piernas colgado</div></div><div class="dose"><div class="sets">3 × 10-15</div><div class="rest">60 s descanso</div></div></div>
   </section>
-  <section class="routine-day">
+  <section class="routine-day" data-day="4" hidden>
     <div class="day-head">
       <div class="day-label">Día 4</div>
       <h2>Cuerpo completo + cardio</h2>
@@ -669,8 +675,43 @@
       <p class="help">La rutina se adapta a lo que escribas aquí.</p>
     </div>
   </form>
+  <p class="pending" data-bind="pending" hidden role="status">Cambios sin aplicar · se usan al actualizar la rutina</p>
   <nav class="dock">
     <button class="btn btn-primary" type="button" data-action="routine-generate">Actualizar rutina</button>
+  </nav>
+</main>
+
+<!-- ============ RUTINA · borrador (nueva rutina lista, aún sin reemplazar) ============ -->
+<main data-screen="rutina-borrador" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#rutina" aria-label="Volver a la rutina actual"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Nueva rutina</div>
+  </header>
+  <section class="routine-head" aria-label="Rutina nueva">
+    <div class="label">Borrador · aún no reemplaza la actual</div>
+    <h1>Fuerza y déficit · 5 días</h1>
+    <p class="routine-summary">Sube a 5 sesiones por tu nueva preferencia y reparte el volumen para llegar con energía a cada día.</p>
+    <div class="routine-meta">5 días/semana · 45 min · Gimnasio completo</div>
+  </section>
+  <dl class="summary diff">
+    <div><dt>Actual</dt><dd>4 días · 60 min</dd></div>
+    <div><dt>Nueva</dt><dd>5 días · 45 min</dd></div>
+  </dl>
+  <div class="day-tabs" role="tablist" aria-label="Días de la rutina nueva">
+    <button type="button" role="tab" class="on"><span>Día 1</span><small>Lun</small></button>
+    <button type="button" role="tab"><span>Día 2</span><small>Mar</small></button>
+    <button type="button" role="tab"><span>Día 3</span><small>Mié</small></button>
+    <button type="button" role="tab"><span>Día 4</span><small>Vie</small></button>
+  </div>
+  <section class="routine-day">
+    <div class="day-head"><div class="day-label">Día 1</div><h2>Tren inferior</h2><p class="warmup">Calentamiento: 6 min bici + movilidad de cadera.</p></div>
+    <div class="exercise"><div class="info"><div class="name">Sentadilla con barra</div></div><div class="dose"><div class="sets">4 × 6-10</div><div class="rest">120 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Prensa de piernas</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Peso muerto rumano</div></div><div class="dose"><div class="sets">3 × 8-12</div><div class="rest">90 s descanso</div></div></div>
+  </section>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#rutina">Conservar actual</a>
+    <a class="btn btn-primary" href="#rutina">Usar esta</a>
   </nav>
 </main>
 
@@ -713,6 +754,23 @@ function show() {
   window.scrollTo(0, 0);
 }
 addEventListener('hashchange', show); show();
+/* rutina: tabs por día + cambios sin aplicar */
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tab]'); if (!t) return;
+  const scope = t.closest('main');
+  scope.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b === t));
+  scope.querySelectorAll('[data-day]').forEach(s => s.hidden = s.dataset.day !== t.dataset.tab);
+  window.scrollTo(0, 0);
+});
+const rutina = document.querySelector('[data-screen="rutina"]');
+const baseline = { 'r-days': '4', 'r-duration': '60 min', 'r-equipment': 'Gimnasio completo', 'r-limits': '' };
+function routinePending() {
+  const diff = Object.entries(baseline).some(([id, v]) => document.getElementById(id).value !== v) || !rutina.querySelector('.seg .on').textContent.startsWith('Principiante');
+  rutina.querySelector('[data-bind="pending"]').hidden = !diff;
+}
+rutina.addEventListener('change', routinePending); rutina.addEventListener('input', routinePending);
+rutina.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => { b.parentElement.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); routinePending(); }));
+
 
 document.addEventListener('click', e => {
   const seg = e.target.closest('.seg button');
@@ -724,7 +782,7 @@ document.addEventListener('click', e => {
   if (a.dataset.action === 'text-analyze') location.hash = 'analizando-texto';
   if (a.dataset.action === 'check-update') { a.textContent = 'Estás al día'; }
   if (a.dataset.action === 'dismiss-update' || a.dataset.action === 'do-update') location.hash = 'hoy';
-  if (a.dataset.action === 'routine-generate') { a.textContent = 'Creando rutina…'; }
+  if (a.dataset.action === 'routine-generate') { a.textContent = 'Creando rutina…'; setTimeout(() => location.hash = 'rutina-borrador', 900); }
   if (a.dataset.action === 'save') {
     const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0), left = goal - eaten - debit;
     const li = document.createElement('li');

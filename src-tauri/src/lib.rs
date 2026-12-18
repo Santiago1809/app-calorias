@@ -96,6 +96,13 @@ struct GenerateRoutinePayload {
     preferences: RoutinePreferences,
 }
 
+#[derive(Deserialize)]
+struct SaveRoutinePayload {
+    record: RoutineRecord,
+    #[serde(default)]
+    expected_current: Option<RoutineRecord>,
+}
+
 #[derive(Serialize)]
 struct TodayDto {
     date: String,
@@ -381,15 +388,31 @@ async fn generate_routine(
         .generate_routine(&request)
         .await
         .map_err(map_routine_error)?;
-    let record = build_routine_record(routine, &preferences, &today)?;
-    {
-        let mut log = state
-            .log
-            .lock()
-            .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-        log.save_routine(&record)
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-    }
+    build_routine_record(routine, &preferences, &today)
+}
+
+#[tauri::command]
+fn save_routine(
+    state: State<'_, AppState>,
+    payload: SaveRoutinePayload,
+) -> Result<RoutineRecord, AnalyzeError> {
+    let mut log = state
+        .log
+        .lock()
+        .map_err(|_| AnalyzeError::new("store", lock_err()))?;
+    let current = match log.load_routine() {
+        Ok(record) => record,
+        Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
+        | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
+        Err(err) => return Err(AnalyzeError::new("store", store_err(err))),
+    };
+    let record = backend::validate_routine_apply(
+        payload.record,
+        payload.expected_current.as_ref(),
+        current.as_ref(),
+    )?;
+    log.save_routine(&record)
+        .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
     Ok(record)
 }
 
@@ -528,6 +551,7 @@ pub fn run() {
             save_measurement,
             load_routine,
             generate_routine,
+            save_routine,
             updater::app_version,
             updater::check_update,
             updater::download_update,

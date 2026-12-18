@@ -145,7 +145,7 @@ impl Default for RoutinePreferencesDto {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExerciseDto {
     pub name: String,
     pub sets: u8,
@@ -156,7 +156,7 @@ pub struct ExerciseDto {
     pub notes: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoutineDayDto {
     pub label: String,
     pub focus: String,
@@ -165,7 +165,7 @@ pub struct RoutineDayDto {
     pub exercises: Vec<ExerciseDto>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoutineDto {
     pub name: String,
     pub summary: String,
@@ -178,7 +178,7 @@ pub struct RoutineDto {
     pub notes: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoutineRecordDto {
     pub routine: RoutineDto,
     pub preferences: RoutinePreferencesDto,
@@ -269,6 +269,12 @@ struct LoadRoutinePayload<'a> {
 struct GenerateRoutinePayload<'a> {
     today: &'a str,
     preferences: &'a RoutinePreferencesDto,
+}
+
+#[derive(Serialize)]
+struct SaveRoutinePayload<'a> {
+    record: &'a RoutineRecordDto,
+    expected_current: Option<&'a RoutineRecordDto>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -635,6 +641,40 @@ pub async fn generate_routine(
         });
     }
     match invoke_raw("generate_routine", args.into()).await {
+        Ok(value) => serde_wasm_bindgen::from_value(value).map_err(|err| AnalyzeErrorDto {
+            kind: "badResponse".into(),
+            message: err.to_string(),
+        }),
+        Err(err) => {
+            let fallback = js_err(err.clone());
+            Err(serde_wasm_bindgen::from_value::<AnalyzeErrorDto>(err).unwrap_or(AnalyzeErrorDto {
+                kind: "badResponse".into(),
+                message: fallback,
+            }))
+        }
+    }
+}
+
+pub async fn save_routine(
+    record: &RoutineRecordDto,
+    expected_current: Option<&RoutineRecordDto>,
+) -> Result<RoutineRecordDto, AnalyzeErrorDto> {
+    let payload = payload_of(&SaveRoutinePayload {
+        record,
+        expected_current,
+    })
+    .map_err(|message| AnalyzeErrorDto {
+        kind: "validation".into(),
+        message,
+    })?;
+    let args = js_sys::Object::new();
+    if js_sys::Reflect::set(&args, &JsValue::from_str("payload"), &payload).is_err() {
+        return Err(AnalyzeErrorDto {
+            kind: "validation".into(),
+            message: "No pude preparar la rutina.".into(),
+        });
+    }
+    match invoke_raw("save_routine", args.into()).await {
         Ok(value) => serde_wasm_bindgen::from_value(value).map_err(|err| AnalyzeErrorDto {
             kind: "badResponse".into(),
             message: err.to_string(),

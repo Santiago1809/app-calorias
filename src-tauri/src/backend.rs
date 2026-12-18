@@ -413,6 +413,27 @@ pub fn build_routine_record(
     Ok(record)
 }
 
+pub const ROUTINE_CONFLICT_MESSAGE: &str =
+    "Tu rutina guardada cambió mientras veías el borrador. Vuelve a abrir Rutina e inténtalo de nuevo.";
+
+/// Validates a routine to persist and rejects stale drafts whose saved baseline changed.
+pub fn validate_routine_apply(
+    record: RoutineRecord,
+    expected_current: Option<&RoutineRecord>,
+    current: Option<&RoutineRecord>,
+) -> Result<RoutineRecord, AnalyzeError> {
+    let record = record.normalized();
+    record
+        .validate()
+        .map_err(|err| AnalyzeError::new("validation", err.to_string()))?;
+    let expected = expected_current.map(RoutineRecord::normalized);
+    let current = current.map(RoutineRecord::normalized);
+    if expected != current {
+        return Err(AnalyzeError::new("validation", ROUTINE_CONFLICT_MESSAGE));
+    }
+    Ok(record)
+}
+
 /// Maps planner failures to the same kinds the meal analyzer exposes.
 pub fn map_routine_error(err: RecognizeError) -> AnalyzeError {
     map_recognize_error(err)
@@ -1107,4 +1128,112 @@ mod tests {
         assert_eq!(err.kind, "validation");
         assert_eq!(err.message, "El nivel debe ser beginner, intermediate o advanced");
     }
+    #[test]
+    fn routine_apply_validates_strictly_and_rejects_hostile_drafts() {
+        use calorias_core::routine::{Exercise, RoutineRecord};
+
+        let prefs = RoutinePreferences::default();
+        let record = routine_record_two_days(prefs);
+        let normalized = validate_routine_apply(record.clone(), None, None).unwrap();
+        assert_eq!(normalized.routine.name, "Fuerza total");
+        assert_eq!(normalized.routine.summary, "Dos días");
+        assert_eq!(normalized.routine.notes.as_deref(), Some("Camina 8.000 pasos"));
+        assert_eq!(normalized.generated_at, "2026-12-18");
+
+        let mut empty_exercises = record.clone();
+        empty_exercises.routine.days[0].exercises.clear();
+        let err = validate_routine_apply(empty_exercises, None, None).unwrap_err();
+        assert_eq!(err.kind, "validation");
+        assert!(err.message.contains("entre 1 y 20 ejercicios"));
+
+        let mut too_many_exercises = record.clone();
+        too_many_exercises.routine.days[0].exercises = vec![
+            Exercise {
+                name: "Sentadilla".into(),
+                sets: 3,
+                reps: "8-12".into(),
+                rest_seconds: Some(90),
+                notes: None,
+            };
+            21
+        ];
+        assert!(validate_routine_apply(too_many_exercises, None, None).is_err());
+
+        let mut huge_summary = record.clone();
+        huge_summary.routine.summary = "x".repeat(601);
+        assert!(validate_routine_apply(huge_summary, None, None).is_err());
+
+        let mut huge_limitations = record.clone();
+        huge_limitations.preferences.limitations = Some("x".repeat(501));
+        assert!(validate_routine_apply(huge_limitations, None, None).is_err());
+
+        let mut too_many_days = record.clone();
+        too_many_days.routine.days_per_week = 8;
+        too_many_days.routine.days = vec![record.routine.days[0].clone(); 8];
+        assert!(validate_routine_apply(too_many_days, None, None).is_err());
+
+        let mut bad_prefs_days = record.clone();
+        bad_prefs_days.preferences.days_per_week = 7;
+        assert!(validate_routine_apply(bad_prefs_days, None, None).is_err());
+
+        let mut bad_date = record.clone();
+        bad_date.generated_at = "2026-02-30".into();
+        assert!(validate_routine_apply(bad_date, None, None).is_err());
+
+        let mut control = record.clone();
+        control.preferences.limitations = Some("dolor\u{0007}".into());
+        assert!(validate_routine_apply(control, None, None).is_err());
+
+        assert!(serde_json::from_str::<RoutineRecord>("{not json").is_err());
+        assert!(serde_json::from_str::<RoutineRecord>("{\"routine\":{}}").is_err());
+    }
+
+    #[test]
+    fn routine_apply_keeps_saved_intact_on_stale_draft_and_double_tap() {
+        use calorias_core::adapters::sqlite::MealLog;
+
+        let mut log = MealLog::open_in_memory().unwrap();
+        let old = routine_record_two_days(RoutinePreferences::default()).normalized();
+        log.save_routine(&old).unwrap();
+
+        // A failed generation or invalid draft never touches the saved routine.
+        let mut invalid = old.clone();
+        invalid.routine.name = "   ".into();
+        let err = validate_routine_apply(invalid, Some(&old), Some(&old)).unwrap_err();
+        assert_eq!(err.kind, "validation");
+        assert_eq!(log.load_routine().unwrap(), Some(old.clone()));
+
+        let mut newer = old.clone();
+        newer.routine.name = "Cambiada".into();
+        newer.routine.summary = "Rutina guardada más nueva".into();
+        newer.generated_at = "2026-12-20".into();
+        log.save_routine(&newer).unwrap();
+
+        let mut stale = old.clone();
+        stale.routine.name = "Borrador viejo".into();
+        stale.generated_at = "2026-12-21".into();
+        let current = log.load_routine().unwrap();
+        let err = validate_routine_apply(stale.clone(), Some(&old), current.as_ref()).unwrap_err();
+        assert_eq!(err.kind, "validation");
+        assert_eq!(err.message, ROUTINE_CONFLICT_MESSAGE);
+        assert_eq!(log.load_routine().unwrap(), Some(newer.clone()));
+
+        // First apply succeeds; a fast double tap repeats the same baseline and is rejected.
+        let applied = validate_routine_apply(stale.clone(), Some(&newer), current.as_ref()).unwrap();
+        log.save_routine(&applied).unwrap();
+        let current = log.load_routine().unwrap();
+        let err = validate_routine_apply(stale, Some(&newer), current.as_ref()).unwrap_err();
+        assert_eq!(err.message, ROUTINE_CONFLICT_MESSAGE);
+        assert_eq!(log.load_routine().unwrap(), Some(applied.clone()));
+
+        // Creating directly from scratch: first tap saves, second tap with no baseline conflicts.
+        let mut fresh = MealLog::open_in_memory().unwrap();
+        let created = validate_routine_apply(old.clone(), None, None).unwrap();
+        fresh.save_routine(&created).unwrap();
+        let current = fresh.load_routine().unwrap();
+        let err = validate_routine_apply(old, None, current.as_ref()).unwrap_err();
+        assert_eq!(err.message, ROUTINE_CONFLICT_MESSAGE);
+        assert_eq!(fresh.load_routine().unwrap(), Some(created));
+    }
+
 }

@@ -21,8 +21,10 @@ use logic::{
     plan_goal_summary, progress_weight_label, qualifier, retry_source, review_hint,
     can_start_update, install_outcome_view, settings_update_status, short_date,
     should_show_update_card, signed_weight, source_from_photo, source_from_text, today_variant,
-    exercise_dose_line, exercise_rest_line, level_label, routine_context_line, routine_dock_label,
-    routine_error_message, routine_guard, routine_meta_line, update_action_label, update_card_body,
+    exercise_dose_line, exercise_rest_line, level_label, routine_context_line, routine_day_is_today,
+    routine_day_sublabel, routine_days_minutes_line, routine_dock_label, routine_draft_meta_line,
+    routine_error_message, routine_guard, routine_meta_line, routine_prefs_changed,
+    routine_today_tab, update_action_label, update_card_body,
     update_error_view, update_heading, validate_model, validate_routine_prefs, version_label,
     warmup_line,
     waist_summary_line, weekly_average_line, DraftItem, ErrorScreen, MealSource, Nutrients,
@@ -34,6 +36,8 @@ use logic::{
     ROUTINE_EMPTY_LABEL, ROUTINE_FAILED_TITLE, ROUTINE_GO_TO_PLAN_LABEL,
     ROUTINE_GO_TO_SETTINGS_LABEL, ROUTINE_MISSING_KEY_BODY, ROUTINE_MISSING_KEY_TITLE,
     ROUTINE_MISSING_PLAN_BODY, ROUTINE_MISSING_PLAN_TITLE, ROUTINE_RETRY_LABEL, ROUTINE_TITLE,
+    ROUTINE_DRAFT_LABEL, ROUTINE_DRAFT_TITLE, ROUTINE_KEEP_CURRENT_LABEL, ROUTINE_PENDING_COPY,
+    ROUTINE_USE_THIS_LABEL,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -271,8 +275,17 @@ struct Ctx {
     routine_state: RwSignal<Option<RoutineStateDto>>,
     routine_form: RwSignal<RoutineForm>,
     routine_busy: RwSignal<bool>,
+    routine_saving: RwSignal<bool>,
+    routine_draft: RwSignal<Option<RoutineDraft>>,
+    routine_day_tab: RwSignal<usize>,
     routine_error: RwSignal<Option<AnalyzeErrorDto>>,
     routine_load_error: RwSignal<Option<String>>,
+}
+
+#[derive(Clone, Debug)]
+struct RoutineDraft {
+    record: RoutineRecordDto,
+    base: Option<RoutineRecordDto>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -632,9 +645,81 @@ fn open_progress(ctx: Ctx) {
     });
 }
 
+fn routine_tab_index(prefs: &RoutinePreferencesDto) -> usize {
+    let today = bridge::today_local_ymd();
+    routine_today_tab(prefs.days_per_week, &today).index
+}
+
 fn apply_routine_state(ctx: Ctx, state: RoutineStateDto) {
     ctx.routine_form.set(RoutineForm::from_prefs(&state.preferences));
+    ctx.routine_draft.set(None);
+    ctx.routine_day_tab.set(routine_tab_index(&state.preferences));
     ctx.routine_state.set(Some(state));
+}
+
+fn set_routine_error(ctx: Ctx, err: AnalyzeErrorDto) {
+    match err.kind.as_str() {
+        "missingKey" => ctx.routine_state.update(|state| {
+            if let Some(state) = state {
+                state.has_api_key = false;
+            }
+        }),
+        "missingPlan" => ctx.routine_state.update(|state| {
+            if let Some(state) = state {
+                state.can_generate = false;
+            }
+        }),
+        _ => {}
+    }
+    ctx.routine_error.set(Some(err));
+}
+
+fn discard_routine_draft(ctx: Ctx) {
+    ctx.routine_draft.set(None);
+    ctx.routine_error.set(None);
+    if let Some(state) = ctx.routine_state.get_untracked() {
+        ctx.routine_form.set(RoutineForm::from_prefs(&state.preferences));
+        ctx.routine_day_tab.set(routine_tab_index(&state.preferences));
+    }
+}
+
+fn apply_routine_draft(ctx: Ctx) {
+    if ctx.routine_busy.get_untracked() || ctx.routine_saving.get_untracked() {
+        return;
+    }
+    let Some(draft) = ctx.routine_draft.get_untracked() else {
+        return;
+    };
+    ctx.routine_saving.set(true);
+    ctx.routine_error.set(None);
+    spawn_local(async move {
+        match bridge::save_routine(&draft.record, draft.base.as_ref()).await {
+            Ok(saved) => {
+                let saved_for_state = saved.clone();
+                ctx.routine_state.update(|state| {
+                    if let Some(state) = state {
+                        state.record = Some(saved_for_state.clone());
+                        state.preferences = saved_for_state.preferences.clone();
+                        state.corrupt_message = None;
+                    } else {
+                        *state = Some(RoutineStateDto {
+                            record: Some(saved_for_state.clone()),
+                            preferences: saved_for_state.preferences.clone(),
+                            corrupt_message: None,
+                            has_api_key: true,
+                            can_generate: true,
+                        });
+                    }
+                });
+                ctx.routine_form.set(RoutineForm::from_prefs(&saved.preferences));
+                ctx.routine_draft.set(None);
+                ctx.routine_day_tab.set(routine_tab_index(&saved.preferences));
+                ctx.routine_error.set(None);
+            }
+            Err(err) => set_routine_error(ctx, err),
+        }
+        ctx.routine_saving.set(false);
+    });
 }
 
 async fn fetch_routine_state(ctx: Ctx) {
@@ -684,48 +769,55 @@ fn generate_routine(ctx: Ctx) {
     };
     let dto = form.to_dto(&normalized);
     let today = bridge::today_local_ymd();
+    let base = ctx
+        .routine_state
+        .with(|state| state.as_ref().and_then(|s| s.record.clone()));
     ctx.routine_busy.set(true);
     ctx.routine_error.set(None);
     ctx.routine_form.update(|f| f.error = None);
     spawn_local(async move {
         match bridge::generate_routine(&today, &dto).await {
             Ok(record) => {
-                ctx.routine_state.update(|state| {
-                    if let Some(state) = state {
-                        state.record = Some(record.clone());
-                        state.preferences = record.preferences.clone();
-                        state.corrupt_message = None;
-                    } else {
-                        *state = Some(RoutineStateDto {
-                            record: Some(record.clone()),
-                            preferences: record.preferences.clone(),
-                            corrupt_message: None,
-                            has_api_key: true,
-                            can_generate: true,
-                        });
+                if let Some(saved) = base {
+                    ctx.routine_day_tab.set(routine_tab_index(&record.preferences));
+                    ctx.routine_draft.set(Some(RoutineDraft {
+                        record,
+                        base: Some(saved),
+                    }));
+                    ctx.routine_error.set(None);
+                } else {
+                    ctx.routine_saving.set(true);
+                    match bridge::save_routine(&record, None).await {
+                        Ok(saved) => {
+                            let saved_for_state = saved.clone();
+                            ctx.routine_state.update(|state| {
+                                if let Some(state) = state {
+                                    state.record = Some(saved_for_state.clone());
+                                    state.preferences = saved_for_state.preferences.clone();
+                                    state.corrupt_message = None;
+                                } else {
+                                    *state = Some(RoutineStateDto {
+                                        record: Some(saved_for_state.clone()),
+                                        preferences: saved_for_state.preferences.clone(),
+                                        corrupt_message: None,
+                                        has_api_key: true,
+                                        can_generate: true,
+                                    });
+                                }
+                            });
+                            ctx.routine_form.update(|f| {
+                                *f = RoutineForm::from_prefs(&saved.preferences);
+                            });
+                            ctx.routine_draft.set(None);
+                            ctx.routine_day_tab.set(routine_tab_index(&saved.preferences));
+                            ctx.routine_error.set(None);
+                        }
+                        Err(err) => set_routine_error(ctx, err),
                     }
-                });
-                ctx.routine_form.update(|f| {
-                    *f = RoutineForm::from_prefs(&record.preferences);
-                });
-                ctx.routine_error.set(None);
-            }
-            Err(err) => {
-                match err.kind.as_str() {
-                    "missingKey" => ctx.routine_state.update(|state| {
-                        if let Some(state) = state {
-                            state.has_api_key = false;
-                        }
-                    }),
-                    "missingPlan" => ctx.routine_state.update(|state| {
-                        if let Some(state) = state {
-                            state.can_generate = false;
-                        }
-                    }),
-                    _ => {}
+                    ctx.routine_saving.set(false);
                 }
-                ctx.routine_error.set(Some(err));
             }
+            Err(err) => set_routine_error(ctx, err),
         }
         ctx.routine_busy.set(false);
     });
@@ -2134,86 +2226,228 @@ fn routine_day_view(day: bridge::RoutineDayDto) -> AnyView {
     .into_any()
 }
 
-fn routine_body(ctx: Ctx, record: Option<RoutineRecordDto>) -> AnyView {
-    let context_line = move || {
-        ctx.overview.with(|o| {
-            let goal = o.profile.as_ref().map(|p| p.goal.as_str());
-            let weight = o.latest_measurement.as_ref().map(|m| m.weight_kg);
-            let average = o
-                .progress
-                .as_ref()
-                .and_then(|p| p.average_weekly_weight_change_kg);
-            routine_context_line(goal, weight, average)
-        })
-    };
+fn routine_context_text(ctx: Ctx) -> String {
+    ctx.overview.with(|o| {
+        let goal = o.profile.as_ref().map(|p| p.goal.as_str());
+        let weight = o.latest_measurement.as_ref().map(|m| m.weight_kg);
+        let average = o
+            .progress
+            .as_ref()
+            .and_then(|p| p.average_weekly_weight_change_kg);
+        routine_context_line(goal, weight, average)
+    })
+}
 
-    let mut content: Vec<AnyView> = Vec::new();
-    match &record {
-        Some(record) => {
-            let routine = &record.routine;
-            content.push(
-                view! {
-                    <section class="routine-head" aria-label="Tu rutina">
-                        <div class="label">{move || context_line()}</div>
-                        <h1>{routine.name.clone()}</h1>
-                        <p class="routine-summary">{routine.summary.clone()}</p>
-                        <div class="routine-meta">
-                            {routine_meta_line(
-                                record.preferences.days_per_week,
-                                record.preferences.session_minutes,
-                                &record.preferences.equipment,
-                                &record.generated_at,
-                            )}
-                        </div>
-                    </section>
-                }
-                .into_any(),
-            );
-            for day in routine.days.clone() {
-                content.push(routine_day_view(day));
-            }
-            content.push(
-                view! {
-                    <section class="routine-block">
-                        <div class="label">"Progresión"</div>
-                        <p>{routine.progression.clone()}</p>
-                    </section>
-                }
-                .into_any(),
-            );
-            if let Some(notes) = routine.notes.clone().filter(|n| !n.trim().is_empty()) {
-                content.push(
+fn routine_tabs_view(
+    ctx: Ctx,
+    days_per_week: u8,
+    day_count: usize,
+    today: String,
+    aria_label: &'static str,
+) -> AnyView {
+    view! {
+        <div class="day-tabs" role="tablist" aria-label=aria_label>
+            {(0..day_count)
+                .map(|index| {
+                    let is_today = routine_day_is_today(days_per_week, &today, index);
+                    let sublabel = routine_day_sublabel(days_per_week, &today, index);
                     view! {
-                        <section class="routine-block">
-                            <div class="label">"Notas"</div>
-                            <p>{notes}</p>
-                        </section>
+                        <button
+                            type="button"
+                            role="tab"
+                            class:on=move || ctx.routine_day_tab.get() == index
+                            aria-selected=move || if ctx.routine_day_tab.get() == index { "true" } else { "false" }
+                            on:click=move |_| ctx.routine_day_tab.set(index)
+                        >
+                            <span>{format!("Día {}", index + 1)}</span>
+                            <small class:today=is_today>{sublabel}</small>
+                        </button>
                     }
-                    .into_any(),
-                );
+                })
+                .collect_view()}
+        </div>
+    }
+    .into_any()
+}
+
+fn routine_selected_day(ctx: Ctx, days: Vec<bridge::RoutineDayDto>) -> AnyView {
+    view! {
+        {move || {
+            let index = ctx.routine_day_tab.get();
+            match days.get(index).cloned() {
+                Some(day) => routine_day_view(day),
+                None => view! { <div></div> }.into_any(),
             }
+        }}
+    }
+    .into_any()
+}
+
+fn routine_body(ctx: Ctx, record: Option<RoutineRecordDto>) -> AnyView {
+    let Some(record) = record else {
+        return view! {
+            <div class="empty routine-head">
+                <div class="label">{move || routine_context_text(ctx)}</div>
+                <h2>{ROUTINE_EMPTY_LABEL}</h2>
+                <p>{ROUTINE_EMPTY_BODY}</p>
+            </div>
         }
-        None => {
-            content.push(
-                view! {
-                    <div class="empty routine-head">
-                        <div class="label">{move || context_line()}</div>
-                        <h2>{ROUTINE_EMPTY_LABEL}</h2>
-                        <p>{ROUTINE_EMPTY_BODY}</p>
-                    </div>
-                }
-                .into_any(),
-            );
+        .into_any();
+    };
+    let routine = &record.routine;
+    let today = bridge::today_local_ymd();
+    let tabs = routine_tabs_view(
+        ctx,
+        record.preferences.days_per_week,
+        routine.days.len(),
+        today,
+        "Días de la rutina",
+    );
+    let day = routine_selected_day(ctx, routine.days.clone());
+    let mut content: Vec<AnyView> = Vec::new();
+    content.push(
+        view! {
+            <section class="routine-head" aria-label="Tu rutina">
+                <div class="label">{move || routine_context_text(ctx)}</div>
+                <h1>{routine.name.clone()}</h1>
+                <p class="routine-summary">{routine.summary.clone()}</p>
+                <div class="routine-meta">
+                    {routine_meta_line(
+                        record.preferences.days_per_week,
+                        record.preferences.session_minutes,
+                        &record.preferences.equipment,
+                        &record.generated_at,
+                    )}
+                </div>
+            </section>
         }
+        .into_any(),
+    );
+    content.push(tabs);
+    content.push(day);
+    content.push(
+        view! {
+            <section class="routine-block">
+                <div class="label">"Progresión"</div>
+                <p>{routine.progression.clone()}</p>
+            </section>
+        }
+        .into_any(),
+    );
+    if let Some(notes) = routine.notes.clone().filter(|n| !n.trim().is_empty()) {
+        content.push(
+            view! {
+                <section class="routine-block">
+                    <div class="label">"Notas"</div>
+                    <p>{notes}</p>
+                </section>
+            }
+            .into_any(),
+        );
     }
     content.into_iter().collect_view().into_any()
 }
 
-#[component]
-fn RoutineView(ctx: Ctx) -> AnyView {
+fn routine_draft_screen(ctx: Ctx, draft: RoutineDraft) -> AnyView {
+    let record = draft.record;
+    let routine = record.routine;
+    let today = bridge::today_local_ymd();
+    let actual_prefs = draft
+        .base
+        .as_ref()
+        .map(|base| &base.preferences)
+        .unwrap_or(&record.preferences);
+    let actual_line =
+        routine_days_minutes_line(actual_prefs.days_per_week, actual_prefs.session_minutes);
+    let new_line = routine_days_minutes_line(
+        record.preferences.days_per_week,
+        record.preferences.session_minutes,
+    );
+    let draft_meta = routine_draft_meta_line(
+        record.preferences.days_per_week,
+        record.preferences.session_minutes,
+        &record.preferences.equipment,
+    );
+    let tabs = routine_tabs_view(
+        ctx,
+        record.preferences.days_per_week,
+        routine.days.len(),
+        today,
+        "Días de la rutina nueva",
+    );
+    let day = routine_selected_day(ctx, routine.days.clone());
+    let draft_error = move || {
+        ctx.routine_error.get().map(|err| {
+            let message = routine_error_message(&err.kind, &err.message);
+            view! {
+                <div class="notice" role="alert">
+                    <svg><use href="#i-alert"></use></svg>
+                    <div>
+                        <h2>{ROUTINE_FAILED_TITLE}</h2>
+                        <p>{message}</p>
+                    </div>
+                </div>
+            }
+        })
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button
+                    class="icon-btn"
+                    aria-label="Volver a la rutina actual"
+                    on:click=move |_| discard_routine_draft(ctx)
+                >
+                    <svg><use href="#i-back"></use></svg>
+                </button>
+                <div class="title">{ROUTINE_DRAFT_TITLE}</div>
+            </header>
+            <section class="routine-head" aria-label="Rutina nueva">
+                <div class="label">{ROUTINE_DRAFT_LABEL}</div>
+                <h1>{routine.name.clone()}</h1>
+                <p class="routine-summary">{routine.summary.clone()}</p>
+                <div class="routine-meta">{draft_meta}</div>
+            </section>
+            <dl class="summary diff">
+                <div><dt>"Actual"</dt><dd>{actual_line}</dd></div>
+                <div><dt>"Nueva"</dt><dd>{new_line}</dd></div>
+            </dl>
+            {tabs}
+            {day}
+            {draft_error}
+            <nav class="dock">
+                <button
+                    class="btn btn-secondary"
+                    type="button"
+                    disabled=move || ctx.routine_saving.get()
+                    on:click=move |_| discard_routine_draft(ctx)
+                >
+                    {ROUTINE_KEEP_CURRENT_LABEL}
+                </button>
+                <button
+                    class="btn btn-primary"
+                    type="button"
+                    class:loading=move || ctx.routine_saving.get()
+                    disabled=move || ctx.routine_saving.get() || ctx.routine_busy.get()
+                    aria-busy=move || if ctx.routine_saving.get() { "true" } else { "false" }
+                    on:click=move |_| apply_routine_draft(ctx)
+                >
+                    {move || if ctx.routine_saving.get() {
+                        Some(view! { <span class="spinner" aria-hidden="true"></span> })
+                    } else {
+                        None
+                    }}
+                    {ROUTINE_USE_THIS_LABEL}
+                </button>
+            </nav>
+        </main>
+    }
+    .into_any()
+}
+
+fn routine_screen(ctx: Ctx) -> AnyView {
     let back = move |_| ctx.screen.set(Screen::Hoy);
-    let state = ctx.routine_state.get_untracked();
-    let load_error = ctx.routine_load_error.get_untracked();
+    let load_error = ctx.routine_load_error.get();
 
     if let Some(message) = load_error {
         return view! {
@@ -2241,7 +2475,7 @@ fn RoutineView(ctx: Ctx) -> AnyView {
         .into_any();
     }
 
-    let Some(state) = state else {
+    let Some(state) = ctx.routine_state.get() else {
         return view! {
             <main class="screen">
                 <header class="topbar sub">
@@ -2257,6 +2491,10 @@ fn RoutineView(ctx: Ctx) -> AnyView {
         }
         .into_any();
     };
+
+    if let Some(draft) = ctx.routine_draft.get() {
+        return routine_draft_screen(ctx, draft);
+    }
 
     let guard = routine_guard(state.has_api_key, state.can_generate);
     if guard != RoutineGuard::Ready {
@@ -2373,6 +2611,22 @@ fn RoutineView(ctx: Ctx) -> AnyView {
             }
         })
     };
+    let pending_view = move || -> Option<AnyView> {
+        let record = ctx
+            .routine_state
+            .with(|s| s.as_ref().and_then(|st| st.record.clone()))?;
+        let generated = RoutinePrefs {
+            days_per_week: record.preferences.days_per_week,
+            level: record.preferences.level.clone(),
+            session_minutes: record.preferences.session_minutes,
+            equipment: record.preferences.equipment.clone(),
+            limitations: record.preferences.limitations.clone(),
+        };
+        let current = ctx.routine_form.get().to_prefs();
+        routine_prefs_changed(&generated, &current).then(|| {
+            view! { <p class="pending" role="status">{ROUTINE_PENDING_COPY}</p> }.into_any()
+        })
+    };
     let duration_options = {
         let form = ctx.routine_form.get_untracked();
         let mut minutes = vec![30u16, 45, 60, 75];
@@ -2483,22 +2737,23 @@ fn RoutineView(ctx: Ctx) -> AnyView {
                 </div>
             </form>
             {routine_error_view}
+            {pending_view}
             <nav class="dock">
                 <button
                     class="btn btn-primary"
                     type="button"
-                    class:loading=move || ctx.routine_busy.get()
-                    disabled=move || ctx.routine_busy.get()
-                    aria-busy=move || if ctx.routine_busy.get() { "true" } else { "false" }
+                    class:loading=move || ctx.routine_busy.get() || ctx.routine_saving.get()
+                    disabled=move || ctx.routine_busy.get() || ctx.routine_saving.get()
+                    aria-busy=move || if ctx.routine_busy.get() || ctx.routine_saving.get() { "true" } else { "false" }
                     on:click=move |_| generate_routine(ctx)
                 >
-                    {move || if ctx.routine_busy.get() {
+                    {move || if ctx.routine_busy.get() || ctx.routine_saving.get() {
                         Some(view! { <span class="spinner" aria-hidden="true"></span> })
                     } else {
                         None
                     }}
                     {move || {
-                        let busy = ctx.routine_busy.get();
+                        let busy = ctx.routine_busy.get() || ctx.routine_saving.get();
                         let has_record = ctx.routine_state.with(|s| {
                             s.as_ref().and_then(|st| st.record.as_ref()).is_some()
                         });
@@ -2509,6 +2764,11 @@ fn RoutineView(ctx: Ctx) -> AnyView {
         </main>
     }
     .into_any()
+}
+
+#[component]
+fn RoutineView(ctx: Ctx) -> AnyView {
+    view! { {move || routine_screen(ctx)} }.into_any()
 }
 
 #[component]
@@ -2541,6 +2801,9 @@ fn App() -> impl IntoView {
         routine_state: RwSignal::new(None),
         routine_form: RwSignal::new(RoutineForm::from_prefs(&RoutinePreferencesDto::default())),
         routine_busy: RwSignal::new(false),
+        routine_saving: RwSignal::new(false),
+        routine_draft: RwSignal::new(None),
+        routine_day_tab: RwSignal::new(0),
         routine_error: RwSignal::new(None),
         routine_load_error: RwSignal::new(None),
     };

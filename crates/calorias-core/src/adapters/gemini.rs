@@ -37,7 +37,7 @@ pub struct GeminiRecognizer {
 
 impl GeminiRecognizer {
     pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::http::client_builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()

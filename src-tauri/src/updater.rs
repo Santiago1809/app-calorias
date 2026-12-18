@@ -222,7 +222,7 @@ pub fn verify_download_digest(
 }
 
 fn build_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    calorias_core::http::client_builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
         .user_agent(format!("soma-updater/{}", env!("CARGO_PKG_VERSION")))

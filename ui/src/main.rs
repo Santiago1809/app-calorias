@@ -10,13 +10,16 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 
 mod bridge;
+mod dialog;
 mod logic;
 
 use bridge::{
     AnalyzeErrorDto, BarcodeLookupDto, BarcodeProductDto, LabelReadingDto, MealDto, MeasurementDto,
     NutrientsDto, PlanOverviewDto, ProfileDto, RoutineLogDto, RoutinePreferencesDto,
-    RoutineRecordDto, RoutineStateDto, SaveItemPayload, SettingsDto, TodayDto, UpdateCheckDto,
+    RoutineRecordDto, RoutineStateDto, SaveItemPayload, SettingsDto, TelemetryConfigDto,
+    TelemetryStatusDto, TodayDto, UpdateCheckDto,
 };
+use dialog::{ConfirmDialog, ConfirmDialogCopy};
 use logic::{
     RoutineGuard, RoutinePrefs, adjusted_note, breakdown_rows, chart_layout, detail_macros,
     equipment_label, error_code_line, error_copy,
@@ -63,6 +66,37 @@ use logic::{
     scanner_failure_message, scanner_step, DetectMethod, ScanCodeOutcome, ScannerEvent,
     ScannerFailReason, ScannerState, SCANNER_BARCODE_FORMATS, SCANNER_FRAME_JPEG_QUALITY,
     SCANNER_FRAME_SIDE, SCANNER_POLL_MS, SCANNER_TIMEOUT_MS, SCAN_TORCH_LABEL,
+    exercise_reading, ledger_reading, product_found_announcement, review_item_reading,
+    routine_tab_reading, spoken_kcal, spoken_kg, MEAL_SAVED_ANNOUNCEMENT,
+    SCANNER_CAMERA_OPEN_ANNOUNCEMENT, SCANNER_CODE_DETECTED_ANNOUNCEMENT,
+    can_clear_diag_queue, diag_banner, diag_clear_queue_copy, diag_dock_label, diag_is_dirty,
+    diag_switch_description, diag_token_help, diag_token_payload, diag_token_placeholder,
+    js_error_event_draft, js_error_message, nav_event_draft, queue_pending_heading,
+    rejection_message, set_diag_level, validate_diag_form, DiagForm, DiagLevel,
+    DiagSaved, DIAG_HELP, DIAG_LEVEL_HELP, DIAG_QUEUE_HELP, DIAG_QUEUE_MAX, DIAG_URL_HELP,
+};
+
+#[cfg(feature = "dictation")]
+use logic::dictation::{
+    DictationEvent, DictationMachine, DictationOutcome, DictationState, MicErrorKind,
+    DICTATION_ANNOUNCE_CANCELLED_BG, DICTATION_ANNOUNCE_READY, DICTATION_ANNOUNCE_RECORDING,
+    DICTATION_ANNOUNCE_STOPPED_MAX, DICTATION_ANNOUNCE_TRANSCRIBING,
+    DICTATION_CANCEL_LABEL,
+    DICTATION_CONFIRM_RECORDING_BODY, DICTATION_CONFIRM_RECORDING_DANGER,
+    DICTATION_CONFIRM_RECORDING_SAFE, DICTATION_CONFIRM_RECORDING_TITLE,
+    DICTATION_CONFIRM_TRANSCRIBING_BODY, DICTATION_CONFIRM_TRANSCRIBING_DANGER,
+    DICTATION_CONFIRM_TRANSCRIBING_SAFE, DICTATION_CONFIRM_TRANSCRIBING_TITLE,
+    DICTATION_KEYBOARD_LABEL, DICTATION_NO_PERMISSION_BODY, DICTATION_NO_PERMISSION_TITLE,
+    DICTATION_RECORDING_BODY, DICTATION_RECORDING_TITLE, DICTATION_START_ARIA_LABEL,
+    DICTATION_START_LABEL, DICTATION_STOP_LABEL, DICTATION_TRANSCRIBING_BODY,
+    DICTATION_MAX_DURATION_MS, DICTATION_TOO_SHORT, DICTATION_TRANSCRIBE_PROGRESS_LABEL,
+    DICTATION_TRANSCRIBING_TITLE, classify_mic_error,
+    dictation_elapsed_ms, dictation_is_full, dictation_max_samples, dictation_outcome_message,
+    dictation_pcm_payload, dictation_tick_announcement, dictation_time_aria,
+    dictation_time_label, dictation_too_short, dictation_transcribe_progress_percent,
+    estimate_transcribe_seconds, insert_dictated_text, transcribe_slow_announcement,
+    transcribe_wait_label,
+    is_mic_permission_denied, meter_bar_height, mic_error_message, rms_level,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +120,56 @@ enum Screen {
     ProductoSinDatos,
     Etiqueta,
     Manual,
+    Diagnostico,
+}
+
+impl Screen {
+    fn title(self) -> &'static str {
+        match self {
+            Screen::Hoy => "Hoy",
+            Screen::Analizando | Screen::SinRed | Screen::Api | Screen::Ilegible | Screen::Texto => {
+                "Nueva comida"
+            }
+            Screen::Revisar => "Revisa y guarda",
+            Screen::Detalle => "Detalle de la comida",
+            Screen::Ajustes => "Ajustes",
+            Screen::Plan => "Mi plan",
+            Screen::Progreso => "Progreso",
+            Screen::Rutina => "Rutina",
+            Screen::Escanear => "Escanear código de barras",
+            Screen::ManualCodigo => "Código de barras",
+            Screen::Buscando => "Buscando producto",
+            Screen::Producto | Screen::ProductoSinDatos => "Producto",
+            Screen::Etiqueta => "Etiqueta nutricional",
+            Screen::Manual => "Producto manual",
+            Screen::Diagnostico => "Diagnóstico",
+        }
+    }
+
+    fn nav_name(self) -> &'static str {
+        match self {
+            Screen::Hoy => "hoy",
+            Screen::Analizando => "analizando",
+            Screen::SinRed => "sin_red",
+            Screen::Api => "api",
+            Screen::Ilegible => "ilegible",
+            Screen::Revisar => "revisar",
+            Screen::Detalle => "detalle",
+            Screen::Ajustes => "ajustes",
+            Screen::Plan => "plan",
+            Screen::Progreso => "progreso",
+            Screen::Texto => "texto",
+            Screen::Rutina => "rutina",
+            Screen::Escanear => "escanear",
+            Screen::ManualCodigo => "manual_codigo",
+            Screen::Buscando => "buscando",
+            Screen::Producto => "producto",
+            Screen::ProductoSinDatos => "producto_sin_datos",
+            Screen::Etiqueta => "etiqueta",
+            Screen::Manual => "manual",
+            Screen::Diagnostico => "diagnostico",
+        }
+    }
 }
 
 /// Fields of the plan and measurement forms (both share one state, see `BodyForm`).
@@ -393,6 +477,37 @@ struct Ctx {
     bc_scan_seq: RwSignal<u64>,
     bc_torch: RwSignal<bool>,
     bc_torch_available: RwSignal<bool>,
+    #[cfg(feature = "dictation")]
+    dictation_machine: RwSignal<DictationMachine>,
+    #[cfg(feature = "dictation")]
+    dictation_elapsed_ms: RwSignal<u64>,
+    #[cfg(feature = "dictation")]
+    dictation_transcribe_ms: RwSignal<u64>,
+    #[cfg(feature = "dictation")]
+    dictation_level: RwSignal<f32>,
+    #[cfg(feature = "dictation")]
+    dictation_error: RwSignal<Option<String>>,
+    #[cfg(feature = "dictation")]
+    dictation_permission_denied: RwSignal<bool>,
+    #[cfg(feature = "dictation")]
+    dictation_confirm: RwSignal<Option<ConfirmDialogCopy>>,
+    #[cfg(feature = "dictation")]
+    dictation_restore_cursor: RwSignal<Option<usize>>,
+    dictation_text: RwSignal<String>,
+    #[cfg(feature = "dictation")]
+    dictation_selection: RwSignal<(usize, usize)>,
+    diag_saved: RwSignal<DiagSaved>,
+    diag_form: RwSignal<DiagForm>,
+    diag_status: RwSignal<Option<TelemetryStatusDto>>,
+    diag_now: RwSignal<i64>,
+    diag_test_msg: RwSignal<Option<String>>,
+    diag_test_busy: RwSignal<bool>,
+    diag_busy: RwSignal<bool>,
+    diag_save_error: RwSignal<Option<String>>,
+    diag_clear_confirm: RwSignal<Option<ConfirmDialogCopy>>,
+    diag_leave_confirm: RwSignal<Option<ConfirmDialogCopy>>,
+    diag_poll_seq: RwSignal<u64>,
+    announce: RwSignal<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -549,15 +664,15 @@ fn check_update_for_settings(ctx: Ctx) {
 
 fn update_card_view(ctx: Ctx) -> AnyView {
     view! {
-        <div class="update-card" role="status">
+        <div class="update-card">
             <div class="update-head">
-                <svg><use href="#i-download"></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href="#i-download"></use></svg>
                 <div>
                     <h2>{move || ctx.update_check.with(|c| c.as_ref().map(|i| update_heading(&i.latest_version)).unwrap_or_default())}</h2>
                     <p>{move || ctx.update_check.with(|c| c.as_ref().map(|i| update_card_body(i.notes.as_deref(), i.size_bytes)).unwrap_or_default())}</p>
                 </div>
             </div>
-            {move || ctx.update_status.get().map(|msg| view! { <p class="help" role="status">{msg}</p> })}
+            {move || ctx.update_status.get().map(|msg| view! { <p class="help" role=move || if ctx.update_failed.get() { "alert" } else { "status" }>{msg}</p> })}
             <div class="update-actions">
                 <button
                     class="btn btn-primary"
@@ -646,6 +761,19 @@ fn event_textarea_value(ev: &web_sys::Event) -> String {
         .unwrap_or_default()
 }
 
+/// Speaks a message through the persistent polite live region of the app.
+fn announce(ctx: Ctx, message: impl Into<String>) {
+    let message = message.into();
+    if message.trim().is_empty() {
+        return;
+    }
+    ctx.announce.set(String::new());
+    spawn_local(async move {
+        sleep_ms(20).await;
+        ctx.announce.set(message);
+    });
+}
+
 fn start_analysis(ctx: Ctx, input: web_sys::HtmlInputElement) {
     spawn_local(async move {
         if let Some(data_url) = bridge::read_file_data_url(&input).await
@@ -729,8 +857,22 @@ fn cancel_analysis(ctx: Ctx) {
 
 fn open_text_screen(ctx: Ctx) {
     next_request(ctx);
+    #[cfg(feature = "dictation")]
+    abort_dictation(ctx);
     ctx.source.set(None);
     ctx.error.set(None);
+    ctx.dictation_text.set(String::new());
+    #[cfg(feature = "dictation")]
+    {
+        ctx.dictation_error.set(None);
+        ctx.dictation_permission_denied.set(false);
+        ctx.dictation_machine.set(DictationMachine::new());
+        ctx.dictation_elapsed_ms.set(0);
+        ctx.dictation_transcribe_ms.set(0);
+        ctx.dictation_level.set(0.0);
+        ctx.dictation_restore_cursor.set(None);
+        ctx.dictation_selection.set((0, 0));
+    }
     ctx.screen.set(Screen::Texto);
 }
 
@@ -754,6 +896,11 @@ fn open_settings(ctx: Ctx) {
             reveal: false,
             model_error: None,
         });
+        if let Ok(config) = bridge::telemetry_get_config().await {
+            let saved = diag_saved_from_dto(&config);
+            ctx.diag_form.set(DiagForm::from_saved(&saved));
+            ctx.diag_saved.set(saved);
+        }
         ctx.screen.set(Screen::Ajustes);
     });
 }
@@ -1276,10 +1423,12 @@ fn save_draft(ctx: Ctx) {
                 ctx.source.set(None);
                 ctx.save_error.set(None);
                 ctx.screen.set(Screen::Hoy);
+                announce(ctx, MEAL_SAVED_ANNOUNCEMENT);
             }
             Err(_) => {
-                ctx.save_error
-                    .set(Some("No pude guardar la comida. Inténtalo de nuevo.".into()));
+                let message = "No pude guardar la comida. Inténtalo de nuevo.";
+                ctx.save_error.set(Some(message.into()));
+                announce(ctx, message);
             }
         }
         ctx.saving.set(false);
@@ -1303,6 +1452,7 @@ fn delete_detail_meal(ctx: Ctx) {
             ctx.detail.set(None);
             ctx.landing_id.set(None);
             ctx.screen.set(Screen::Hoy);
+            announce(ctx, "Comida borrada");
         }
         ctx.saving.set(false);
     });
@@ -1337,6 +1487,7 @@ fn capture_dock(ctx: Ctx, cam: NodeRef<html::Input>, gal: NodeRef<html::Input>) 
     view! {
         <nav class="dock dense">
             <button
+                type="button"
                 class="btn btn-primary"
                 on:click=move |_| {
                     if let Some(input) = cam.get() {
@@ -1344,9 +1495,10 @@ fn capture_dock(ctx: Ctx, cam: NodeRef<html::Input>, gal: NodeRef<html::Input>) 
                     }
                 }
             >
-                <svg><use href="#i-camera"></use></svg>{CAPTURE_PHOTO_LABEL}
+                <svg aria-hidden="true" focusable="false"><use href="#i-camera"></use></svg>{CAPTURE_PHOTO_LABEL}
             </button>
             <button
+                type="button"
                 class="btn btn-secondary btn-square"
                 aria-label=CAPTURE_GALLERY_LABEL
                 on:click=move |_| {
@@ -1355,23 +1507,25 @@ fn capture_dock(ctx: Ctx, cam: NodeRef<html::Input>, gal: NodeRef<html::Input>) 
                     }
                 }
             >
-                <svg><use href="#i-gallery"></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href="#i-gallery"></use></svg>
             </button>
             <button
+                type="button"
                 class="btn btn-secondary btn-square"
                 aria-label=CAPTURE_TEXT_LABEL
                 title=CAPTURE_TEXT_LABEL
                 on:click=move |_| open_text_screen(ctx)
             >
-                <svg><use href="#i-pencil"></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href="#i-pencil"></use></svg>
             </button>
             <button
+                type="button"
                 class="btn btn-secondary btn-square"
                 aria-label=CAPTURE_BARCODE_LABEL
                 title=CAPTURE_BARCODE_LABEL
                 on:click=move |_| open_scan(ctx)
             >
-                <svg><use href="#i-barcode"></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href="#i-barcode"></use></svg>
             </button>
         </nav>
     }
@@ -1395,18 +1549,26 @@ fn ledger_view(ctx: Ctx, t: &TodayDto) -> AnyView {
                 Some(src) => view! { <img class="thumb" src=src alt="" /> }.into_any(),
                 None => view! {
                     <div class="thumb placeholder" aria-hidden="true">
-                        <svg><use href="#i-pencil"></use></svg>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-pencil"></use></svg>
                     </div>
                 }
                 .into_any(),
             };
             let meal_click = meal.clone();
+            let row_label = ledger_reading(
+                &time,
+                &foods,
+                row.debit_kcal,
+                row.after_kcal,
+                row.last,
+            );
             view! {
                 <li>
                     <button
                         type="button"
                         class="line"
                         class:landing=landing
+                        aria-label=row_label
                         on:click=move |_| open_detail(ctx, meal_click.clone())
                     >
                         {photo}
@@ -1444,25 +1606,25 @@ fn today_body(
         TodayVariant::PrimeraVez => view! {
             <section class="balance" aria-label="Balance del día">
                 <div class="label">"Te quedan hoy"</div>
-                <div class="figure"><span>{goal.clone()}</span><span class="unit">"kcal"</span></div>
+                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.goal_kcal))><span aria-hidden="true">{goal.clone()}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                 <p class="of">{format!("Meta provisional: {goal} kcal")}</p>
             </section>
             <div class="notice" role="status">
-                <svg><use href="#i-key"></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href="#i-key"></use></svg>
                 <div>
                     <h2>"Falta tu clave de Gemini"</h2>
                     <p>"sôma usa tu propia clave para reconocer la comida. Pégala en Ajustes; solo se guarda en este teléfono."</p>
                 </div>
             </div>
             <nav class="dock">
-                <button class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Ir a Ajustes"</button>
+                <button type="button" class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Ir a Ajustes"</button>
             </nav>
         }
         .into_any(),
         TodayVariant::SinPlan => view! {
             <section class="balance" aria-label="Balance del día">
                 <div class="label">"Te quedan hoy"</div>
-                <div class="figure"><span>{goal.clone()}</span><span class="unit">"kcal"</span></div>
+                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{goal.clone()}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                 <p class="of">{format!("Llevas {consumed} de {goal} kcal")}</p>
                 <p class="macros">
                     <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
@@ -1472,11 +1634,11 @@ fn today_body(
             </section>
             {update_slot(ctx)}
             <div class="notice" role="status">
-                <svg><use href="#i-target"></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href="#i-target"></use></svg>
                 <div>
                     <h2>"Crea tu plan personalizado"</h2>
                     <p>{format!("sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de {goal} kcal.")}</p>
-                    <button class="btn btn-secondary" on:click=move |_| open_plan(ctx)>"Crear mi plan"</button>
+                    <button type="button" class="btn btn-secondary" on:click=move |_| open_plan(ctx)>"Crear mi plan"</button>
                 </div>
             </div>
             {capture_dock(ctx, cam_click, gal_click)}
@@ -1485,7 +1647,7 @@ fn today_body(
         TodayVariant::Vacio => view! {
             <section class="balance" aria-label="Balance del día">
                 <div class="label">"Te quedan hoy"</div>
-                <div class="figure"><span>{remaining}</span><span class="unit">"kcal"</span></div>
+                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{remaining}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                 <p class="of">{format!("Llevas 0 de {goal} kcal")}</p>
                 <p class="macros">
                     <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
@@ -1504,9 +1666,9 @@ fn today_body(
         TodayVariant::Excedido => view! {
             <section class="balance over" aria-label="Balance del día">
                 <div class="label">"Pasaste tu meta por"</div>
-                <div class="figure">
-                    <span>{fmt_number(t.remaining_kcal.abs())}</span>
-                    <span class="unit">"kcal"</span>
+                <div class="figure" role="img" aria-label=format!("Pasaste tu meta por {}", spoken_kcal(t.remaining_kcal.abs()))>
+                    <span aria-hidden="true">{fmt_number(t.remaining_kcal.abs())}</span>
+                    <span class="unit" aria-hidden="true">"kcal"</span>
                 </div>
                 <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
                 <p class="macros">
@@ -1524,7 +1686,7 @@ fn today_body(
         TodayVariant::Normal => view! {
             <section class="balance" aria-label="Balance del día">
                 <div class="label">"Te quedan hoy"</div>
-                <div class="figure"><span>{remaining}</span><span class="unit">"kcal"</span></div>
+                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{remaining}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                 <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
                 <p class="macros">
                     <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
@@ -1563,23 +1725,24 @@ fn HoyView(ctx: Ctx) -> impl IntoView {
 
     view! {
         <main class="screen">
+            <h1 class="visually-hidden" tabindex="-1">"Hoy"</h1>
             <header class="topbar">
                 <div>
                     <img class="brand-logo" src="img/logo.svg" alt="sôma" />
                     <div class="date">{date_label}</div>
                 </div>
                 <div class="topbar-actions">
-                    <button class="icon-btn" aria-label="Rutina" on:click=move |_| open_routine(ctx)>
-                        <svg><use href="#i-dumbbell"></use></svg>
+                    <button type="button" class="icon-btn" aria-label="Rutina" on:click=move |_| open_routine(ctx)>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"></use></svg>
                     </button>
-                    <button class="icon-btn" aria-label="Ajustes" on:click=move |_| open_settings(ctx)>
-                        <svg><use href="#i-settings"></use></svg>
+                    <button type="button" class="icon-btn" aria-label="Ajustes" on:click=move |_| open_settings(ctx)>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-settings"></use></svg>
                     </button>
                 </div>
             </header>
             {move || ctx.plan_note.get().map(|note| view! {
                 <div class="notice" role="status">
-                    <svg><use href="#i-target"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-target"></use></svg>
                     <div><h2>"Plan actualizado"</h2><p>{note}</p></div>
                 </div>
             })}
@@ -1589,6 +1752,7 @@ fn HoyView(ctx: Ctx) -> impl IntoView {
                 accept="image/*"
                 capture="environment"
                 class="visually-hidden"
+                aria-label="Tomar foto con la cámara"
                 node_ref=camera_input
                 on:change=on_camera
             />
@@ -1596,6 +1760,7 @@ fn HoyView(ctx: Ctx) -> impl IntoView {
                 type="file"
                 accept="image/*"
                 class="visually-hidden"
+                aria-label="Elegir foto de la galería"
                 node_ref=gallery_input
                 on:change=on_gallery
             />
@@ -1603,9 +1768,1137 @@ fn HoyView(ctx: Ctx) -> impl IntoView {
     }
 }
 
+
+// ---------- dictado de voz (S15 / S18) ----------
+// Apagado por defecto en 0.4.2 (feature `dictation`, ver ui/Cargo.toml). Para
+// reactivarlo: `cd ui && trunk build --release --features dictation`.
+
+#[cfg(feature = "dictation")]
+const DICTATION_WORKLET_CODE: &str = r#"
+class SomaRecProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buf = new Float32Array(4096);
+    this.len = 0;
+  }
+  process(inputs) {
+    const input = inputs[0];
+    const ch = input && input[0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) {
+        this.buf[this.len++] = ch[i];
+        if (this.len === this.buf.length) {
+          this.port.postMessage(this.buf.slice(0));
+          this.len = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('soma-rec', SomaRecProcessor);
+"#;
+
+#[cfg(feature = "dictation")]
+struct DictationCapture {
+    stream: web_sys::MediaStream,
+    context: web_sys::AudioContext,
+    source: web_sys::MediaStreamAudioSourceNode,
+    node: web_sys::AudioNode,
+    gain: web_sys::GainNode,
+    script: Option<web_sys::ScriptProcessorNode>,
+    port: Option<web_sys::MessagePort>,
+    closure: Option<Closure<dyn FnMut(JsValue)>>,
+    samples: Rc<RefCell<Vec<f32>>>,
+    sample_rate: u32,
+}
+
+#[cfg(feature = "dictation")]
+thread_local! {
+    static DICTATION_CAPTURE: RefCell<Option<DictationCapture>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "dictation")]
+enum DictationView {
+    Inactivo,
+    Solicitando,
+    Grabando,
+    Transcribiendo,
+    SinMicrofono,
+}
+
+#[cfg(feature = "dictation")]
+fn dictation_view(ctx: Ctx) -> DictationView {
+    if ctx.dictation_permission_denied.get() {
+        return DictationView::SinMicrofono;
+    }
+    match ctx.dictation_machine.get().state {
+        DictationState::Solicitando => DictationView::Solicitando,
+        DictationState::Grabando => DictationView::Grabando,
+        DictationState::Transcribiendo => DictationView::Transcribiendo,
+        _ => DictationView::Inactivo,
+    }
+}
+
+#[cfg(feature = "dictation")]
+fn stop_audio_parts(
+    stream: Option<&web_sys::MediaStream>,
+    context: Option<&web_sys::AudioContext>,
+    source: Option<&web_sys::MediaStreamAudioSourceNode>,
+    node: Option<&web_sys::AudioNode>,
+    gain: Option<&web_sys::GainNode>,
+    script: Option<&web_sys::ScriptProcessorNode>,
+    port: Option<&web_sys::MessagePort>,
+) {
+    if let Some(port) = port {
+        port.set_onmessage(None);
+    }
+    if let Some(sp) = script {
+        sp.set_onaudioprocess(None);
+    }
+    if let Some(node) = node {
+        let _ = node.disconnect();
+    }
+    if let Some(source) = source {
+        let _ = source.disconnect();
+    }
+    if let Some(gain) = gain {
+        let _ = gain.disconnect();
+    }
+    if let Some(stream) = stream {
+        stop_stream(stream);
+    }
+    if let Some(context) = context {
+        let _ = context.close();
+    }
+}
+
+#[cfg(feature = "dictation")]
+fn take_capture() -> Option<(DictationCapture, Vec<f32>)> {
+    DICTATION_CAPTURE.with(|cell| {
+        let cap = cell.borrow_mut().take()?;
+        let samples = std::mem::take(&mut *cap.samples.borrow_mut());
+        Some((cap, samples))
+    })
+}
+
+#[cfg(feature = "dictation")]
+fn drop_capture_parts(cap: DictationCapture) {
+    stop_audio_parts(
+        Some(&cap.stream),
+        Some(&cap.context),
+        Some(&cap.source),
+        Some(&cap.node),
+        Some(&cap.gain),
+        cap.script.as_ref(),
+        cap.port.as_ref(),
+    );
+    drop(cap.closure);
+}
+
+#[cfg(feature = "dictation")]
+fn release_dictation_capture() {
+    if let Some((cap, _)) = take_capture() {
+        drop_capture_parts(cap);
+    }
+}
+
+#[cfg(feature = "dictation")]
+fn stop_capture_with_samples() -> Option<(Vec<f32>, u32)> {
+    let (cap, samples) = take_capture()?;
+    let rate = cap.sample_rate;
+    drop_capture_parts(cap);
+    Some((samples, rate))
+}
+
+#[cfg(feature = "dictation")]
+fn abort_dictation(ctx: Ctx) {
+    let m = ctx.dictation_machine.get_untracked();
+    let was_transcribing = m.state == DictationState::Transcribiendo;
+    release_dictation_capture();
+    let next = m
+        .transition(DictationEvent::Cancel)
+        .unwrap_or_default();
+    ctx.dictation_machine.set(next);
+    ctx.dictation_elapsed_ms.set(0);
+    ctx.dictation_transcribe_ms.set(0);
+    ctx.dictation_level.set(0.0);
+    ctx.dictation_error.set(None);
+    ctx.dictation_permission_denied.set(false);
+    ctx.dictation_confirm.set(None);
+    ctx.dictation_restore_cursor.set(None);
+    if was_transcribing {
+        spawn_local(async move {
+            let _ = bridge::cancel_transcription().await;
+        });
+    }
+}
+
+#[cfg(feature = "dictation")]
+fn js_error_name(err: &JsValue) -> String {
+    if let Ok(name) = js_sys::Reflect::get(err, &JsValue::from_str("name"))
+        && let Some(name) = name.as_string()
+    {
+        return name;
+    }
+    if let Some(text) = err.as_string() {
+        if text.contains("NotAllowed") {
+            return "NotAllowedError".into();
+        }
+        if text.contains("NotFound") {
+            return "NotFoundError".into();
+        }
+        if text.contains("NotReadable") {
+            return "NotReadableError".into();
+        }
+        if text.contains("NotSupported") {
+            return "NotSupportedError".into();
+        }
+        if text.contains("Security") {
+            return "SecurityError".into();
+        }
+    }
+    String::new()
+}
+
+#[cfg(feature = "dictation")]
+fn dictation_audio_constraints() -> JsValue {
+    let audio = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &audio,
+        &JsValue::from_str("channelCount"),
+        &JsValue::from(1),
+    );
+    for key in [
+        "echoCancellation",
+        "noiseSuppression",
+        "autoGainControl",
+    ] {
+        let _ = js_sys::Reflect::set(
+            &audio,
+            &JsValue::from_str(key),
+            &JsValue::TRUE,
+        );
+    }
+    let constraints = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&constraints, &JsValue::from_str("audio"), &audio);
+    let _ = js_sys::Reflect::set(
+        &constraints,
+        &JsValue::from_str("video"),
+        &JsValue::FALSE,
+    );
+    constraints.into()
+}
+
+#[cfg(feature = "dictation")]
+fn create_dictation_context() -> Result<web_sys::AudioContext, JsValue> {
+    let options = web_sys::AudioContextOptions::new();
+    options.set_sample_rate(16_000.0);
+    web_sys::AudioContext::new_with_context_options(&options)
+        .or_else(|_| web_sys::AudioContext::new())
+}
+
+#[cfg(feature = "dictation")]
+async fn try_worklet_node(
+    context: &web_sys::AudioContext,
+    on_chunk: &Closure<dyn FnMut(JsValue)>,
+) -> Option<(web_sys::AudioWorkletNode, web_sys::MessagePort)> {
+    let base: &web_sys::BaseAudioContext = context.unchecked_ref();
+    let worklet = base.audio_worklet().ok()?;
+    let parts = js_sys::Array::of1(&JsValue::from_str(DICTATION_WORKLET_CODE));
+    let bag = web_sys::BlobPropertyBag::new();
+    bag.set_type("application/javascript");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts.into(), &bag).ok()?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
+    let added = match worklet.add_module(&url) {
+        Ok(promise) => JsFuture::from(promise).await.is_ok(),
+        Err(_) => false,
+    };
+    let _ = web_sys::Url::revoke_object_url(&url);
+    if !added {
+        return None;
+    }
+    let options = web_sys::AudioWorkletNodeOptions::new();
+    options.set_number_of_inputs(1);
+    options.set_number_of_outputs(1);
+    options.set_channel_count(1);
+    let out_channels = js_sys::Array::of1(&JsValue::from(1));
+    options.set_output_channel_count(&out_channels.into());
+    let node = web_sys::AudioWorkletNode::new_with_options(base, "soma-rec", &options).ok()?;
+    let port = node.port().ok()?;
+    port.set_onmessage(Some(on_chunk.as_ref().unchecked_ref()));
+    Some((node, port))
+}
+
+#[cfg(feature = "dictation")]
+fn extract_dictation_chunk(ev: &JsValue) -> Vec<f32> {
+    if let Some(event) = ev.dyn_ref::<web_sys::AudioProcessingEvent>()
+        && let Ok(buffer) = event.input_buffer()
+        && let Ok(data) = buffer.get_channel_data(0)
+    {
+        return data;
+    }
+    if let Ok(data) = js_sys::Reflect::get(ev, &JsValue::from_str("data")) {
+        if let Some(arr) = data.dyn_ref::<js_sys::Float32Array>() {
+            return arr.to_vec();
+        }
+        if let Ok(arr) = data.dyn_into::<js_sys::Array>() {
+            let mut out = Vec::with_capacity(arr.length() as usize);
+            for value in arr.iter() {
+                if let Some(v) = value.as_f64() {
+                    out.push(v as f32);
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(feature = "dictation")]
+fn fail_dictation_start(ctx: Ctx, generation: u64, kind: MicErrorKind) {
+    let current = ctx.dictation_machine.get_untracked();
+    if current.state != DictationState::Solicitando || current.generation != generation {
+        return;
+    }
+    release_dictation_capture();
+    ctx.dictation_elapsed_ms.set(0);
+    ctx.dictation_level.set(0.0);
+    if is_mic_permission_denied(kind) {
+        if let Some(next) = current.transition(DictationEvent::PermissionDenied) {
+            ctx.dictation_machine.set(next);
+        }
+        ctx.dictation_error.set(None);
+        ctx.dictation_permission_denied.set(true);
+        announce(ctx, DICTATION_NO_PERMISSION_TITLE);
+    } else {
+        let Some(err_state) = current.transition(DictationEvent::StartFailed) else {
+            return;
+        };
+        let next = err_state
+            .transition(DictationEvent::Dismiss)
+            .unwrap_or(err_state);
+        ctx.dictation_machine.set(next);
+        let message = mic_error_message(kind).to_string();
+        ctx.dictation_error.set(Some(message.clone()));
+        announce(ctx, message);
+    }
+}
+
+#[cfg(feature = "dictation")]
+async fn start_dictation_capture(ctx: Ctx, generation: u64) {
+    let Some(window) = web_sys::window() else {
+        fail_dictation_start(ctx, generation, MicErrorKind::NotSupported);
+        return;
+    };
+    let nav = window.navigator();
+    let media_devices = match js_sys::Reflect::get(&nav, &JsValue::from_str("mediaDevices")) {
+        Ok(v) if !v.is_undefined() && !v.is_null() => v,
+        _ => {
+            fail_dictation_start(ctx, generation, MicErrorKind::NotSupported);
+            return;
+        }
+    };
+    let get_user_media = match js_sys::Reflect::get(
+        &media_devices,
+        &JsValue::from_str("getUserMedia"),
+    )
+    .ok()
+    .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+    {
+        Some(f) => f,
+        None => {
+            fail_dictation_start(ctx, generation, MicErrorKind::NotSupported);
+            return;
+        }
+    };
+    let promise_val = match get_user_media.call1(&media_devices, &dictation_audio_constraints())
+    {
+        Ok(v) => v,
+        Err(err) => {
+            fail_dictation_start(ctx, generation, classify_mic_error(&js_error_name(&err)));
+            return;
+        }
+    };
+    let promise: js_sys::Promise = match promise_val.dyn_into() {
+        Ok(p) => p,
+        Err(_) => {
+            fail_dictation_start(ctx, generation, MicErrorKind::Unknown);
+            return;
+        }
+    };
+    let stream_val = match JsFuture::from(promise).await {
+        Ok(v) => v,
+        Err(err) => {
+            fail_dictation_start(ctx, generation, classify_mic_error(&js_error_name(&err)));
+            return;
+        }
+    };
+    let current = ctx.dictation_machine.get_untracked();
+    if current.state != DictationState::Solicitando
+        || current.generation != generation
+        || ctx.screen.get_untracked() != Screen::Texto
+    {
+        stop_stream_value(&stream_val);
+        return;
+    }
+    let stream: web_sys::MediaStream = match stream_val.dyn_into() {
+        Ok(s) => s,
+        Err(_) => {
+            fail_dictation_start(ctx, generation, MicErrorKind::Unknown);
+            return;
+        }
+    };
+    let tracks = stream.get_tracks();
+    let mut has_audio = false;
+    for i in 0..tracks.length() {
+        if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>()
+            && track.kind() == "audio"
+        {
+            has_audio = true;
+            break;
+        }
+    }
+    if !has_audio {
+        stop_stream(&stream);
+        fail_dictation_start(ctx, generation, MicErrorKind::NotFound);
+        return;
+    }
+    let context = match create_dictation_context() {
+        Ok(c) => c,
+        Err(_) => {
+            stop_stream(&stream);
+            fail_dictation_start(ctx, generation, MicErrorKind::NotSupported);
+            return;
+        }
+    };
+    if context.state() == web_sys::AudioContextState::Suspended
+        && let Ok(promise) = context.resume()
+    {
+        let _ = JsFuture::from(promise).await;
+    }
+    let sample_rate = context.sample_rate().round() as u32;
+    if !(8000..=48000).contains(&sample_rate) {
+        let _ = context.close();
+        stop_stream(&stream);
+        fail_dictation_start(ctx, generation, MicErrorKind::NotSupported);
+        return;
+    }
+    let source = match context.create_media_stream_source(&stream) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = context.close();
+            stop_stream(&stream);
+            fail_dictation_start(ctx, generation, MicErrorKind::Unknown);
+            return;
+        }
+    };
+    let gain = match context.create_gain() {
+        Ok(g) => g,
+        Err(_) => {
+            let _ = source.disconnect();
+            let _ = context.close();
+            stop_stream(&stream);
+            fail_dictation_start(ctx, generation, MicErrorKind::Unknown);
+            return;
+        }
+    };
+    gain.gain().set_value(0.0);
+    let samples = Rc::new(RefCell::new(Vec::<f32>::with_capacity(
+        dictation_max_samples(sample_rate),
+    )));
+    let last_announced = Rc::new(Cell::new(0u64));
+    let full_flag = Rc::new(Cell::new(false));
+    let chunk_samples = samples.clone();
+    let chunk_last = last_announced.clone();
+    let chunk_full = full_flag.clone();
+    let on_chunk = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+        if chunk_full.get() {
+            return;
+        }
+        let current = ctx.dictation_machine.get_untracked();
+        if current.state != DictationState::Grabando
+            || current.generation != generation
+            || ctx.screen.get_untracked() != Screen::Texto
+        {
+            return;
+        }
+        let chunk = extract_dictation_chunk(&ev);
+        if chunk.is_empty() {
+            return;
+        }
+        {
+            let mut buffer = chunk_samples.borrow_mut();
+            let max = dictation_max_samples(sample_rate);
+            let remaining = max.saturating_sub(buffer.len());
+            if remaining == 0 {
+                return;
+            }
+            let take = chunk.len().min(remaining);
+            buffer.extend_from_slice(&chunk[..take]);
+        }
+        let count = chunk_samples.borrow().len();
+        let elapsed = dictation_elapsed_ms(count, sample_rate);
+        ctx.dictation_elapsed_ms.set(elapsed);
+        ctx.dictation_level.set(rms_level(&chunk));
+        if let Some((milestone, message)) =
+            dictation_tick_announcement(elapsed, chunk_last.get())
+        {
+            chunk_last.set(milestone);
+            announce(ctx, message);
+        }
+        if dictation_is_full(count, sample_rate) && !chunk_full.get() {
+            chunk_full.set(true);
+            // Fuera del callback: finish libera y destruye este mismo Closure.
+            spawn_local(async move {
+                finish_dictation(ctx, generation, true);
+            });
+        }
+    });
+    let mut port: Option<web_sys::MessagePort> = None;
+    let mut script: Option<web_sys::ScriptProcessorNode> = None;
+    let worklet = try_worklet_node(&context, &on_chunk).await;
+    let current = ctx.dictation_machine.get_untracked();
+    if current.state != DictationState::Solicitando
+        || current.generation != generation
+        || ctx.screen.get_untracked() != Screen::Texto
+    {
+        if let Some((node, node_port)) = worklet {
+            let node: web_sys::AudioNode = node.unchecked_into();
+            stop_audio_parts(
+                Some(&stream),
+                Some(&context),
+                Some(&source),
+                Some(&node),
+                Some(&gain),
+                None,
+                Some(&node_port),
+            );
+        } else {
+            stop_audio_parts(
+                Some(&stream),
+                Some(&context),
+                Some(&source),
+                None,
+                Some(&gain),
+                None,
+                None,
+            );
+        }
+        return;
+    }
+    let node: web_sys::AudioNode = if let Some((worklet_node, worklet_port)) = worklet {
+        port = Some(worklet_port);
+        worklet_node.unchecked_into()
+    } else {
+        match context
+            .create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(
+                4096, 1, 1,
+            ) {
+            Ok(sp) => {
+                sp.set_onaudioprocess(Some(on_chunk.as_ref().unchecked_ref()));
+                let node: web_sys::AudioNode = sp.clone().unchecked_into();
+                script = Some(sp);
+                node
+            }
+            Err(_) => {
+                stop_audio_parts(
+                    Some(&stream),
+                    Some(&context),
+                    Some(&source),
+                    None,
+                    Some(&gain),
+                    None,
+                    None,
+                );
+                fail_dictation_start(ctx, generation, MicErrorKind::NotSupported);
+                return;
+            }
+        }
+    };
+    let destination: web_sys::AudioNode = context.destination().unchecked_into();
+    let connected = source.connect_with_audio_node(&node).is_ok()
+        && node.connect_with_audio_node(&gain).is_ok()
+        && gain.connect_with_audio_node(&destination).is_ok();
+    if !connected {
+        stop_audio_parts(
+            Some(&stream),
+            Some(&context),
+            Some(&source),
+            Some(&node),
+            Some(&gain),
+            script.as_ref(),
+            port.as_ref(),
+        );
+        fail_dictation_start(ctx, generation, MicErrorKind::NotSupported);
+        return;
+    }
+    let capture = DictationCapture {
+        stream,
+        context,
+        source,
+        node,
+        gain,
+        script,
+        port,
+        closure: Some(on_chunk),
+        samples,
+        sample_rate,
+    };
+    let replaced = DICTATION_CAPTURE.with(|cell| cell.borrow_mut().replace(capture));
+    if let Some(old) = replaced {
+        drop_capture_parts(old);
+    }
+    let current = ctx.dictation_machine.get_untracked();
+    let Some(next) = current.transition(DictationEvent::PermissionGranted) else {
+        release_dictation_capture();
+        return;
+    };
+    if next.generation != generation {
+        release_dictation_capture();
+        return;
+    }
+    ctx.dictation_machine.set(next);
+    ctx.dictation_elapsed_ms.set(0);
+    ctx.dictation_level.set(0.0);
+    announce(ctx, DICTATION_ANNOUNCE_RECORDING);
+}
+
+#[cfg(feature = "dictation")]
+fn start_dictation(ctx: Ctx) {
+    if ctx.screen.get_untracked() != Screen::Texto
+        || ctx.dictation_permission_denied.get_untracked()
+    {
+        return;
+    }
+    let current = ctx.dictation_machine.get_untracked();
+    if !current.state.can_start() {
+        return;
+    }
+    let Some(next) = current.transition(DictationEvent::Start) else {
+        return;
+    };
+    // Guarda la selección del cuadro antes de que el WebView lo desmonte.
+    let len = ctx.dictation_text.get_untracked().encode_utf16().count();
+    let selection = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector("#meal-text").ok().flatten())
+        .and_then(|el| el.dyn_into::<web_sys::HtmlTextAreaElement>().ok())
+        .map(|ta| {
+            let start = ta
+                .selection_start()
+                .ok()
+                .flatten()
+                .map(|v| v as usize)
+                .unwrap_or(len);
+            let end = ta
+                .selection_end()
+                .ok()
+                .flatten()
+                .map(|v| v as usize)
+                .unwrap_or(start);
+            (start.min(len), end.min(len))
+        })
+        .unwrap_or((len, len));
+    ctx.dictation_selection.set(selection);
+    release_dictation_capture();
+    ctx.dictation_error.set(None);
+    ctx.dictation_elapsed_ms.set(0);
+    ctx.dictation_transcribe_ms.set(0);
+    ctx.dictation_level.set(0.0);
+    ctx.dictation_restore_cursor.set(None);
+    ctx.dictation_machine.set(next);
+    let generation = next.generation;
+    spawn_local(async move {
+        start_dictation_capture(ctx, generation).await;
+    });
+}
+
+#[cfg(feature = "dictation")]
+fn apply_dictation_result(ctx: Ctx, dictated: &str) -> bool {
+    let existing = ctx.dictation_text.get_untracked();
+    let len = existing.encode_utf16().count();
+    let (start, end) = ctx.dictation_selection.get_untracked();
+    let insertion = insert_dictated_text(
+        &existing,
+        start.min(len),
+        end.min(len),
+        dictated,
+    );
+    ctx.dictation_text.set(insertion.text);
+    ctx.dictation_restore_cursor.set(Some(insertion.cursor));
+    true
+}
+
+#[cfg(feature = "dictation")]
+fn fail_dictation_result(ctx: Ctx, generation: u64, message: &str) {
+    let current = ctx.dictation_machine.get_untracked();
+    if current.state != DictationState::Transcribiendo
+        || !current.accepts_generation(generation)
+        || ctx.screen.get_untracked() != Screen::Texto
+    {
+        return;
+    }
+    let Some(err_state) = current.apply_result(generation, false) else {
+        return;
+    };
+    let next = err_state
+        .transition(DictationEvent::Dismiss)
+        .unwrap_or(err_state);
+    ctx.dictation_machine.set(next);
+    ctx.dictation_transcribe_ms.set(0);
+    ctx.dictation_restore_cursor.set(None);
+    ctx.dictation_error.set(Some(message.to_string()));
+    announce(ctx, message);
+}
+
+#[cfg(feature = "dictation")]
+fn finish_dictation(ctx: Ctx, generation: u64, from_auto: bool) {
+    let current = ctx.dictation_machine.get_untracked();
+    if current.state != DictationState::Grabando || current.generation != generation {
+        return;
+    }
+    let Some((samples, sample_rate)) = stop_capture_with_samples() else {
+        fail_dictation_start(ctx, generation, MicErrorKind::Unknown);
+        return;
+    };
+    let count = samples.len();
+    ctx.dictation_level.set(0.0);
+    ctx.dictation_confirm.set(None);
+    if sample_rate == 0 || dictation_too_short(count, sample_rate) {
+        let Some(machine) = current.transition(DictationEvent::Stop) else {
+            return;
+        };
+        let Some(machine) = machine.transition(DictationEvent::ResultFailed) else {
+            return;
+        };
+        let machine = machine.transition(DictationEvent::Dismiss).unwrap_or(machine);
+        ctx.dictation_machine.set(machine);
+        ctx.dictation_transcribe_ms.set(0);
+        ctx.dictation_restore_cursor.set(None);
+        ctx.dictation_error.set(Some(DICTATION_TOO_SHORT.to_string()));
+        announce(ctx, DICTATION_TOO_SHORT);
+        return;
+    }
+    let (pcm_base64, sent_rate) = dictation_pcm_payload(&samples, sample_rate);
+    let elapsed =
+        dictation_elapsed_ms(count, sample_rate).min(DICTATION_MAX_DURATION_MS);
+    ctx.dictation_elapsed_ms.set(elapsed);
+    ctx.dictation_transcribe_ms.set(0);
+    let Some(next) = current.transition(DictationEvent::Stop) else {
+        return;
+    };
+    ctx.dictation_machine.set(next);
+    if from_auto {
+        announce(
+            ctx,
+            format!("{DICTATION_ANNOUNCE_STOPPED_MAX} {DICTATION_ANNOUNCE_TRANSCRIBING}"),
+        );
+    } else {
+        announce(ctx, DICTATION_ANNOUNCE_TRANSCRIBING);
+    }
+    spawn_local(async move {
+        let mut announced_slow = false;
+        loop {
+            sleep_ms(250).await;
+            let tick = ctx.dictation_machine.get_untracked();
+            if tick.state != DictationState::Transcribiendo
+                || !tick.accepts_generation(generation)
+                || ctx.screen.get_untracked() != Screen::Texto
+            {
+                break;
+            }
+            let transcribe_elapsed =
+                ctx.dictation_transcribe_ms.get_untracked().saturating_add(250);
+            ctx.dictation_transcribe_ms.set(transcribe_elapsed);
+            if let Some(message) =
+                transcribe_slow_announcement(transcribe_elapsed, announced_slow)
+            {
+                announced_slow = true;
+                announce(ctx, message);
+            }
+        }
+    });
+    spawn_local(async move {
+        let outcome = bridge::transcribe_audio(&pcm_base64, sent_rate).await;
+        let current = ctx.dictation_machine.get_untracked();
+        if current.state != DictationState::Transcribiendo
+            || !current.accepts_generation(generation)
+            || ctx.screen.get_untracked() != Screen::Texto
+        {
+            return;
+        }
+        let outcome = match outcome {
+            Ok(dto) => dictation_outcome_message(Ok(dto.text.as_str())),
+            Err(raw) => dictation_outcome_message(Err(raw.as_str())),
+        };
+        match outcome {
+            DictationOutcome::Ready(text) => {
+                let Some(ready) = current.apply_result(generation, true) else {
+                    return;
+                };
+                ctx.dictation_machine.set(ready);
+                apply_dictation_result(ctx, &text);
+                let Some(next) = ctx
+                    .dictation_machine
+                    .get_untracked()
+                    .transition(DictationEvent::Dismiss)
+                else {
+                    return;
+                };
+                ctx.dictation_machine.set(next);
+                ctx.dictation_transcribe_ms.set(0);
+                ctx.dictation_error.set(None);
+                announce(ctx, DICTATION_ANNOUNCE_READY);
+            }
+            DictationOutcome::Failed(message) => {
+                fail_dictation_result(ctx, generation, &message)
+            }
+        }
+    });
+}
+
+#[cfg(feature = "dictation")]
+fn request_cancel_dictation(ctx: Ctx) {
+    let state = ctx.dictation_machine.get_untracked().state;
+    match state {
+        DictationState::Grabando => {
+            ctx.dictation_confirm.set(Some(ConfirmDialogCopy::new(
+                DICTATION_CONFIRM_RECORDING_TITLE,
+                DICTATION_CONFIRM_RECORDING_BODY,
+                DICTATION_CONFIRM_RECORDING_SAFE,
+                DICTATION_CONFIRM_RECORDING_DANGER,
+            )));
+        }
+        DictationState::Transcribiendo => {
+            ctx.dictation_confirm.set(Some(ConfirmDialogCopy::new(
+                DICTATION_CONFIRM_TRANSCRIBING_TITLE,
+                DICTATION_CONFIRM_TRANSCRIBING_BODY,
+                DICTATION_CONFIRM_TRANSCRIBING_SAFE,
+                DICTATION_CONFIRM_TRANSCRIBING_DANGER,
+            )));
+        }
+        DictationState::Solicitando => abort_dictation(ctx),
+        _ => {}
+    }
+}
+
+#[cfg(feature = "dictation")]
+fn confirm_cancel_dictation(ctx: Ctx) {
+    let state = ctx.dictation_machine.get_untracked().state;
+    abort_dictation(ctx);
+    if state == DictationState::Transcribiendo {
+        spawn_local(async move {
+            let _ = bridge::cancel_transcription().await;
+        });
+    }
+}
+
+#[cfg(feature = "dictation")]
+fn current_meal_cursor() -> Option<usize> {
+    let doc = web_sys::window()?.document()?;
+    let el = doc.query_selector("#meal-text").ok()??;
+    let ta = el.dyn_into::<web_sys::HtmlTextAreaElement>().ok()?;
+    Some(
+        ta.selection_end()
+            .ok()
+            .flatten()
+            .map(|v| v as usize)
+            .unwrap_or_else(|| ta.value().encode_utf16().count()),
+    )
+}
+
+#[cfg(feature = "dictation")]
+fn return_to_keyboard(ctx: Ctx) {
+    let cursor = current_meal_cursor().unwrap_or_else(|| {
+        ctx.dictation_text
+            .get_untracked()
+            .encode_utf16()
+            .count()
+    });
+    ctx.dictation_permission_denied.set(false);
+    let current = ctx.dictation_machine.get_untracked();
+    if let Some(next) = current.transition(DictationEvent::Dismiss) {
+        ctx.dictation_machine.set(next);
+    } else if let Some(next) = current.transition(DictationEvent::Cancel) {
+        ctx.dictation_machine.set(next);
+    }
+    ctx.dictation_restore_cursor.set(Some(cursor));
+}
+
+#[cfg(feature = "dictation")]
+fn sync_meal_textarea(ctx: Ctx) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let Ok(Some(el)) = doc.query_selector("#meal-text") else {
+        return;
+    };
+    let Ok(ta) = el.dyn_into::<web_sys::HtmlTextAreaElement>() else {
+        return;
+    };
+    let value = ctx.dictation_text.get_untracked();
+    if ta.value() != value {
+        ta.set_value(&value);
+    }
+}
+
+#[cfg(feature = "dictation")]
+fn focus_meal_textarea(cursor: Option<usize>) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let Ok(Some(el)) = doc.query_selector("#meal-text") else {
+        return;
+    };
+    let Ok(ta) = el.dyn_into::<web_sys::HtmlTextAreaElement>() else {
+        return;
+    };
+    let pos = cursor.unwrap_or_else(|| ta.value().encode_utf16().count());
+    let _ = ta.focus();
+    let _ = ta.set_selection_range(pos as u32, pos as u32);
+}
+
+#[cfg(feature = "dictation")]
+fn focus_main_heading() {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if let Ok(Some(el)) = doc.query_selector("main h1")
+        && let Some(heading) = el.dyn_ref::<web_sys::HtmlElement>()
+    {
+        let _ = heading.focus();
+    }
+}
+
+#[cfg(feature = "dictation")]
 #[component]
 fn TextView(ctx: Ctx) -> impl IntoView {
-    let text = RwSignal::new(String::new());
+    let text = ctx.dictation_text;
+    let error = RwSignal::new(Option::<String>::None);
+    let on_input = move |ev: web_sys::Event| {
+        text.set(event_textarea_value(&ev));
+        error.set(None);
+    };
+    let submit = move |_| match source_from_text(&text.get_untracked()) {
+        Ok(source) => begin_analysis(ctx, source),
+        Err(message) => error.set(Some(message.to_string())),
+    };
+    let back = move |_| {
+        if ctx.dictation_permission_denied.get_untracked() {
+            return_to_keyboard(ctx);
+            return;
+        }
+        let state = ctx.dictation_machine.get_untracked().state;
+        if state.is_busy() {
+            request_cancel_dictation(ctx);
+            return;
+        }
+        abort_dictation(ctx);
+        ctx.source.set(None);
+        ctx.error.set(None);
+        ctx.screen.set(Screen::Hoy);
+    };
+    let keyboard = move |_| return_to_keyboard(ctx);
+    let start_click = move |_| start_dictation(ctx);
+    let finish_click = move |_| {
+        let generation = ctx.dictation_machine.get_untracked().generation;
+        finish_dictation(ctx, generation, false);
+    };
+    let cancel_click = move |_| request_cancel_dictation(ctx);
+    let on_safe = Callback::new(move |_: ()| {});
+    let on_danger = Callback::new(move |_: ()| confirm_cancel_dictation(ctx));
+
+    let last_view = Rc::new(Cell::new(dictation_view(ctx)));
+    Effect::new(move |_| {
+        let view = dictation_view(ctx);
+        if view != last_view.get() {
+            last_view.set(view);
+            let restore = if view == DictationView::Inactivo {
+                ctx.dictation_restore_cursor.get_untracked()
+            } else {
+                None
+            };
+            spawn_local(async move {
+                sleep_ms(0).await;
+                if view == DictationView::Inactivo {
+                    sync_meal_textarea(ctx);
+                    if let Some(cursor) = restore {
+                        ctx.dictation_restore_cursor.set(None);
+                        focus_meal_textarea(Some(cursor));
+                    } else {
+                        focus_main_heading();
+                    }
+                } else {
+                    focus_main_heading();
+                }
+            });
+        }
+    });
+
+    on_cleanup(move || {
+        abort_dictation(ctx);
+    });
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button
+                    type="button"
+                    class="icon-btn"
+                    aria-label=move || if ctx.dictation_permission_denied.get() { "Volver" } else { "Cancelar" }
+                    on:click=back
+                >
+                    {move || if ctx.dictation_permission_denied.get() {
+                        view! { <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg> }.into_any()
+                    } else {
+                        view! { <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg> }.into_any()
+                    }}
+                </button>
+                <h1 class="title" tabindex="-1">"Nueva comida"</h1>
+            </header>
+            {move || match dictation_view(ctx) {
+                DictationView::Inactivo | DictationView::Solicitando => view! {
+                    <div class="describe">
+                        <label class="describe-label" for="meal-text">{TEXT_DESCRIPTION_LABEL}</label>
+                        <textarea
+                            id="meal-text"
+                            class="textarea"
+                            rows="4"
+                            placeholder=TEXT_DESCRIPTION_PLACEHOLDER
+                            aria-describedby="meal-text-help meal-text-error"
+                            aria-invalid=move || if error.get().is_some() { "true" } else { "false" }
+                            on:input=on_input
+                        ></textarea>
+                        {move || error.get().map(|message| view! {
+                            <p class="help" id="meal-text-error" role="alert" style="color:var(--danger)">{message}</p>
+                        })}
+                        {move || ctx.dictation_error.get().map(|message| view! {
+                            <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                        })}
+                        {move || if ctx.dictation_machine.get().state == DictationState::Solicitando {
+                            Some(view! { <p class="help" role="status">"Pidiendo permiso para el micrófono…"</p> })
+                        } else {
+                            None
+                        }}
+                        <p class="help" id="meal-text-help">{TEXT_DESCRIPTION_HELP}</p>
+                    </div>
+                    <nav class="dock">
+                        <button
+                            type="button"
+                            class="btn btn-secondary"
+                            aria-label=DICTATION_START_ARIA_LABEL
+                            disabled=move || ctx.dictation_machine.get().state.is_busy()
+                            aria-busy=move || if ctx.dictation_machine.get().state.is_busy() { "true" } else { "false" }
+                            on:click=start_click
+                        >
+                            <svg aria-hidden="true" focusable="false"><use href="#i-mic"></use></svg>
+                            {DICTATION_START_LABEL}
+                        </button>
+                        <button type="button" class="btn btn-primary wide" on:click=submit>{TEXT_SUBMIT_LABEL}</button>
+                    </nav>
+                }.into_any(),
+                DictationView::Grabando => view! {
+                    <div class="describe">
+                        <span class="describe-label">{TEXT_DESCRIPTION_LABEL}</span>
+                        <div class="textarea dictation-preview" aria-hidden="true">{move || text.get()}</div>
+                    </div>
+                    <section class="recording" role="status" aria-live="polite">
+                        <div class="rec-dot" aria-hidden="true"></div>
+                        <div
+                            class="rec-time"
+                            aria-label=move || dictation_time_aria(ctx.dictation_elapsed_ms.get())
+                        >
+                            {move || dictation_time_label(ctx.dictation_elapsed_ms.get())}
+                            <small>" de 0:30"</small>
+                        </div>
+                        <div class="rec-bars" aria-hidden="true">
+                            {[0.45f32, 0.7, 0.9, 1.0, 0.85, 1.0, 0.75, 0.9, 0.55].into_iter().map(|factor| view! {
+                                <i style=move || {
+                                    let level = ctx.dictation_level.get() * factor;
+                                    format!("height:{}px;animation:none", meter_bar_height(level))
+                                }></i>
+                            }).collect_view()}
+                        </div>
+                        <h2>{DICTATION_RECORDING_TITLE}</h2>
+                        <p>{DICTATION_RECORDING_BODY}</p>
+                    </section>
+                    <nav class="dock dictation-dock">
+                        <button type="button" class="btn btn-secondary" on:click=cancel_click>{DICTATION_CANCEL_LABEL}</button>
+                        <button type="button" class="btn btn-primary" on:click=finish_click>
+                            <svg aria-hidden="true" focusable="false"><use href="#i-stop"></use></svg>
+                            {DICTATION_STOP_LABEL}
+                        </button>
+                    </nav>
+                }.into_any(),
+                DictationView::Transcribiendo => view! {
+                    <section class="recording" role="status" aria-live="polite">
+                        <h2>{DICTATION_TRANSCRIBING_TITLE}</h2>
+                        <p>{DICTATION_TRANSCRIBING_BODY}</p>
+                        <p class="rec-estimate">
+                            {move || transcribe_wait_label(estimate_transcribe_seconds(ctx.dictation_elapsed_ms.get()))}
+                        </p>
+                        <div
+                            class="rec-progress"
+                            role="progressbar"
+                            aria-label=DICTATION_TRANSCRIBE_PROGRESS_LABEL
+                            aria-valuemin="0"
+                            aria-valuemax="100"
+                            aria-valuenow=move || {
+                                dictation_transcribe_progress_percent(
+                                    ctx.dictation_transcribe_ms.get(),
+                                    estimate_transcribe_seconds(ctx.dictation_elapsed_ms.get()),
+                                ).to_string()
+                            }
+                            aria-valuetext=move || {
+                                format!(
+                                    "Transcribiendo, unos {} segundos",
+                                    estimate_transcribe_seconds(ctx.dictation_elapsed_ms.get())
+                                )
+                            }
+                        >
+                            <i style=move || {
+                                format!(
+                                    "width:{}%",
+                                    dictation_transcribe_progress_percent(
+                                        ctx.dictation_transcribe_ms.get(),
+                                        estimate_transcribe_seconds(ctx.dictation_elapsed_ms.get()),
+                                    )
+                                )
+                            }></i>
+                        </div>
+                    </section>
+                    <nav class="dock">
+                        <button type="button" class="btn btn-secondary" on:click=cancel_click>{DICTATION_CANCEL_LABEL}</button>
+                    </nav>
+                }.into_any(),
+                DictationView::SinMicrofono => view! {
+                    <div class="notice" role="alert">
+                        <svg aria-hidden="true" focusable="false"><use href="#i-mic"></use></svg>
+                        <div>
+                            <h2>{DICTATION_NO_PERMISSION_TITLE}</h2>
+                            <p>{DICTATION_NO_PERMISSION_BODY}</p>
+                        </div>
+                    </div>
+                    <nav class="dock">
+                        <button type="button" class="btn btn-primary" on:click=keyboard>{DICTATION_KEYBOARD_LABEL}</button>
+                    </nav>
+                }.into_any(),
+            }}
+            <ConfirmDialog request=ctx.dictation_confirm on_safe=on_safe on_danger=on_danger />
+        </main>
+    }
+}
+
+
+
+// Vista sin dictado (feature `dictation` apagada): solo el cuadro de texto y
+// «Estimar comida» a ancho completo. No registra micrófono ni AudioContext.
+#[cfg(not(feature = "dictation"))]
+#[component]
+fn TextView(ctx: Ctx) -> impl IntoView {
+    let text = ctx.dictation_text;
     let error = RwSignal::new(Option::<String>::None);
     let on_input = move |ev: web_sys::Event| {
         text.set(event_textarea_value(&ev));
@@ -1620,13 +2913,14 @@ fn TextView(ctx: Ctx) -> impl IntoView {
         ctx.error.set(None);
         ctx.screen.set(Screen::Hoy);
     };
+
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Cancelar" on:click=back>
-                    <svg><use href="#i-close"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Cancelar" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <div class="title">"Nueva comida"</div>
+                <h1 class="title" tabindex="-1">"Nueva comida"</h1>
             </header>
             <div class="describe">
                 <label class="describe-label" for="meal-text">{TEXT_DESCRIPTION_LABEL}</label>
@@ -1635,15 +2929,17 @@ fn TextView(ctx: Ctx) -> impl IntoView {
                     class="textarea"
                     rows="4"
                     placeholder=TEXT_DESCRIPTION_PLACEHOLDER
+                    aria-describedby="meal-text-help meal-text-error"
+                    aria-invalid=move || if error.get().is_some() { "true" } else { "false" }
                     on:input=on_input
                 ></textarea>
                 {move || error.get().map(|message| view! {
-                    <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                    <p class="help" id="meal-text-error" role="alert" style="color:var(--danger)">{message}</p>
                 })}
-                <p class="help">{TEXT_DESCRIPTION_HELP}</p>
+                <p class="help" id="meal-text-help">{TEXT_DESCRIPTION_HELP}</p>
             </div>
             <nav class="dock">
-                <button class="btn btn-primary" on:click=submit>{TEXT_SUBMIT_LABEL}</button>
+                <button type="button" class="btn btn-primary wide" on:click=submit>{TEXT_SUBMIT_LABEL}</button>
             </nav>
         </main>
     }
@@ -1669,19 +2965,19 @@ fn AnalyzingView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_analysis(ctx)>
-                    <svg><use href="#i-close"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_analysis(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <div class="title">"Nueva comida"</div>
+                <h1 class="title" tabindex="-1">"Nueva comida"</h1>
             </header>
             {source_view}
             <div class="status" role="status" aria-live="polite">
                 <h2>"Identificando alimentos…"</h2>
                 <p>"Gemini está estimando porciones y calorías."</p>
             </div>
-            <div class="skeleton"><i></i><i></i></div>
-            <div class="skeleton"><i style="width:70%"></i><i></i></div>
-            <div class="skeleton"><i style="width:55%"></i><i></i></div>
+            <div class="skeleton" aria-hidden="true"><i></i><i></i></div>
+            <div class="skeleton" aria-hidden="true"><i style="width:70%"></i><i></i></div>
+            <div class="skeleton" aria-hidden="true"><i style="width:55%"></i><i></i></div>
         </main>
     }
 }
@@ -1718,14 +3014,14 @@ fn ErrorView(ctx: Ctx, kind: &'static str) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label=close_label on:click=move |_| cancel_analysis(ctx)>
-                    <svg><use href="#i-close"></use></svg>
+                <button type="button" class="icon-btn" aria-label=close_label on:click=move |_| cancel_analysis(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <div class="title">"Nueva comida"</div>
+                <h1 class="title" tabindex="-1">"Nueva comida"</h1>
             </header>
             {source_view}
             <div class="notice" role="alert">
-                <svg><use href=icon></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href=icon></use></svg>
                 <div>
                     <h2>{title}</h2>
                     <p>{body}</p>
@@ -1735,13 +3031,13 @@ fn ErrorView(ctx: Ctx, kind: &'static str) -> impl IntoView {
             <nav class="dock">
                 {if is_api {
                     view! {
-                        <button class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Abrir Ajustes"</button>
-                        <button class="btn btn-secondary" on:click=move |_| retry_analysis(ctx)>"Reintentar"</button>
+                        <button type="button" class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Abrir Ajustes"</button>
+                        <button type="button" class="btn btn-secondary" on:click=move |_| retry_analysis(ctx)>"Reintentar"</button>
                     }.into_any()
                 } else {
                     view! {
-                        <button class="btn btn-primary" on:click=move |_| retry_analysis(ctx)>"Reintentar"</button>
-                        <button class="btn btn-secondary" on:click=move |_| cancel_analysis(ctx)>"Descartar"</button>
+                        <button type="button" class="btn btn-primary" on:click=move |_| retry_analysis(ctx)>"Reintentar"</button>
+                        <button type="button" class="btn btn-secondary" on:click=move |_| cancel_analysis(ctx)>"Descartar"</button>
                     }.into_any()
                 }}
             </nav>
@@ -1795,16 +3091,23 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
                             }
                         });
                     };
+                    let row_label = review_item_reading(&name, item.grams(), nutrients.kcal, changed);
                     view! {
-                        <div class=if changed { "item changed" } else { "item" }>
+                        <div class=if changed { "item changed" } else { "item" } role="group" aria-label=row_label>
                             <div>
                                 <div class="name">{name.clone()}</div>
                                 <div class="macro">{macro_line(&nutrients)}</div>
+                                {if changed {
+                                    Some(view! { <span class="visually-hidden">"Modificado sin guardar"</span> })
+                                } else {
+                                    None
+                                }}
                             </div>
                             <label class="grams">
                                 <span class="visually-hidden">{format!("Gramos de {name}")}</span>
                                 <input
                                     inputmode="numeric"
+                                    aria-label=format!("Gramos de {name}")
                                     prop:value=grams_text
                                     on:input=on_input
                                     on:change=on_change
@@ -1840,10 +3143,10 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Descartar comida" on:click=move |_| cancel_analysis(ctx)>
-                    <svg><use href="#i-close"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Descartar comida" on:click=move |_| cancel_analysis(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <div class="title">"Revisa y guarda"</div>
+                <h1 class="title" tabindex="-1">"Revisa y guarda"</h1>
             </header>
             {source_view}
             <div class="items-head" aria-hidden="true">
@@ -1851,24 +3154,25 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
             </div>
             {items_view}
             <dl class="summary">
-                <div><dt>"Resta"</dt><dd class="debit-total">{move || fmt_debit(debit())}</dd></div>
+                <div><dt>"Resta"</dt><dd class="debit-total" aria-label=move || format!("Resta {}", spoken_kcal(debit()))>{move || fmt_debit(debit())}</dd></div>
                 <div>
                     <dt>"Te quedarán"</dt>
-                    <dd class="after-total">
-                        <span>{move || fmt_number(after())}</span>" "
-                        <span style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">"kcal"</span>
+                    <dd class="after-total" role="img" aria-label=move || spoken_kcal(after())>
+                        <span aria-hidden="true">{move || fmt_number(after())}</span>" "
+                        <span aria-hidden="true" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">"kcal"</span>
                     </dd>
                 </div>
             </dl>
-            <p class="hint">{hint}</p>
+            <p class="hint" role=move || if ctx.save_error.get().is_some() { "alert" } else { "status" }>{hint}</p>
             <nav class="dock">
                 <button
+                    type="button"
                     class="btn btn-primary"
                     class:loading=move || ctx.saving.get()
                     disabled=move || ctx.saving.get()
                     on:click=move |_| save_draft(ctx)
                 >
-                    <svg><use href="#i-check"></use></svg>"Guardar comida"
+                    <svg aria-hidden="true" focusable="false"><use href="#i-check"></use></svg>"Guardar comida"
                 </button>
             </nav>
         </main>
@@ -1896,8 +3200,14 @@ fn DetailView(ctx: Ctx) -> AnyView {
         .items
         .iter()
         .map(|item| {
+            let row_label = review_item_reading(
+                &item.name,
+                item.grams,
+                item.nutrients.kcal,
+                false,
+            );
             view! {
-                <div class="item">
+                <div class="item" role="group" aria-label=row_label>
                     <div><div class="name">{item.name.clone()}</div></div>
                     <div style="text-align:right;color:var(--text-2)">{format!("{} g", fmt_number(item.grams))}</div>
                     <div class="kcal">{fmt_number(item.nutrients.kcal)}</div>
@@ -1909,17 +3219,17 @@ fn DetailView(ctx: Ctx) -> AnyView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Volver" on:click=move |_| ctx.screen.set(Screen::Hoy)>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=move |_| ctx.screen.set(Screen::Hoy)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
-                <div class="title">{time}</div>
+                <h1 class="title" tabindex="-1">{time}</h1>
             </header>
             {photo_view}
             <section class="detail-head">
                 <div class="label" style="color:var(--text-3);font-size:var(--t-sm)">"Restó"</div>
-                <div class="figure">
-                    <span>{fmt_debit(totals.kcal)}</span>" "
-                    <span style="font:500 var(--t-md) var(--font-ui);color:var(--text-3)">"kcal"</span>
+                <div class="figure" role="img" aria-label=format!("Restó {}", spoken_kcal(totals.kcal))>
+                    <span aria-hidden="true">{fmt_debit(totals.kcal)}</span>" "
+                    <span aria-hidden="true" style="font:500 var(--t-md) var(--font-ui);color:var(--text-3)">"kcal"</span>
                 </div>
                 <p>{detail_macros(&totals)}</p>
             </section>
@@ -1927,12 +3237,13 @@ fn DetailView(ctx: Ctx) -> AnyView {
             <div class="danger-zone">
                 <p>{format!("Borrar devuelve {} kcal a tu saldo de hoy.", fmt_number(totals.kcal))}</p>
                 <button
+                    type="button"
                     class="btn btn-danger"
                     class:loading=move || ctx.saving.get()
                     disabled=move || ctx.saving.get()
                     on:click=move |_| delete_detail_meal(ctx)
                 >
-                    <svg><use href="#i-trash"></use></svg>"Borrar esta comida"
+                    <svg aria-hidden="true" focusable="false"><use href="#i-trash"></use></svg>"Borrar esta comida"
                 </button>
             </div>
         </main>
@@ -1991,15 +3302,15 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Volver" on:click=back>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
-                <div class="title">"Ajustes"</div>
+                <h1 class="title" tabindex="-1">"Ajustes"</h1>
             </header>
             <form class="form" on:submit=move |ev| ev.prevent_default()>
                 <section class="plan-card" aria-label="Tu plan">
                     <div class="label">"Tu plan"</div>
-                    <div class="plan-card-figure">{plan_figure}<span class="unit">"kcal/día"</span></div>
+                    <div class="plan-card-figure" role="img" aria-label=move || format!("Meta diaria: {} al día", spoken_kcal(ctx.overview.with(|o| o.plan.as_ref().map(|p| p.target_kcal).unwrap_or(o.fallback_goal_kcal))))>{plan_figure}<span class="unit" aria-hidden="true">"kcal/día"</span></div>
                     <div class="plan-card-sub">{move || ctx.overview.with(plan_card_sub)}</div>
                     <div class="plan-card-actions">
                         <button type="button" class="btn btn-secondary" on:click=move |_| open_plan(ctx)>
@@ -2016,36 +3327,44 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
                         <input
                             id="key"
                             type=move || if ctx.form.with(|f| f.reveal) { "text" } else { "password" }
+                            aria-describedby="key-help"
                             prop:value=move || ctx.form.with(|f| f.api_key.clone())
                             autocomplete="off"
                             autocapitalize="off"
                             spellcheck="false"
                             on:input=key_input
                         />
-                        <button type="button" on:click=toggle_reveal>
+                        <button
+                            type="button"
+                            aria-label=move || if ctx.form.with(|f| f.reveal) { "Ocultar clave" } else { "Mostrar clave" }
+                            aria-controls="key"
+                            on:click=toggle_reveal
+                        >
                             {move || ctx.form.with(|f| if f.reveal { "Ocultar" } else { "Mostrar" })}
                         </button>
                     </div>
-                    <p class="help">"Créala en aistudio.google.com. Se guarda solo en este teléfono."</p>
+                    <p class="help" id="key-help">"Créala en aistudio.google.com. Se guarda solo en este teléfono."</p>
                 </div>
                 <div class="field" class:invalid=move || ctx.form.with(|f| f.model_error.is_some())>
                     <label for="model">"Modelo"</label>
                     <div class="input">
                         <input
                             id="model"
+                            aria-describedby="model-help"
+                            aria-invalid=move || if ctx.form.with(|f| f.model_error.is_some()) { "true" } else { "false" }
                             prop:value=move || ctx.form.with(|f| f.model.clone())
                             autocapitalize="off"
                             spellcheck="false"
                             on:input=model_input
                         />
                     </div>
-                    <p class="help">{model_help}</p>
+                    <p class="help" id="model-help" role=move || if ctx.form.with(|f| f.model_error.is_some()) { "alert" } else { "" }>{model_help}</p>
                 </div>
                 <div class="field">
-                    <label>"Actualizaciones"</label>
+                    <span class="field-label">"Actualizaciones"</span>
                     <div class="update-card">
                         <div class="update-head">
-                            <svg><use href="#i-download"></use></svg>
+                            <svg aria-hidden="true" focusable="false"><use href="#i-download"></use></svg>
                             <div>
                                 <h2>{move || version_label(&current_version())}</h2>
                                 <p>"Comprueba si hay una versión nueva publicada."</p>
@@ -2053,7 +3372,7 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
                         </div>
                         {move || ctx.settings_update_msg.get().map(|msg| view! { <p role="status">{msg}</p> })}
                         {move || ctx.settings_update_error.get().map(|msg| view! { <p class="help" role="alert" style="color:var(--danger)">{msg}</p> })}
-                        {move || ctx.update_status.get().map(|msg| view! { <p class="help" role="status">{msg}</p> })}
+                        {move || ctx.update_status.get().map(|msg| view! { <p class="help" role=move || if ctx.update_failed.get() { "alert" } else { "status" }>{msg}</p> })}
                         {move || {
                             let available = ctx
                                 .update_check
@@ -2096,9 +3415,17 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
                     </div>
                     <p class="help">"Si hay una nueva versión, sôma la descarga y abre el instalador de Android."</p>
                 </div>
+                <button type="button" class="nav-row" on:click=move |_| open_diagnostico(ctx)>
+                    <span>
+                        <strong>"Diagnóstico"</strong>
+                        <small>{move || if ctx.diag_saved.get().enabled { "Encendido" } else { "Apagado" }}</small>
+                    </span>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
             </form>
             <nav class="dock">
                 <button
+                    type="button"
                     class="btn btn-primary"
                     class:loading=move || ctx.saving.get()
                     disabled=move || ctx.saving.get()
@@ -2131,6 +3458,7 @@ fn body_input(
             .with(|f| field_error(f, field))
             .unwrap_or_else(|| help.to_string())
     };
+    let help_id = format!("{id}-help");
     view! {
         <div class="field" class:invalid=invalid>
             <label for=id>{label}</label>
@@ -2138,6 +3466,8 @@ fn body_input(
                 <input
                     id=id
                     inputmode=inputmode
+                    aria-describedby=help_id.clone()
+                    aria-invalid=move || if invalid() { "true" } else { "false" }
                     prop:value=move || ctx.body.with(|f| f.text(field))
                     on:input=on_input
                 />
@@ -2147,7 +3477,7 @@ fn body_input(
                     Some(view! { <span class="suffix">{suffix}</span> })
                 }}
             </div>
-            <p class="help" role=move || if invalid() { "alert" } else { "" }>{help_text}</p>
+            <p class="help" id=help_id role=move || if invalid() { "alert" } else { "" }>{help_text}</p>
         </div>
     }
 }
@@ -2162,8 +3492,9 @@ fn seg_button(
     view! {
         <button
             type="button"
+            role="radio"
             class:on=move || ctx.body.with(selected)
-            aria-pressed=move || if ctx.body.with(selected) { "true" } else { "false" }
+            aria-checked=move || if ctx.body.with(selected) { "true" } else { "false" }
             disabled=move || ctx.body.with(disabled)
             on:click=move |_| ctx.body.update(|f| {
                 pick(f);
@@ -2232,14 +3563,14 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Volver a Ajustes" on:click=back>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Volver a Ajustes" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
-                <div class="title">"Mi plan"</div>
+                <h1 class="title" tabindex="-1">"Mi plan"</h1>
             </header>
             <section class="balance" aria-label="Meta diaria calculada">
                 <div class="label">"Tu meta diaria"</div>
-                <div class="figure"><span>{figure}</span><span class="unit">"kcal"</span></div>
+                <div class="figure" role="img" aria-label=move || format!("Tu meta diaria: {}", spoken_kcal(ctx.overview.with(|o| o.plan.as_ref().map(|p| p.target_kcal).unwrap_or(2000.0))))><span aria-hidden="true">{figure}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                 <p class="of">{headline}</p>
             </section>
             {move || breakdown().map(|rows| view! {
@@ -2259,7 +3590,7 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                 {move || form_error(&ctx.body.get()).map(|msg| view! { <p class="help" role="alert">{msg}</p> })}
                 <div class="field">
                     <span id="sex-label" class="field-label">"Sexo"</span>
-                    <div class="seg" role="group" aria-labelledby="sex-label">
+                    <div class="seg" role="radiogroup" aria-labelledby="sex-label">
                         {seg_button(ctx, "Hombre", |f| f.sex == "male", |f| f.sex = "male".into(), |_| false)}
                         {seg_button(ctx, "Mujer", |f| f.sex == "female", |f| f.sex = "female".into(), |_| false)}
                     </div>
@@ -2291,7 +3622,7 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                 </div>
                 <div class="field">
                     <span id="goal-label" class="field-label">"Objetivo"</span>
-                    <div class="seg" role="group" aria-labelledby="goal-label">
+                    <div class="seg" role="radiogroup" aria-labelledby="goal-label">
                         {seg_button(ctx, "Perder grasa", |f| f.goal == "lose", |f| f.goal = "lose".into(), |_| false)}
                         {seg_button(ctx, "Mantener", |f| f.goal == "maintain", |f| f.goal = "maintain".into(), |_| false)}
                         {seg_button(ctx, "Ganar músculo", |f| f.goal == "gain", |f| f.goal = "gain".into(), |_| false)}
@@ -2299,7 +3630,7 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                 </div>
                 <div class="field">
                     <span id="pace-label" class="field-label">"Ritmo (kg por semana)"</span>
-                    <div class="seg" role="group" aria-labelledby="pace-label">
+                    <div class="seg" role="radiogroup" aria-labelledby="pace-label">
                         {seg_button(ctx, "0,25", |f| f.pace == 0.25, |f| f.pace = 0.25, is_maintain)}
                         {seg_button(ctx, "0,5", |f| f.pace == 0.5, |f| f.pace = 0.5, is_maintain)}
                         {seg_button(ctx, "0,75", |f| f.pace == 0.75, |f| f.pace = 0.75, is_maintain)}
@@ -2309,6 +3640,7 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
             </form>
             <nav class="dock">
                 <button
+                    type="button"
                     class="btn btn-primary"
                     class:loading=move || ctx.saving.get()
                     disabled=move || ctx.saving.get()
@@ -2356,7 +3688,7 @@ fn trend_svg(ctx: Ctx) -> AnyView {
     });
     view! {
         <div class="trend-head"><span>"Peso"</span><span>{format!("{} – {}", chart.first_date.clone().unwrap_or_default(), chart.last_date.clone().unwrap_or_default())}</span></div>
-        <svg viewBox="0 0 320 150" aria-hidden="true">
+        <svg viewBox="0 0 320 150" aria-hidden="true" focusable="false">
             {chart.ticks.iter().map(|t| view! {
                 <line x1="36" y1=format!("{:.1}", t.y) x2="300" y2=format!("{:.1}", t.y) stroke="#2E2E2E"/>
                 <text x="28" y=format!("{:.1}", t.y + 4.0) text-anchor="end">{t.label.clone()}</text>
@@ -2464,17 +3796,22 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
         ctx.body.update(|f| f.set_text(Field::Date, text));
     };
 
+    let current_label = move || {
+        ctx.overview
+            .with(|o| o.latest_measurement.as_ref().map(|m| spoken_kg(m.weight_kg)))
+            .unwrap_or_else(|| "sin mediciones".into())
+    };
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Volver a Ajustes" on:click=back>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Volver a Ajustes" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
-                <div class="title">"Progreso"</div>
+                <h1 class="title" tabindex="-1">"Progreso"</h1>
             </header>
             <section class="balance" aria-label="Peso actual">
                 <div class="label">"Peso actual"</div>
-                <div class="figure"><span>{current}</span><span class="unit">"kg"</span></div>
+                <div class="figure" role="img" aria-label=move || format!("Peso actual: {}", current_label())><span aria-hidden="true">{current}</span><span class="unit" aria-hidden="true">"kg"</span></div>
                 <p class="of">{of_line}</p>
             </section>
             <dl class="summary">
@@ -2488,11 +3825,14 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
             </div>
             <div class="ledger-head" aria-hidden="true"><span>"Mediciones"</span><span>"Peso · cintura"</span></div>
             <div class="measures">
-                {move || history().into_iter().map(|(date, meta, weight, waist)| view! {
-                    <div class="measure">
-                        <div><div class="date">{date}</div><div class="meta">{meta}</div></div>
-                        <div class="vals"><div class="weight">{weight}</div><div class="waist">{waist}</div></div>
-                    </div>
+                {move || history().into_iter().map(|(date, meta, weight, waist)| {
+                    let label = format!("{date}, {meta}: peso {weight}, {waist}");
+                    view! {
+                        <div class="measure" role="group" aria-label=label>
+                            <div><div class="date">{date}</div><div class="meta">{meta}</div></div>
+                            <div class="vals"><div class="weight">{weight}</div><div class="waist">{waist}</div></div>
+                        </div>
+                    }
                 }).collect_view()}
             </div>
             <h2 class="subhead">"Nueva medición"</h2>
@@ -2501,9 +3841,16 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
                 <div class="field" class:invalid=move || ctx.body.with(|f| field_error(f, Field::Date).is_some())>
                     <label for="m-date">"Fecha"</label>
                     <div class="input">
-                        <input id="m-date" type="date" prop:value=move || ctx.body.with(|f| f.date.clone()) on:input=on_date/>
+                        <input
+                            id="m-date"
+                            type="date"
+                            aria-describedby="m-date-help"
+                            aria-invalid=move || if ctx.body.with(|f| field_error(f, Field::Date).is_some()) { "true" } else { "false" }
+                            prop:value=move || ctx.body.with(|f| f.date.clone())
+                            on:input=on_date
+                        />
                     </div>
-                    <p class="help">{move || ctx.body.with(|f| field_error(f, Field::Date)).unwrap_or_default()}</p>
+                    <p class="help" id="m-date-help" role=move || if ctx.body.with(|f| field_error(f, Field::Date).is_some()) { "alert" } else { "" }>{move || ctx.body.with(|f| field_error(f, Field::Date)).unwrap_or_default()}</p>
                 </div>
                 <div class="field-grid">
                     {body_input(ctx, Field::Weight, "m-weight", "Peso", "", "decimal", "kg")}
@@ -2516,6 +3863,7 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
             </form>
             <nav class="dock">
                 <button
+                    type="button"
                     class="btn btn-primary"
                     class:loading=move || ctx.saving.get()
                     disabled=move || ctx.saving.get()
@@ -2526,6 +3874,25 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
             </nav>
         </main>
     }
+}
+
+fn routine_last_kg(ctx: Ctx, day_index: u8, name: &str) -> Option<f64> {
+    ctx.routine_log.with(|dto| {
+        dto.as_ref().and_then(|dto| {
+            let entries: Vec<(u8, &str, Option<f64>)> = dto
+                .last_loads
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.day_index,
+                        entry.normalized_name.as_str(),
+                        entry.last.as_ref().map(|last| last.kg),
+                    )
+                })
+                .collect();
+            last_load_kg_for(&entries, day_index, name)
+        })
+    })
 }
 
 fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging: bool) -> AnyView {
@@ -2541,6 +3908,11 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
             });
             let dose_line = exercise_dose_line(exercise.sets, &exercise.reps);
             let name = exercise.name.clone();
+            let summary_name = exercise.name.clone();
+            let summary_name_label = exercise.name.clone();
+            let summary_sets = exercise.sets;
+            let summary_reps = exercise.reps.clone();
+            let summary_rest = exercise.rest_seconds;
             let log_view = if logging {
                 let set_count = exercise_set_count(&dose_line);
                 let key = ExerciseLogKey {
@@ -2552,6 +3924,7 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
                         let key_done = key.clone();
                         let key_pressed = key.clone();
                         let key_click = key.clone();
+                        let key_label = key.clone();
                         let name_click = name.clone();
                         let done = move || {
                             ctx.routine_edits.with(|edits| {
@@ -2560,7 +3933,7 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
                                     .is_some_and(|edit| set_chip_done(edit.sets_mask, index))
                             })
                         };
-                        let pressed = move || {
+                        let checked = move || {
                             if ctx.routine_edits.with(|edits| {
                                 edits
                                     .get(&key_pressed)
@@ -2571,12 +3944,26 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
                                 "false"
                             }
                         };
+                        let label = move || {
+                            let done = ctx.routine_edits.with(|edits| {
+                                edits
+                                    .get(&key_label)
+                                    .is_some_and(|edit| set_chip_done(edit.sets_mask, index))
+                            });
+                            format!(
+                                "Serie {} de {}, {}",
+                                index + 1,
+                                set_count,
+                                if done { "hecha" } else { "pendiente" }
+                            )
+                        };
                         view! {
                             <button
                                 type="button"
+                                role="checkbox"
                                 class:done=done
-                                aria-pressed=pressed
-                                aria-label=format!("Serie {}", index + 1)
+                                aria-checked=checked
+                                aria-label=label
                                 on:click=move |_| {
                                     toggle_exercise_set(
                                         ctx,
@@ -2596,6 +3983,7 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
                 let key_value = key.clone();
                 let key_input = key.clone();
                 let key_error = key.clone();
+                let key_invalid = key.clone();
                 let name_input = name.clone();
                 let name_last = name.clone();
                 let setchips = if set_count > 0 {
@@ -2620,6 +4008,15 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
                             <input
                                 inputmode="decimal"
                                 placeholder="0"
+                                aria-label=format!("Peso en kilos de {name_input}")
+                                aria-invalid=move || {
+                                    let has_error = ctx.routine_edits.with(|edits| {
+                                        edits
+                                            .get(&key_invalid)
+                                            .is_some_and(|edit| edit.error.is_some())
+                                    });
+                                    if has_error { "true" } else { "false" }
+                                }
                                 prop:value=move || {
                                     ctx.routine_edits.with(|edits| {
                                         edits
@@ -2643,22 +4040,7 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
                         </label>
                         <span class="last">
                             {move || {
-                                let kg = ctx.routine_log.with(|dto| {
-                                    dto.as_ref().and_then(|dto| {
-                                        let entries: Vec<(u8, &str, Option<f64>)> = dto
-                                            .last_loads
-                                            .iter()
-                                            .map(|entry| {
-                                                (
-                                                    entry.day_index,
-                                                    entry.normalized_name.as_str(),
-                                                    entry.last.as_ref().map(|last| last.kg),
-                                                )
-                                            })
-                                            .collect();
-                                        last_load_kg_for(&entries, day_index, &name_last)
-                                    })
-                                });
+                                let kg = routine_last_kg(ctx, day_index, &name_last);
                                 exercise_last_line(kg)
                             }}
                         </span>
@@ -2679,8 +4061,18 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
             } else {
                 None
             };
+            let summary_label = move || {
+                let last = routine_last_kg(ctx, day_index, &summary_name);
+                exercise_reading(
+                    &summary_name_label,
+                    summary_sets,
+                    &summary_reps,
+                    summary_rest,
+                    last,
+                )
+            };
             view! {
-                <div class="exercise">
+                <div class="exercise" role="group" aria-label=summary_label>
                     <div class="info">
                         <div class="name">{exercise.name.clone()}</div>
                         {notes}
@@ -2695,7 +4087,7 @@ fn routine_day_view(ctx: Ctx, day_index: u8, day: bridge::RoutineDayDto, logging
         })
         .collect_view();
     view! {
-        <section class="routine-day">
+        <section class="routine-day" role="tabpanel" id="routine-day-panel" aria-labelledby=format!("routine-tab-{day_index}")>
             <div class="day-head">
                 <div class="day-label">{day.label}</div>
                 <h2>{day.focus}</h2>
@@ -2733,10 +4125,14 @@ fn routine_tabs_view(
                 .map(|index| {
                     let is_today = routine_day_is_today(days_per_week, &today, index);
                     let sublabel = routine_day_sublabel(days_per_week, &today, index);
+                    let tab_label = routine_tab_reading(days_per_week, &today, index);
                     view! {
                         <button
                             type="button"
                             role="tab"
+                            id=format!("routine-tab-{index}")
+                            aria-controls="routine-day-panel"
+                            aria-label=tab_label
                             class:on=move || ctx.routine_day_tab.get() == index
                             aria-selected=move || if ctx.routine_day_tab.get() == index { "true" } else { "false" }
                             on:click=move |_| {
@@ -2813,7 +4209,6 @@ fn routine_body(ctx: Ctx, record: Option<RoutineRecordDto>) -> AnyView {
             <a
                 class="routine-stats"
                 href="#plan"
-                aria-label="Tus datos de Mi plan"
                 on:click=move |ev| {
                     ev.prevent_default();
                     open_plan(ctx);
@@ -2822,13 +4217,14 @@ fn routine_body(ctx: Ctx, record: Option<RoutineRecordDto>) -> AnyView {
                 <div><span>"Objetivo"</span><b>{stats.goal}</b></div>
                 <div><span>"Peso"</span><b>{stats.weight}</b></div>
                 <div><span>"Ritmo"</span><b>{stats.pace}</b></div>
+                <span class="visually-hidden">"Editar mi plan"</span>
             </a>
         }
     };
     content.push(
         view! {
             <section class="routine-head" aria-label="Tu rutina">
-                <h1>{routine.name.clone()}</h1>
+                <h1 tabindex="-1">{routine.name.clone()}</h1>
                 <p class="routine-summary">{routine.summary.clone()}</p>
                 {stats}
                 <div class="routine-meta">
@@ -2909,7 +4305,7 @@ fn routine_draft_screen(ctx: Ctx, draft: RoutineDraft) -> AnyView {
             let message = routine_error_message(&err.kind, &err.message);
             view! {
                 <div class="notice" role="alert">
-                    <svg><use href="#i-alert"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
                     <div>
                         <h2>{ROUTINE_FAILED_TITLE}</h2>
                         <p>{message}</p>
@@ -2922,17 +4318,18 @@ fn routine_draft_screen(ctx: Ctx, draft: RoutineDraft) -> AnyView {
         <main class="screen">
             <header class="topbar sub">
                 <button
+                    type="button"
                     class="icon-btn"
                     aria-label="Volver a la rutina actual"
                     on:click=move |_| discard_routine_draft(ctx)
                 >
-                    <svg><use href="#i-back"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
                 <div class="title">{ROUTINE_DRAFT_TITLE}</div>
             </header>
             <section class="routine-head" aria-label="Rutina nueva">
                 <div class="label">{ROUTINE_DRAFT_LABEL}</div>
-                <h1>{routine.name.clone()}</h1>
+                <h1 tabindex="-1">{routine.name.clone()}</h1>
                 <p class="routine-summary">{routine.summary.clone()}</p>
                 <div class="routine-meta">{draft_meta}</div>
             </section>
@@ -2981,20 +4378,20 @@ fn routine_screen(ctx: Ctx) -> AnyView {
         return view! {
             <main class="screen">
                 <header class="topbar sub">
-                    <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
-                        <svg><use href="#i-back"></use></svg>
+                    <button type="button" class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                     </button>
-                    <div class="title">{ROUTINE_TITLE}</div>
+                    <h1 class="title" tabindex="-1">{ROUTINE_TITLE}</h1>
                 </header>
                 <div class="notice" role="alert">
-                    <svg><use href="#i-alert"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
                     <div>
                         <h2>"No pude cargar tu rutina"</h2>
                         <p>{message}</p>
                     </div>
                 </div>
                 <nav class="dock">
-                    <button class="btn btn-primary" on:click=move |_| open_routine(ctx)>
+                    <button type="button" class="btn btn-primary" on:click=move |_| open_routine(ctx)>
                         {ROUTINE_RETRY_LABEL}
                     </button>
                 </nav>
@@ -3007,10 +4404,10 @@ fn routine_screen(ctx: Ctx) -> AnyView {
         return view! {
             <main class="screen">
                 <header class="topbar sub">
-                    <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
-                        <svg><use href="#i-back"></use></svg>
+                    <button type="button" class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                     </button>
-                    <div class="title">{ROUTINE_TITLE}</div>
+                    <h1 class="title" tabindex="-1">{ROUTINE_TITLE}</h1>
                 </header>
                 <div class="status" role="status">
                     <h2>"Cargando tu rutina…"</h2>
@@ -3043,20 +4440,20 @@ fn routine_screen(ctx: Ctx) -> AnyView {
         return view! {
             <main class="screen">
                 <header class="topbar sub">
-                    <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
-                        <svg><use href="#i-back"></use></svg>
+                    <button type="button" class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                     </button>
-                    <div class="title">{ROUTINE_TITLE}</div>
+                    <h1 class="title" tabindex="-1">{ROUTINE_TITLE}</h1>
                 </header>
                 <div class="notice" role="status">
-                    <svg><use href=icon></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href=icon></use></svg>
                     <div>
                         <h2>{title}</h2>
                         <p>{body}</p>
                     </div>
                 </div>
                 <nav class="dock">
-                    <button class="btn btn-primary" on:click=move |_| match guard {
+                    <button type="button" class="btn btn-primary" on:click=move |_| match guard {
                         RoutineGuard::MissingKey => open_settings(ctx),
                         _ => open_plan(ctx),
                     }>
@@ -3088,7 +4485,7 @@ fn routine_screen(ctx: Ctx) -> AnyView {
             let kind = err.kind.clone();
             view! {
                 <div class="notice" role="alert">
-                    <svg><use href="#i-alert"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
                     <div>
                         <h2>{ROUTINE_FAILED_TITLE}</h2>
                         <p>{message}</p>
@@ -3137,17 +4534,24 @@ fn routine_screen(ctx: Ctx) -> AnyView {
             view! { <p class="pending" role="status">{ROUTINE_PENDING_COPY}</p> }.into_any()
         })
     };
+    let has_record = ctx
+        .routine_state
+        .with(|s| s.as_ref().and_then(|st| st.record.as_ref()).is_some());
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Volver a Hoy" on:click=back>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Volver a Hoy" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
-                <div class="title">{ROUTINE_TITLE}</div>
+                {if has_record {
+                    view! { <div class="title">{ROUTINE_TITLE}</div> }.into_any()
+                } else {
+                    view! { <h1 class="title" tabindex="-1">{ROUTINE_TITLE}</h1> }.into_any()
+                }}
             </header>
             {move || ctx.routine_state.with(|s| s.as_ref().and_then(|st| st.corrupt_message.clone())).map(|message| view! {
                 <div class="notice" role="alert">
-                    <svg><use href="#i-alert"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
                     <div>
                         <h2>{ROUTINE_CORRUPT_TITLE}</h2>
                         <p>{message}</p>
@@ -3161,14 +4565,15 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                     <p class="help" role="alert" style="color:var(--danger)">{message}</p>
                 })}
                 <div class="field">
-                    <label id="r-days-label">"Días por semana"</label>
-                    <div class="seg" role="group" aria-labelledby="r-days-label">
+                    <span id="r-days-label" class="field-label">"Días por semana"</span>
+                    <div class="seg" role="radiogroup" aria-labelledby="r-days-label">
                         {(2..=6u8)
                             .map(|days| view! {
                                 <button
                                     type="button"
+                                    role="radio"
                                     class:on=move || ctx.routine_form.with(|f| f.days_per_week == days)
-                                    aria-pressed=move || if ctx.routine_form.with(|f| f.days_per_week == days) { "true" } else { "false" }
+                                    aria-checked=move || if ctx.routine_form.with(|f| f.days_per_week == days) { "true" } else { "false" }
                                     on:click=move |_| ctx.routine_form.update(|f| {
                                         f.days_per_week = days;
                                         f.error = None;
@@ -3181,8 +4586,8 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                     </div>
                 </div>
                 <div class="field">
-                    <label id="r-level-label">"Nivel"</label>
-                    <div class="seg" role="group" aria-labelledby="r-level-label">
+                    <span id="r-level-label" class="field-label">"Nivel"</span>
+                    <div class="seg" role="radiogroup" aria-labelledby="r-level-label">
                         {["beginner", "intermediate", "advanced"]
                             .into_iter()
                             .map(|value| {
@@ -3190,8 +4595,9 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                                 view! {
                                 <button
                                     type="button"
+                                    role="radio"
                                     class:on=move || ctx.routine_form.with(|f| f.level == value)
-                                    aria-pressed=move || if ctx.routine_form.with(|f| f.level == value) { "true" } else { "false" }
+                                    aria-checked=move || if ctx.routine_form.with(|f| f.level == value) { "true" } else { "false" }
                                     on:click=move |_| ctx.routine_form.update(|f| {
                                         f.level = value.to_string();
                                         f.error = None;
@@ -3205,15 +4611,16 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                     </div>
                 </div>
                 <div class="field">
-                    <label id="r-duration-label">"Duración por sesión"</label>
-                    <div class="seg" role="group" aria-labelledby="r-duration-label">
+                    <span id="r-duration-label" class="field-label">"Duración por sesión"</span>
+                    <div class="seg" role="radiogroup" aria-labelledby="r-duration-label">
                         {[30u16, 45, 60, 75]
                             .into_iter()
                             .map(|minutes| view! {
                                 <button
                                     type="button"
+                                    role="radio"
                                     class:on=move || ctx.routine_form.with(|f| f.session_minutes == minutes)
-                                    aria-pressed=move || if ctx.routine_form.with(|f| f.session_minutes == minutes) { "true" } else { "false" }
+                                    aria-checked=move || if ctx.routine_form.with(|f| f.session_minutes == minutes) { "true" } else { "false" }
                                     on:click=move |_| ctx.routine_form.update(|f| {
                                         f.session_minutes = minutes;
                                         f.error = None;
@@ -3235,7 +4642,7 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                                 </option>
                             }).collect_view()}
                         </select>
-                        <svg class="chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                        <svg class="chev" aria-hidden="true" focusable="false"><use href="#i-chevron"></use></svg>
                     </div>
                 </div>
                 <div class="field">
@@ -3244,11 +4651,12 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                         id="r-limits"
                         class="textarea"
                         rows="3"
+                        aria-describedby="r-limits-help"
                         placeholder="Opcional: molestias o lesiones que deba respetar."
                         prop:value=move || ctx.routine_form.with(|f| f.limitations.clone())
                         on:input=limits_input
                     ></textarea>
-                    <p class="help">"La rutina se adapta a lo que escribas aquí."</p>
+                    <p class="help" id="r-limits-help">"La rutina se adapta a lo que escribas aquí."</p>
                 </div>
             </form>
             {routine_error_view}
@@ -3795,6 +5203,7 @@ fn handle_detected_raw(
             ctx.bc_torch.set(false);
             ctx.bc_torch_available.set(false);
             vibrate_short();
+            announce(ctx, SCANNER_CODE_DETECTED_ANNOUNCEMENT);
             start_lookup(ctx, code);
             true
         }
@@ -3925,20 +5334,38 @@ fn apply_lookup_dto(ctx: Ctx, dto: BarcodeLookupDto) {
         ctx.bc_grams_text.set(fmt_plain(BARCODE_DEFAULT_GRAMS));
     }
     ctx.bc_code.set(barcode);
+    let found_announcement = dto.product.as_ref().map(|p| {
+        product_found_announcement(&p.name, p.per_100g.map(|n| n.kcal).unwrap_or(0.0))
+    });
     ctx.bc_lookup.set(Some(dto));
     ctx.bc_error.set(None);
     match status.as_str() {
         "found" => {
             ctx.bc_label_partial.set(false);
             ctx.screen.set(Screen::Producto);
+            if let Some(message) = found_announcement {
+                announce(ctx, message);
+            }
         }
-        "without_nutrition" | "not_found" => ctx.screen.set(Screen::ProductoSinDatos),
+        "without_nutrition" | "not_found" => {
+            ctx.screen.set(Screen::ProductoSinDatos);
+            announce(
+                ctx,
+                if status == "not_found" {
+                    PRODUCT_NOT_FOUND_TITLE
+                } else {
+                    PRODUCT_WITHOUT_NUTRITION_TITLE
+                },
+            );
+        }
         _ => {
+            let message = "El servicio de productos respondió algo que no pude entender.";
             ctx.bc_error.set(Some(AnalyzeErrorDto {
                 kind: "lookup".into(),
-                message: "El servicio de productos respondió algo que no pude entender.".into(),
+                message: message.into(),
             }));
             ctx.screen.set(Screen::Buscando);
+            announce(ctx, message);
         }
     }
 }
@@ -3962,10 +5389,14 @@ fn start_lookup(ctx: Ctx, code: String) {
         ctx.bc_busy.set(false);
         match outcome {
             Ok(dto) => apply_lookup_dto(ctx, dto),
-            Err(raw) => ctx.bc_error.set(Some(AnalyzeErrorDto {
-                kind: "lookup".into(),
-                message: lookup_error_message(&raw),
-            })),
+            Err(raw) => {
+                let message = lookup_error_message(&raw);
+                ctx.bc_error.set(Some(AnalyzeErrorDto {
+                    kind: "lookup".into(),
+                    message: message.clone(),
+                }));
+                announce(ctx, message);
+            }
         }
     });
 }
@@ -4007,11 +5438,18 @@ fn start_barcode_photo_decode(ctx: Ctx, data_url: String) {
         ctx.bc_busy.set(false);
         match outcome {
             Ok(raw_code) => match validate_barcode_input(&raw_code) {
-                Ok(code) => start_lookup(ctx, code),
-                Err(_) => ctx.bc_error.set(Some(AnalyzeErrorDto {
-                    kind: "invalidBarcode".into(),
-                    message: decode_error_message("invalidBarcode", ""),
-                })),
+                Ok(code) => {
+                    announce(ctx, SCANNER_CODE_DETECTED_ANNOUNCEMENT);
+                    start_lookup(ctx, code);
+                }
+                Err(_) => {
+                    let message = decode_error_message("invalidBarcode", "");
+                    ctx.bc_error.set(Some(AnalyzeErrorDto {
+                        kind: "invalidBarcode".into(),
+                        message: message.clone(),
+                    }));
+                    announce(ctx, message);
+                }
             },
             Err(err) => ctx.bc_error.set(Some(AnalyzeErrorDto {
                 message: decode_error_message(&err.kind, &err.message),
@@ -4259,6 +5697,13 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
         stop_live_scan(ctx);
         SCAN_VIDEO.with(|cell| *cell.borrow_mut() = None);
     });
+    Effect::new(move |_| {
+        match ctx.bc_live.get() {
+            ScannerState::Live => announce(ctx, SCANNER_CAMERA_OPEN_ANNOUNCEMENT),
+            ScannerState::Failed(reason) => announce(ctx, scanner_failure_message(reason)),
+            _ => {}
+        }
+    });
     let live_state = move || ctx.bc_live.get();
     let is_live = move || live_state() == ScannerState::Live;
     let failure = move || match live_state() {
@@ -4268,14 +5713,15 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_barcode_flow(ctx)>
-                    <svg><use href="#i-close"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_barcode_flow(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <div class="title">{BARCODE_SCAN_TITLE}</div>
+                <h1 class="title" tabindex="-1">{BARCODE_SCAN_TITLE}</h1>
             </header>
             <div
                 class="viewfinder"
                 class:live=is_live
+                role="group"
                 aria-label=move || if is_live() { "Vista de la cámara" } else { "Guía para enfocar el código de barras" }
             >
                 <video
@@ -4285,8 +5731,9 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
                     autoplay=true
                     playsinline=true
                     muted=true
+                    aria-hidden="true"
                 ></video>
-                <div class="frame">
+                <div class="frame" aria-hidden="true">
                     <i></i><i></i><i></i><i></i>
                     <div class="beam" class:live=is_live></div>
                 </div>
@@ -4304,11 +5751,11 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
                 })}
             </div>
             {move || failure().map(|reason| view! {
-                <p class="hint" role="status">{scanner_failure_message(reason)}</p>
+                <p class="hint" role="alert">{scanner_failure_message(reason)}</p>
             })}
             {move || ctx.bc_error.get().map(|err| view! {
                 <div class="notice" role="alert">
-                    <svg><use href="#i-alert"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
                     <div>
                         <h2>"No pude leer el código"</h2>
                         <p>{err.message}</p>
@@ -4332,7 +5779,7 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
                     disabled=move || ctx.bc_busy.get()
                     on:click=open_camera
                 >
-                    <svg><use href="#i-camera"></use></svg>{BARCODE_PHOTO_LABEL}
+                    <svg aria-hidden="true" focusable="false"><use href="#i-camera"></use></svg>{BARCODE_PHOTO_LABEL}
                 </button>
                 <button
                     class="btn btn-secondary"
@@ -4348,6 +5795,7 @@ fn ScanView(ctx: Ctx) -> impl IntoView {
                 accept="image/*"
                 capture="environment"
                 class="visually-hidden"
+                aria-label="Elegir foto del código de barras"
                 node_ref=camera_input
                 on:change=on_camera
             />
@@ -4378,10 +5826,10 @@ fn ManualCodeView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Volver" on:click=move |_| ctx.screen.set(Screen::Escanear)>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=move |_| ctx.screen.set(Screen::Escanear)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
-                <div class="title">{BARCODE_NUMBER_TITLE}</div>
+                <h1 class="title" tabindex="-1">{BARCODE_NUMBER_TITLE}</h1>
             </header>
             <form class="form" on:submit=move |ev| ev.prevent_default()>
                 <div class="field" class:invalid=invalid>
@@ -4392,11 +5840,13 @@ fn ManualCodeView(ctx: Ctx) -> impl IntoView {
                             inputmode="numeric"
                             autocomplete="off"
                             placeholder="7702004003508"
+                            aria-describedby="bc-help"
+                            aria-invalid=move || if invalid() { "true" } else { "false" }
                             prop:value=move || ctx.bc_number.get()
                             on:input=on_input
                         />
                     </div>
-                    <p class="help" role=move || if invalid() { "alert" } else { "" }>{help}</p>
+                    <p class="help" id="bc-help" role=move || if invalid() { "alert" } else { "" }>{help}</p>
                 </div>
             </form>
             <nav class="dock">
@@ -4419,10 +5869,10 @@ fn SearchingView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_barcode_flow(ctx)>
-                    <svg><use href="#i-close"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_barcode_flow(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <div class="title">{BARCODE_SEARCHING_TITLE}</div>
+                <h1 class="title" tabindex="-1">{BARCODE_SEARCHING_TITLE}</h1>
             </header>
             <div class="status" role="status" aria-live="polite">
                 <div class="code-chip">{move || ctx.bc_code.get()}</div>
@@ -4431,7 +5881,7 @@ fn SearchingView(ctx: Ctx) -> impl IntoView {
             </div>
             {move || ctx.bc_error.get().map(|err| view! {
                 <div class="notice" role="alert">
-                    <svg><use href="#i-alert"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
                     <div>
                         <h2>"No pude buscar el producto"</h2>
                         <p>{err.message}</p>
@@ -4439,12 +5889,12 @@ fn SearchingView(ctx: Ctx) -> impl IntoView {
                 </div>
             })}
             {move || if ctx.bc_error.get().is_none() {
-                Some(view! { <div class="skeleton"><i></i><i></i></div> })
+                Some(view! { <div class="skeleton" aria-hidden="true"><i></i><i></i></div> })
             } else {
                 None
             }}
             {move || if ctx.bc_error.get().is_none() {
-                Some(view! { <div class="skeleton"><i style="width:60%"></i><i></i></div> })
+                Some(view! { <div class="skeleton" aria-hidden="true"><i style="width:60%"></i><i></i></div> })
             } else {
                 None
             }}
@@ -4471,13 +5921,46 @@ fn SearchingView(ctx: Ctx) -> impl IntoView {
 #[component]
 fn ProductView(ctx: Ctx) -> AnyView {
     let Some(lookup) = ctx.bc_lookup.get_untracked() else {
-        return view! { <main class="screen"></main> }.into_any();
+        return view! {
+            <main class="screen">
+                <h1 class="visually-hidden" tabindex="-1">"Producto"</h1>
+                <header class="topbar sub">
+                    <button type="button" class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                    </button>
+                    <div class="title">"Producto"</div>
+                </header>
+            </main>
+        }
+        .into_any();
     };
     let Some(product) = lookup.product else {
-        return view! { <main class="screen"></main> }.into_any();
+        return view! {
+            <main class="screen">
+                <h1 class="visually-hidden" tabindex="-1">"Producto"</h1>
+                <header class="topbar sub">
+                    <button type="button" class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                    </button>
+                    <div class="title">"Producto"</div>
+                </header>
+            </main>
+        }
+        .into_any();
     };
     let Some(per_100g) = product.per_100g else {
-        return view! { <main class="screen"></main> }.into_any();
+        return view! {
+            <main class="screen">
+                <h1 class="visually-hidden" tabindex="-1">"Producto"</h1>
+                <header class="topbar sub">
+                    <button type="button" class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                    </button>
+                    <div class="title">"Producto"</div>
+                </header>
+            </main>
+        }
+        .into_any();
     };
     let nutrients = Nutrients::from(per_100g);
     let options = quantity_options(product.serving_g, product.package_g);
@@ -4506,6 +5989,7 @@ fn ProductView(ctx: Ctx) -> AnyView {
     let can_save = move || amount_error().is_none();
     let product_image = product.image_data_url.clone().filter(|src| !src.trim().is_empty());
     let product_name = product.name.clone();
+    let product_grams_label = format!("Gramos comidos de {product_name}");
     let product_brand = product.brand.clone().filter(|b| !b.trim().is_empty());
     let product_code = product.barcode.clone();
     let head_view = if let Some(src) = product_image {
@@ -4514,7 +5998,7 @@ fn ProductView(ctx: Ctx) -> AnyView {
                 <div class="code-chip">{product_code}</div>
                 <img class="product-photo" src=src alt="Foto del producto" />
                 <div>
-                    <h1>{product_name}</h1>
+                    <h1 tabindex="-1">{product_name}</h1>
                     {product_brand.map(|brand| view! {
                         <p class="brand">{brand}</p>
                     })}
@@ -4530,7 +6014,7 @@ fn ProductView(ctx: Ctx) -> AnyView {
         view! {
             <section class="product-head">
                 <div class="code-chip">{product_code}</div>
-                <h1>{product_name}</h1>
+                <h1 tabindex="-1">{product_name}</h1>
                 {product_brand.map(|brand| view! {
                     <p class="brand">{brand}</p>
                 })}
@@ -4546,15 +6030,15 @@ fn ProductView(ctx: Ctx) -> AnyView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
                 <div class="title">"Producto"</div>
             </header>
             {head_view}
             <div class="field amount">
-                <label id="am-label">"¿Cuánto comiste?"</label>
-                <div class="seg" role="group" aria-labelledby="am-label">
+                <span id="am-label" class="field-label">"¿Cuánto comiste?"</span>
+                <div class="seg" role="radiogroup" aria-labelledby="am-label">
                     {options.into_iter().map(|option| {
                         let label = option.label;
                         let choice = option.choice;
@@ -4562,8 +6046,9 @@ fn ProductView(ctx: Ctx) -> AnyView {
                         view! {
                             <button
                                 type="button"
+                                role="radio"
                                 class:on=move || ctx.bc_choice.get() == choice
-                                aria-pressed=move || if ctx.bc_choice.get() == choice { "true" } else { "false" }
+                                aria-checked=move || if ctx.bc_choice.get() == choice { "true" } else { "false" }
                                 on:click=move |_| {
                                     ctx.bc_choice.set(choice);
                                     ctx.bc_grams_text.set(fmt_plain(grams));
@@ -4576,9 +6061,12 @@ fn ProductView(ctx: Ctx) -> AnyView {
                 </div>
                 <div class="grams-row">
                     <label class="grams">
-                        <span class="visually-hidden">"Gramos comidos"</span>
+                        <span class="visually-hidden">{product_grams_label.clone()}</span>
                         <input
                             inputmode="decimal"
+                            aria-label=product_grams_label.clone()
+                            aria-describedby="bc-amount-help"
+                            aria-invalid=move || if amount_error().is_some() { "true" } else { "false" }
                             prop:value=move || ctx.bc_grams_text.get()
                             on:input=on_grams_input
                         />
@@ -4587,16 +6075,16 @@ fn ProductView(ctx: Ctx) -> AnyView {
                     {package_note.map(|note| view! { <span class="grams-note">{note}</span> })}
                 </div>
                 {move || amount_error().map(|msg| view! {
-                    <p class="help" role="alert" style="color:var(--danger)">{msg}</p>
+                    <p class="help" id="bc-amount-help" role="alert" style="color:var(--danger)">{msg}</p>
                 })}
             </div>
             <dl class="summary">
                 <div><dt>"Resta"</dt><dd class="debit-total">{move || fmt_debit(debit())}</dd></div>
                 <div>
                     <dt>"Te quedarán"</dt>
-                    <dd class="after-total">
-                        <span>{move || fmt_number(after())}</span>" "
-                        <span style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">"kcal"</span>
+                    <dd class="after-total" role="img" aria-label=move || spoken_kcal(after())>
+                        <span aria-hidden="true">{move || fmt_number(after())}</span>" "
+                        <span aria-hidden="true" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">"kcal"</span>
                     </dd>
                 </div>
             </dl>
@@ -4623,7 +6111,7 @@ fn ProductView(ctx: Ctx) -> AnyView {
                     disabled=move || !can_save()
                     on:click=move |_| review_barcode_product(ctx)
                 >
-                    <svg><use href="#i-check"></use></svg>{PRODUCT_REVIEW_LABEL}
+                    <svg aria-hidden="true" focusable="false"><use href="#i-check"></use></svg>{PRODUCT_REVIEW_LABEL}
                 </button>
             </nav>
         </main>
@@ -4663,11 +6151,16 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
-                    <svg><use href="#i-back"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Escanear otro" on:click=move |_| open_scan(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
                 <div class="title">"Producto"</div>
             </header>
+            {if product.is_none() {
+                Some(view! { <h1 class="visually-hidden" tabindex="-1">"Producto"</h1> })
+            } else {
+                None
+            }}
             {if let Some(src) = product_image {
                 view! {
                     <section class="product-head with-photo">
@@ -4675,7 +6168,7 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
                         <img class="product-photo" src=src alt="Foto del producto" />
                         {product.as_ref().map(|p| view! {
                             <div>
-                                <h1>{p.name.clone()}</h1>
+                                <h1 tabindex="-1">{p.name.clone()}</h1>
                                 {p.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
                                     <p class="brand">{brand}</p>
                                 })}
@@ -4689,7 +6182,7 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
                     <section class="product-head">
                         <div class="code-chip">{code.clone()}</div>
                         {product.as_ref().map(|p| view! {
-                            <h1>{p.name.clone()}</h1>
+                            <h1 tabindex="-1">{p.name.clone()}</h1>
                             {p.brand.clone().filter(|b| !b.trim().is_empty()).map(|brand| view! {
                                 <p class="brand">{brand}</p>
                             })}
@@ -4699,7 +6192,7 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
                 .into_any()
             }}
             <div class="notice" role="status">
-                <svg><use href="#i-alert"></use></svg>
+                <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
                 <div>
                     <h2>{title}</h2>
                     <p>{body}</p>
@@ -4713,7 +6206,7 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
                     disabled=move || ctx.bc_busy.get()
                     on:click=open_label
                 >
-                    <svg><use href="#i-camera"></use></svg>{PRODUCT_LABEL_READ_LABEL}
+                    <svg aria-hidden="true" focusable="false"><use href="#i-camera"></use></svg>{PRODUCT_LABEL_READ_LABEL}
                 </button>
                 <button
                     class="btn btn-secondary"
@@ -4728,6 +6221,7 @@ fn ProductMissingView(ctx: Ctx) -> impl IntoView {
                 accept="image/*"
                 capture="environment"
                 class="visually-hidden"
+                aria-label="Elegir foto de la etiqueta nutricional"
                 node_ref=label_input
                 on:change=on_label
             />
@@ -4753,10 +6247,10 @@ fn LabelReadingView(ctx: Ctx) -> impl IntoView {
     view! {
         <main class="screen">
             <header class="topbar sub">
-                <button class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_label_reading(ctx)>
-                    <svg><use href="#i-close"></use></svg>
+                <button type="button" class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_label_reading(ctx)>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <div class="title">{LABEL_SCREEN_TITLE}</div>
+                <h1 class="title" tabindex="-1">{LABEL_SCREEN_TITLE}</h1>
             </header>
             {photo_view}
             <div class="status" role="status" aria-live="polite">
@@ -4767,7 +6261,7 @@ fn LabelReadingView(ctx: Ctx) -> impl IntoView {
                 let copy = label_error_copy(&err.kind);
                 view! {
                     <div class="notice" role="alert">
-                        <svg><use href=copy.icon></use></svg>
+                        <svg aria-hidden="true" focusable="false"><use href=copy.icon></use></svg>
                         <div>
                             <h2>{copy.title}</h2>
                             <p>{copy.body}</p>
@@ -4863,6 +6357,7 @@ fn manual_input(
     };
     let error = move || ctx.bc_manual.with(|f| manual_field_error(&f.errors, field));
     let invalid = move || error().is_some();
+    let help_id = format!("{id}-help");
     view! {
         <div class="field" class:invalid=invalid>
             <label for=id>{label}</label>
@@ -4870,6 +6365,8 @@ fn manual_input(
                 <input
                     id=id
                     aria-label=label
+                    aria-describedby=help_id.clone()
+                    aria-invalid=move || if invalid() { "true" } else { "false" }
                     inputmode=inputmode
                     prop:value=get_text
                     on:input=on_input
@@ -4881,7 +6378,7 @@ fn manual_input(
                 if message.is_some() || !help.is_empty() {
                     let text = message.unwrap_or_else(|| help.to_string());
                     Some(view! {
-                        <p class="help" role=move || if invalid() { "alert" } else { "" }>{text}</p>
+                        <p class="help" id=help_id.clone() role=move || if invalid() { "alert" } else { "" }>{text}</p>
                     })
                 } else {
                     None
@@ -4939,6 +6436,7 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
         <main class="screen">
             <header class="topbar sub">
                 <button
+                    type="button"
                     class="icon-btn"
                     aria-label="Volver"
                     on:click=move |_| {
@@ -4947,9 +6445,9 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
                         ctx.screen.set(back);
                     }
                 >
-                    <svg><use href="#i-back"></use></svg>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
-                <div class="title">{MANUAL_TITLE}</div>
+                <h1 class="title" tabindex="-1">{MANUAL_TITLE}</h1>
             </header>
             {move || if ctx.bc_label_partial.get() {
                 Some(view! {
@@ -4987,11 +6485,14 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
                     "g",
                 )}
                 <div class="field" class:invalid=macro_invalid>
-                    <label for="ps">"Proteína, carbohidratos y grasa (opcional)"</label>
-                    <div class="trio">
+                    <span id="ps-label" class="field-label">"Proteína, carbohidratos y grasa (opcional)"</span>
+                    <div class="trio" role="group" aria-labelledby="ps-label" aria-describedby="ps-help">
                         <div class="input">
                             <input
+                                id="p-protein"
                                 aria-label="Proteína"
+                                aria-describedby="ps-help"
+                                aria-invalid=move || if macro_invalid() { "true" } else { "false" }
                                 inputmode="decimal"
                                 placeholder="P"
                                 prop:value=move || ctx.bc_manual.with(|f| f.protein.clone())
@@ -5001,7 +6502,10 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
                         </div>
                         <div class="input">
                             <input
+                                id="p-carbs"
                                 aria-label="Carbohidratos"
+                                aria-describedby="ps-help"
+                                aria-invalid=move || if macro_invalid() { "true" } else { "false" }
                                 inputmode="decimal"
                                 placeholder="C"
                                 prop:value=move || ctx.bc_manual.with(|f| f.carbs.clone())
@@ -5011,7 +6515,10 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
                         </div>
                         <div class="input">
                             <input
+                                id="p-fat"
                                 aria-label="Grasa"
+                                aria-describedby="ps-help"
+                                aria-invalid=move || if macro_invalid() { "true" } else { "false" }
                                 inputmode="decimal"
                                 placeholder="G"
                                 prop:value=move || ctx.bc_manual.with(|f| f.fat.clone())
@@ -5020,7 +6527,7 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
                             <span class="suffix">"g"</span>
                         </div>
                     </div>
-                    <p class="help" role=move || if macro_invalid() { "alert" } else { "" }>
+                    <p class="help" id="ps-help" role=move || if macro_invalid() { "alert" } else { "" }>
                         {move || macro_error().unwrap_or_else(|| "Se guarda para la próxima vez que escanees este código.".into())}
                     </p>
                 </div>
@@ -5037,7 +6544,7 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
                             disabled=move || ctx.bc_busy.get()
                             on:click=move |_| delete_manual_product(ctx)
                         >
-                            <svg><use href="#i-trash"></use></svg>
+                            <svg aria-hidden="true" focusable="false"><use href="#i-trash"></use></svg>
                             {move || if ctx.bc_delete_armed.get() {
                                 MANUAL_DELETE_CONFIRM_LABEL
                             } else {
@@ -5060,6 +6567,424 @@ fn ManualView(ctx: Ctx) -> impl IntoView {
                     {MANUAL_SAVE_LABEL}
                 </button>
             </nav>
+        </main>
+    }
+}
+
+fn diag_saved_from_dto(dto: &TelemetryConfigDto) -> DiagSaved {
+    let level = DiagLevel::parse(&dto.level);
+    DiagSaved {
+        enabled: dto.enabled,
+        url: dto.url.clone(),
+        level,
+        include_photos: dto.include_photos && level == DiagLevel::Full,
+        has_token: dto.has_token,
+    }
+}
+
+async fn refresh_diag_status(ctx: Ctx) {
+    ctx.diag_now.set(bridge::now_unix_secs());
+    match bridge::telemetry_status().await {
+        Ok(status) => ctx.diag_status.set(Some(status)),
+        Err(_) => ctx.diag_status.set(None),
+    }
+}
+
+fn open_diagnostico(ctx: Ctx) {
+    ctx.diag_test_msg.set(None);
+    ctx.diag_save_error.set(None);
+    ctx.diag_clear_confirm.set(None);
+    ctx.diag_leave_confirm.set(None);
+    spawn_local(async move {
+        if let Ok(config) = bridge::telemetry_get_config().await {
+            let saved = diag_saved_from_dto(&config);
+            ctx.diag_form.set(DiagForm::from_saved(&saved));
+            ctx.diag_saved.set(saved);
+        }
+        refresh_diag_status(ctx).await;
+        ctx.screen.set(Screen::Diagnostico);
+    });
+}
+
+fn leave_diag(ctx: Ctx) {
+    ctx.diag_clear_confirm.set(None);
+    ctx.diag_leave_confirm.set(None);
+    ctx.screen.set(Screen::Ajustes);
+}
+
+fn try_leave_diag(ctx: Ctx) {
+    let saved = ctx.diag_saved.get_untracked();
+    let form = ctx.diag_form.get_untracked();
+    if diag_is_dirty(&saved, &form) {
+        ctx.diag_leave_confirm.set(Some(ConfirmDialogCopy::new(
+            "¿Salir sin guardar?",
+            "Se pierden los cambios de Diagnóstico que no guardaste.",
+            "Seguir editando",
+            "Salir sin guardar",
+        )));
+    } else {
+        leave_diag(ctx);
+    }
+}
+
+fn save_diag_form(ctx: Ctx) {
+    if ctx.diag_busy.get_untracked() {
+        return;
+    }
+    let form = ctx.diag_form.get_untracked();
+    let saved = ctx.diag_saved.get_untracked();
+    let token_invalid = ctx
+        .diag_status
+        .with(|status| status.as_ref().is_some_and(|s| s.state == "token_invalid"));
+    let errors = validate_diag_form(
+        form.enabled,
+        token_invalid,
+        &form.url,
+        &form.token,
+        saved.has_token,
+    );
+    ctx.diag_form.update(|f| {
+        f.url_error = errors.url.clone();
+        f.token_error = errors.token.clone();
+    });
+    if errors.url.is_some() || errors.token.is_some() {
+        return;
+    }
+    let token = diag_token_payload(&form.token);
+    let include_photos = form.level == DiagLevel::Full && form.include_photos;
+    let url = form.url.trim().to_string();
+    ctx.diag_busy.set(true);
+    ctx.diag_save_error.set(None);
+    spawn_local(async move {
+        let result = bridge::telemetry_set_config(
+            form.enabled,
+            &url,
+            form.level.as_str(),
+            include_photos,
+            token.as_deref(),
+        )
+        .await;
+        match result {
+            Ok(config) => {
+                let saved = diag_saved_from_dto(&config);
+                ctx.diag_form.set(DiagForm::from_saved(&saved));
+                ctx.diag_saved.set(saved);
+                refresh_diag_status(ctx).await;
+            }
+            Err(message) => ctx.diag_save_error.set(Some(message)),
+        }
+        ctx.diag_busy.set(false);
+    });
+}
+
+fn send_diag_test(ctx: Ctx) {
+    if ctx.diag_test_busy.get_untracked() {
+        return;
+    }
+    ctx.diag_test_busy.set(true);
+    ctx.diag_test_msg.set(None);
+    spawn_local(async move {
+        let message = match bridge::telemetry_send_test().await {
+            Ok(text) => text,
+            Err(text) => text,
+        };
+        ctx.diag_test_msg.set(Some(message));
+        ctx.diag_test_busy.set(false);
+        refresh_diag_status(ctx).await;
+    });
+}
+
+fn ask_clear_diag_queue(ctx: Ctx) {
+    let queue_len = ctx
+        .diag_status
+        .with(|status| status.as_ref().map(|s| s.queue_len).unwrap_or(0));
+    if !can_clear_diag_queue(queue_len) {
+        return;
+    }
+    let (title, body, safe, danger) = diag_clear_queue_copy(queue_len);
+    ctx.diag_clear_confirm.set(Some(ConfirmDialogCopy::new(
+        title, body, safe, danger,
+    )));
+}
+
+fn confirm_clear_diag_queue(ctx: Ctx) {
+    spawn_local(async move {
+        let _ = bridge::telemetry_clear_queue().await;
+        refresh_diag_status(ctx).await;
+    });
+}
+
+#[component]
+fn DiagnosticoView(ctx: Ctx) -> impl IntoView {
+    let state = move || {
+        ctx.diag_status
+            .with(|status| status.as_ref().map(|s| s.state.clone()).unwrap_or_default())
+    };
+    let token_invalid = move || state() == "token_invalid";
+    let queue_len = move || {
+        ctx.diag_status
+            .with(|status| status.as_ref().map(|s| s.queue_len).unwrap_or(0))
+    };
+    let enabled = move || ctx.diag_form.with(|f| f.enabled);
+    let dirty = move || {
+        let saved = ctx.diag_saved.get();
+        let form = ctx.diag_form.get();
+        diag_is_dirty(&saved, &form)
+    };
+    let banner = move || {
+        let status = ctx.diag_status.get()?;
+        diag_banner(
+            &status.state,
+            status.queue_len,
+            status.last_ok_at,
+            status.next_retry_in_s,
+            ctx.diag_now.get(),
+        )
+    };
+    let url_error = move || ctx.diag_form.with(|f| f.url_error.clone());
+    let token_error = move || ctx.diag_form.with(|f| f.token_error.clone());
+    let token_field_invalid = move || {
+        token_error().is_some()
+            || (token_invalid()
+                && enabled()
+                && ctx.diag_form.with(|f| f.token.trim().is_empty()))
+    };
+    let token_help = move || {
+        let has_token = ctx.diag_saved.with(|s| s.has_token);
+        diag_token_help(has_token, token_invalid(), token_error().as_deref())
+    };
+    let switch_description = move || diag_switch_description(enabled(), token_invalid());
+    let dock_label = move || diag_dock_label(token_invalid());
+    let back = move |_| try_leave_diag(ctx);
+    let toggle_enabled = move |_| {
+        ctx.diag_form.update(|f| {
+            f.enabled = !f.enabled;
+            if !f.enabled {
+                f.url_error = None;
+                f.token_error = None;
+            }
+        });
+    };
+    let url_input = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.diag_form.update(|f| {
+            f.url = text;
+            f.url_error = None;
+        });
+    };
+    let token_input = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.diag_form.update(|f| {
+            f.token = text;
+            f.token_error = None;
+        });
+    };
+    let toggle_reveal = move |_| ctx.diag_form.update(|f| f.reveal = !f.reveal);
+    let pick_basic = move |_| ctx.diag_form.update(|f| set_diag_level(f, DiagLevel::Basic));
+    let pick_full = move |_| ctx.diag_form.update(|f| set_diag_level(f, DiagLevel::Full));
+    let toggle_photos = move |_| {
+        ctx.diag_form.update(|f| {
+            if f.level == DiagLevel::Full {
+                f.include_photos = !f.include_photos;
+            }
+        })
+    };
+    let on_safe = Callback::new(move |_: ()| {});
+    let on_clear = Callback::new(move |_: ()| confirm_clear_diag_queue(ctx));
+    let on_leave = Callback::new(move |_: ()| leave_diag(ctx));
+
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
+                <h1 class="title" tabindex="-1">"Diagnóstico"</h1>
+            </header>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                <div class="diag-switch">
+                    <div>
+                        <h2 id="dg-sw-l">"Enviar diagnóstico"</h2>
+                        <p id="dg-sw-d">{switch_description}</p>
+                    </div>
+                    <button
+                        type="button"
+                        class="switch"
+                        class:on=move || enabled()
+                        role="switch"
+                        aria-checked=move || if enabled() { "true" } else { "false" }
+                        aria-labelledby="dg-sw-l"
+                        aria-describedby="dg-sw-d"
+                        on:click=toggle_enabled
+                    ><span></span></button>
+                </div>
+                {move || if !enabled() {
+                    Some(view! { <p class="help">{DIAG_HELP}</p> })
+                } else {
+                    None
+                }}
+                {move || banner().map(|b| {
+                    let alert = b.is_alert();
+                    if alert {
+                        view! {
+                            <div class="diag-status bad" role="alert">
+                                <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
+                                <div><strong>{b.title}</strong><span>{b.body}</span></div>
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div class="diag-status" role="status">
+                                <svg aria-hidden="true" focusable="false"><use href="#i-check"></use></svg>
+                                <div><strong>{b.title}</strong><span>{b.body}</span></div>
+                            </div>
+                        }.into_any()
+                    }
+                })}
+                {move || if enabled() {
+                    Some(view! {
+                        <div class="field" class:invalid=move || url_error().is_some()>
+                            <label for="dg-url">"Dirección del recolector"</label>
+                            <div class="input">
+                                <input
+                                    id="dg-url"
+                                    inputmode="url"
+                                    autocapitalize="off"
+                                    spellcheck="false"
+                                    aria-describedby="dg-url-help"
+                                    aria-invalid=move || if url_error().is_some() { "true" } else { "false" }
+                                    prop:value=move || ctx.diag_form.with(|f| f.url.clone())
+                                    on:input=url_input
+                                />
+                            </div>
+                            <p class="help" id="dg-url-help" role=move || if url_error().is_some() { "alert" } else { "" }>
+                                {move || url_error().unwrap_or_else(|| DIAG_URL_HELP.to_string())}
+                            </p>
+                        </div>
+                        <div class="field" class:invalid=token_field_invalid>
+                            <label for="dg-token">"Token"</label>
+                            <div class="input">
+                                <input
+                                    id="dg-token"
+                                    type=move || if ctx.diag_form.with(|f| f.reveal) { "text" } else { "password" }
+                                    autocomplete="off"
+                                    aria-describedby="dg-token-help"
+                                    aria-invalid=move || if token_field_invalid() { "true" } else { "false" }
+                                    placeholder=move || {
+                                        let has_token = ctx.diag_saved.with(|s| s.has_token);
+                                        ctx.diag_form.with(|f| diag_token_placeholder(has_token, &f.token))
+                                    }
+                                    prop:value=move || ctx.diag_form.with(|f| f.token.clone())
+                                    on:input=token_input
+                                />
+                                <button
+                                    type="button"
+                                    aria-label=move || if ctx.diag_form.with(|f| f.reveal) { "Ocultar token" } else { "Mostrar token" }
+                                    aria-controls="dg-token"
+                                    on:click=toggle_reveal
+                                >
+                                    {move || ctx.diag_form.with(|f| if f.reveal { "Ocultar" } else { "Mostrar" })}
+                                </button>
+                            </div>
+                            <p class="help" id="dg-token-help" role=move || if token_field_invalid() { "alert" } else { "" }>
+                                {token_help}
+                            </p>
+                        </div>
+                        <div class="field">
+                            <label id="dg-level-l">"Qué se envía"</label>
+                            <div class="seg" role="group" aria-labelledby="dg-level-l">
+                                <button
+                                    type="button"
+                                    class:on=move || ctx.diag_form.with(|f| f.level == DiagLevel::Basic)
+                                    aria-pressed=move || if ctx.diag_form.with(|f| f.level == DiagLevel::Basic) { "true" } else { "false" }
+                                    on:click=pick_basic
+                                >{DiagLevel::Basic.label()}</button>
+                                <button
+                                    type="button"
+                                    class:on=move || ctx.diag_form.with(|f| f.level == DiagLevel::Full)
+                                    aria-pressed=move || if ctx.diag_form.with(|f| f.level == DiagLevel::Full) { "true" } else { "false" }
+                                    on:click=pick_full
+                                >{DiagLevel::Full.label()}</button>
+                            </div>
+                            <p class="help">{DIAG_LEVEL_HELP}</p>
+                        </div>
+                        <div class="diag-switch">
+                            <div>
+                                <h2 id="dg-ph-l">"Incluir miniatura de la foto"</h2>
+                                <p id="dg-ph-d">"Solo con «Completo». Máximo 80 KB por foto."</p>
+                            </div>
+                            <button
+                                type="button"
+                                class="switch"
+                                class:on=move || ctx.diag_form.with(|f| f.include_photos && f.level == DiagLevel::Full)
+                                role="switch"
+                                aria-checked=move || if ctx.diag_form.with(|f| f.include_photos && f.level == DiagLevel::Full) { "true" } else { "false" }
+                                aria-labelledby="dg-ph-l"
+                                aria-describedby="dg-ph-d"
+                                disabled=move || ctx.diag_form.with(|f| f.level != DiagLevel::Full)
+                                on:click=toggle_photos
+                            ><span></span></button>
+                        </div>
+                        <div class="field">
+                            <span class="field-label">"Cola de eventos"</span>
+                            <div class="update-card">
+                                <div class="update-head">
+                                    <svg aria-hidden="true" focusable="false"><use href="#i-wifi"></use></svg>
+                                    <div>
+                                        <h2>{move || queue_pending_heading(queue_len())}</h2>
+                                        <p>{format!("{DIAG_QUEUE_HELP} Máximo {DIAG_QUEUE_MAX}.")}</p>
+                                    </div>
+                                </div>
+                                <div class="update-actions">
+                                    <button
+                                        class="btn btn-secondary"
+                                        type="button"
+                                        disabled=move || ctx.diag_test_busy.get()
+                                        on:click=move |_| send_diag_test(ctx)
+                                    >
+                                        {move || if ctx.diag_test_busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                                        {move || if ctx.diag_test_busy.get() { "Enviando…" } else { "Enviar evento de prueba" }}
+                                    </button>
+                                    <button
+                                        class="btn btn-secondary"
+                                        type="button"
+                                        disabled=move || !can_clear_diag_queue(queue_len())
+                                        on:click=move |_| ask_clear_diag_queue(ctx)
+                                    >"Borrar la cola"</button>
+                                </div>
+                            </div>
+                            {move || ctx.diag_test_msg.get().map(|msg| view! {
+                                <p class="help" role="status">{msg}</p>
+                            })}
+                        </div>
+                        {move || ctx.diag_save_error.get().map(|msg| view! {
+                            <p class="help" role="alert" style="color:var(--danger)">{msg}</p>
+                        })}
+                    }.into_any())
+                } else {
+                    None
+                }}
+            </form>
+            {move || if enabled() || dirty() {
+                Some(view! {
+                    <nav class="dock">
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            class:loading=move || ctx.diag_busy.get()
+                            disabled=move || ctx.diag_busy.get() || !dirty()
+                            on:click=move |_| save_diag_form(ctx)
+                        >
+                            {move || if ctx.diag_busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                            {dock_label}
+                        </button>
+                    </nav>
+                })
+            } else {
+                None
+            }}
+            <ConfirmDialog request=ctx.diag_clear_confirm on_safe=on_safe on_danger=on_clear />
+            <ConfirmDialog request=ctx.diag_leave_confirm on_safe=on_safe on_danger=on_leave />
         </main>
     }
 }
@@ -5121,13 +7046,168 @@ fn App() -> impl IntoView {
         bc_scan_seq: RwSignal::new(0),
         bc_torch: RwSignal::new(false),
         bc_torch_available: RwSignal::new(false),
+        #[cfg(feature = "dictation")]
+        dictation_machine: RwSignal::new(DictationMachine::new()),
+        #[cfg(feature = "dictation")]
+        dictation_elapsed_ms: RwSignal::new(0),
+        #[cfg(feature = "dictation")]
+        dictation_transcribe_ms: RwSignal::new(0),
+        #[cfg(feature = "dictation")]
+        dictation_level: RwSignal::new(0.0),
+        #[cfg(feature = "dictation")]
+        dictation_error: RwSignal::new(None),
+        #[cfg(feature = "dictation")]
+        dictation_permission_denied: RwSignal::new(false),
+        #[cfg(feature = "dictation")]
+        dictation_confirm: RwSignal::new(None),
+        #[cfg(feature = "dictation")]
+        dictation_restore_cursor: RwSignal::new(None),
+        dictation_text: RwSignal::new(String::new()),
+        #[cfg(feature = "dictation")]
+        dictation_selection: RwSignal::new((0, 0)),
+        diag_saved: RwSignal::new(DiagSaved::default()),
+        diag_form: RwSignal::new(DiagForm::from_saved(&DiagSaved::default())),
+        diag_status: RwSignal::new(None),
+        diag_now: RwSignal::new(0),
+        diag_test_msg: RwSignal::new(None),
+        diag_test_busy: RwSignal::new(false),
+        diag_busy: RwSignal::new(false),
+        diag_save_error: RwSignal::new(None),
+        diag_clear_confirm: RwSignal::new(None),
+        diag_leave_confirm: RwSignal::new(None),
+        diag_poll_seq: RwSignal::new(0),
+        announce: RwSignal::new(String::new()),
     };
+
+    Effect::new(move |_| {
+        let screen = ctx.screen.get();
+        let loaded = ctx.loaded.get();
+        let routine_draft = ctx.routine_draft.get().is_some();
+        let title = if loaded {
+            format!("{} · sôma", screen.title())
+        } else {
+            "Cargando… · sôma".to_string()
+        };
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            doc.set_title(&title);
+        }
+        spawn_local(async move {
+            for _ in 0..25 {
+                sleep_ms(16).await;
+                if ctx.screen.get_untracked() != screen
+                    || ctx.loaded.get_untracked() != loaded
+                    || ctx.routine_draft.get_untracked().is_some() != routine_draft
+                {
+                    return;
+                }
+                let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                    return;
+                };
+                let Some(element) = doc.query_selector("main h1").ok().flatten() else {
+                    continue;
+                };
+                if let Ok(heading) = element.dyn_into::<web_sys::HtmlElement>() {
+                    let _ = heading.focus();
+                }
+                return;
+            }
+        });
+    });
 
     Effect::new(move |_| {
         if ctx.screen.get() == Screen::Escanear {
             start_live_scan(ctx);
         } else {
             stop_live_scan(ctx);
+        }
+    });
+
+    // Rastro de navegación (S20): un evento solo cuando la pantalla cambia de verdad.
+    let last_nav: Rc<Cell<Option<Screen>>> = Rc::new(Cell::new(None));
+    Effect::new(move |_| {
+        let screen = ctx.screen.get();
+        if last_nav.get() != Some(screen) {
+            last_nav.set(Some(screen));
+            bridge::telemetry_event_fire_and_forget(nav_event_draft(screen.nav_name()));
+        }
+    });
+
+    // Errores de JavaScript y promesas rechazadas (S20), sin bloquear ni fallar.
+    Effect::new(move |_| {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let message = js_sys::Reflect::get(&ev, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|v| v.as_string());
+            let error_message = js_sys::Reflect::get(&ev, &JsValue::from_str("error"))
+                .ok()
+                .and_then(|error| {
+                    js_sys::Reflect::get(&error, &JsValue::from_str("message")).ok()
+                })
+                .and_then(|v| v.as_string());
+            let text = js_error_message(message.as_deref(), error_message.as_deref());
+            bridge::telemetry_event_fire_and_forget(js_error_event_draft(&text));
+        });
+        let _ = window.add_event_listener_with_callback("error", on_error.as_ref().unchecked_ref());
+        on_error.forget();
+        let on_rejection =
+            Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+                let reason = js_sys::Reflect::get(&ev, &JsValue::from_str("reason")).ok();
+                let reason_message = reason
+                    .as_ref()
+                    .and_then(|reason| {
+                        js_sys::Reflect::get(reason, &JsValue::from_str("message")).ok()
+                    })
+                    .and_then(|v| v.as_string());
+                let reason_text = reason.as_ref().and_then(|reason| reason.as_string());
+                let text = rejection_message(reason_message.as_deref(), reason_text.as_deref());
+                bridge::telemetry_event_fire_and_forget(js_error_event_draft(&text));
+            });
+        let _ = window.add_event_listener_with_callback(
+            "unhandledrejection",
+            on_rejection.as_ref().unchecked_ref(),
+        );
+        on_rejection.forget();
+    });
+
+    // Diagnóstico (S20): estado al entrar y cada 5 s solo mientras la pantalla está visible.
+    Effect::new(move |_| {
+        let screen = ctx.screen.get();
+        if screen == Screen::Diagnostico {
+            let seq = ctx.diag_poll_seq.get_untracked() + 1;
+            ctx.diag_poll_seq.set(seq);
+            spawn_local(async move {
+                refresh_diag_status(ctx).await;
+                loop {
+                    sleep_ms(5000).await;
+                    if ctx.screen.get_untracked() != Screen::Diagnostico
+                        || ctx.diag_poll_seq.get_untracked() != seq
+                    {
+                        break;
+                    }
+                    refresh_diag_status(ctx).await;
+                }
+            });
+        } else if ctx.diag_poll_seq.get_untracked() != 0 {
+            let seq = ctx.diag_poll_seq.get_untracked() + 1;
+            ctx.diag_poll_seq.set(seq);
+        }
+    });
+
+#[cfg(feature = "dictation")]
+    Effect::new(move |_| {
+        if ctx.screen.get() != Screen::Texto {
+            let m = ctx.dictation_machine.get_untracked();
+            if m.state != DictationState::Inactivo
+                || ctx.dictation_permission_denied.get_untracked()
+                || ctx.dictation_confirm.get_untracked().is_some()
+            {
+                abort_dictation(ctx);
+            } else {
+                release_dictation_capture();
+            }
         }
     });
 
@@ -5140,6 +7220,15 @@ fn App() -> impl IntoView {
                     .unwrap_or(false);
                 if hidden {
                     stop_live_scan(ctx);
+                    #[cfg(feature = "dictation")]
+                    {
+                        let state = ctx.dictation_machine.get_untracked().state;
+                        if state == DictationState::Solicitando || state.is_recording() {
+                            ctx.dictation_confirm.set(None);
+                            abort_dictation(ctx);
+                            announce(ctx, DICTATION_ANNOUNCE_CANCELLED_BG);
+                        }
+                    }
                 } else if ctx.screen.get_untracked() == Screen::Escanear {
                     start_live_scan(ctx);
                 }
@@ -5182,9 +7271,10 @@ fn App() -> impl IntoView {
     });
 
     view! {
+        <div>
         {move || {
             if !ctx.loaded.get() {
-                return view! { <main class="screen"></main> }.into_any();
+                return view! { <main class="screen"><h1 class="visually-hidden" tabindex="-1">"Cargando…"</h1></main> }.into_any();
             }
             match ctx.screen.get() {
                 Screen::Hoy => view! { <HoyView ctx=ctx /> }.into_any(),
@@ -5206,8 +7296,13 @@ fn App() -> impl IntoView {
                 Screen::ProductoSinDatos => view! { <ProductMissingView ctx=ctx /> }.into_any(),
                 Screen::Etiqueta => view! { <LabelReadingView ctx=ctx /> }.into_any(),
                 Screen::Manual => view! { <ManualView ctx=ctx /> }.into_any(),
+                Screen::Diagnostico => view! { <DiagnosticoView ctx=ctx /> }.into_any(),
             }
         }}
+        <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+            {move || ctx.announce.get()}
+        </div>
+        </div>
     }
 }
 

@@ -30,6 +30,8 @@
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
   <symbol id="i-barcode" viewBox="0 0 24 24"><path d="M3 5v14M6.5 5v14M10 5v14M13.5 5v14M17 5v14M20.5 5v14" stroke-width="1.6"/><path d="M2 9V6.5A1.5 1.5 0 0 1 3.5 5M22 9V6.5A1.5 1.5 0 0 0 20.5 5M2 15v2.5A1.5 1.5 0 0 0 3.5 19M22 15v2.5a1.5 1.5 0 0 1-1.5 1.5" stroke-width="1.6" fill="none"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
   <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol>
   <symbol id="i-dumbbell" viewBox="0 0 24 24"><path d="M4 9v6M7 7v10M17 7v10M20 9v6M7 12h10"/></symbol>
@@ -224,8 +226,60 @@
     <p class="help">Incluye cantidades y marcas si las sabes; sôma estima el resto.</p>
   </div>
   <nav class="dock">
-    <button class="btn btn-primary" data-action="text-analyze">Estimar comida</button>
+    <a class="btn btn-secondary" href="#texto-grabando" aria-label="Dictar con la voz"><svg aria-hidden="true" focusable="false"><use href="#i-mic"/></svg>Dictar</a>
+    <button class="btn btn-primary wide" data-action="text-analyze">Estimar comida</button>
   </nav>
+</main>
+
+<!-- ============ DICTADO · grabando ============ -->
+<main data-screen="texto-grabando" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg aria-hidden="true" focusable="false"><use href="#i-close"/></svg></a>
+    <h1 class="title">Nueva comida</h1>
+  </header>
+  <div class="describe">
+    <span class="describe-label">Describe lo que comiste</span>
+    <div class="textarea dictation-preview" aria-hidden="true">Batido de frutos rojos con yogur griego…</div>
+  </div>
+  <section class="recording" role="status" aria-live="polite">
+    <div class="rec-dot" aria-hidden="true"></div>
+    <div class="rec-time" aria-label="Tiempo grabado">0:07 <small>de 0:30</small></div>
+    <div class="rec-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <h2>Escuchando…</h2>
+    <p>Habla con normalidad. Toca «Terminar» cuando acabes.</p>
+  </section>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#confirmar">Cancelar</a>
+    <a class="btn btn-primary" href="#texto-transcribiendo"><svg aria-hidden="true" focusable="false"><use href="#i-stop"/></svg>Terminar</a>
+  </nav>
+</main>
+
+<!-- ============ DICTADO · transcribiendo ============ -->
+<main data-screen="texto-transcribiendo" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg aria-hidden="true" focusable="false"><use href="#i-close"/></svg></a>
+    <h1 class="title">Nueva comida</h1>
+  </header>
+  <section class="recording" role="status" aria-live="polite">
+    <div class="spinner big" aria-hidden="true"></div>
+    <h2>Transcribiendo…</h2>
+    <p>Se hace en tu teléfono, sin internet. Puede tardar unos segundos.</p>
+  </section>
+  <nav class="dock"><a class="btn btn-secondary" href="#confirmar">Cancelar</a></nav>
+</main>
+
+<!-- ============ DICTADO · sin permiso de micrófono ============ -->
+<main data-screen="texto-sin-microfono" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#texto" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Nueva comida</h1>
+  </header>
+  <div class="notice" role="alert">
+    <svg aria-hidden="true" focusable="false"><use href="#i-mic"/></svg>
+    <div><h2>Falta permiso para el micrófono</h2>
+      <p>sôma lo usa solo mientras dictas y nada sale del teléfono. Actívalo en Ajustes de Android → Aplicaciones → sôma → Permisos, o escribe la comida con el teclado.</p></div>
+  </div>
+  <nav class="dock"><a class="btn btn-primary" href="#texto">Escribir con el teclado</a></nav>
 </main>
 
 <!-- ============ ANALIZANDO · TEXTO ============ -->
@@ -426,6 +480,7 @@
       </div>
       <p class="help">Si hay una nueva versión, sôma la descarga y abre el instalador de Android.</p>
     </div>
+    <a class="nav-row" href="#diagnostico-apagado"><span><strong>Diagnóstico</strong><small>Apagado</small></span><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
   </form>
   <nav class="dock">
     <button class="btn btn-primary" data-action="settings-save">Guardar ajustes</button>
@@ -864,6 +919,131 @@
       <p class="help">Se guarda para la próxima vez que escanees este código.</p></div>
   </form>
   <nav class="dock"><a class="btn btn-primary" href="#producto">Guardar y usar</a></nav>
+</main>
+
+<!-- ============ CONFIRMAR antes de cancelar / descartar / borrar ============ -->
+<main data-screen="confirmar" class="screen" aria-hidden="false">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg aria-hidden="true" focusable="false"><use href="#i-close"/></svg></a>
+    <h1 class="title">Revisa y guarda</h1>
+  </header>
+  <div class="review-photo"><img src="img/cena.svg" alt=""><p><strong>3 alimentos</strong>Toca los gramos solo si algo no cuadra.</p></div>
+  <div class="item"><div><div class="name">Arroz con pollo</div></div><div>300 g</div><div class="kcal">450</div></div>
+  <div class="item"><div><div class="name">Tajadas de maduro</div></div><div>80 g</div><div class="kcal">190</div></div>
+  <div class="dialog-backdrop" role="presentation"></div>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t" aria-describedby="dlg-d">
+    <h2 id="dlg-t">¿Descartar esta comida?</h2>
+    <p id="dlg-d">Se pierde lo que acabas de reconocer y no se guarda en tu día.</p>
+    <div class="dialog-actions">
+      <a class="btn btn-primary" href="#revisar" data-autofocus>Seguir aquí</a>
+      <a class="btn btn-danger-outline" href="#hoy">Sí, descartar</a>
+    </div>
+  </div>
+</main>
+
+<!-- ============ DIAGNÓSTICO ============ -->
+<main data-screen="diagnostico-apagado" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Diagnóstico</h1>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="diag-switch">
+      <div><h2 id="dg-sw-l">Enviar diagnóstico</h2>
+        <p id="dg-sw-d">Apagado. sôma no envía nada fuera de este teléfono.</p></div>
+      <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="dg-sw-l" aria-describedby="dg-sw-d"><span></span></button>
+    </div>
+    <p class="help">Sirve para que quien mantiene la app vea qué falló en tu teléfono. Solo funciona con una dirección y un token que tú pegues aquí.</p>
+  </form>
+</main>
+
+<main data-screen="diagnostico" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Diagnóstico</h1>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="diag-switch">
+      <div><h2 id="dg2-sw-l">Enviar diagnóstico</h2>
+        <p id="dg2-sw-d">Encendido. Los eventos se envían por lotes.</p></div>
+      <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="dg2-sw-l" aria-describedby="dg2-sw-d"><span></span></button>
+    </div>
+    <div class="diag-status" role="status"><svg aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+      <div><strong>Conectado</strong><span>Último envío hace 2 min · 0 eventos en cola</span></div></div>
+    <div class="field">
+      <label for="dg-url">Dirección del recolector</label>
+      <div class="input"><input id="dg-url" inputmode="url" autocapitalize="off" spellcheck="false" value="https://ejemplo-aleatorio.trycloudflare.com"></div>
+      <p class="help">Cambia cada vez que se reinicia el túnel en el computador.</p>
+    </div>
+    <div class="field">
+      <label for="dg-token">Token</label>
+      <div class="input"><input id="dg-token" type="password" autocomplete="off" value="••••••••••••••••"><button type="button" data-action="reveal">Mostrar</button></div>
+      <p class="help">Se guarda solo en este teléfono. Déjalo así para conservar el actual.</p>
+    </div>
+    <div class="field">
+      <label id="dg-level-l">Qué se envía</label>
+      <div class="seg" role="group" aria-labelledby="dg-level-l">
+        <button type="button" class="on" aria-pressed="true">Básico</button>
+        <button type="button" aria-pressed="false">Completo</button>
+      </div>
+      <p class="help">Básico: tipo de evento, tiempos y errores. Completo: también lo que escribes y lo que responde Gemini. La clave de Gemini y el token nunca se envían.</p>
+    </div>
+    <div class="diag-switch">
+      <div><h2 id="dg-ph-l">Incluir miniatura de la foto</h2>
+        <p id="dg-ph-d">Solo con «Completo». Máximo 80 KB por foto.</p></div>
+      <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="dg-ph-l" aria-describedby="dg-ph-d" disabled><span></span></button>
+    </div>
+    <div class="field">
+      <label>Cola de eventos</label>
+      <div class="update-card">
+        <div class="update-head"><svg aria-hidden="true" focusable="false"><use href="#i-wifi"/></svg>
+          <div><h2>0 eventos pendientes</h2><p>Se guardan aquí hasta que haya conexión. Máximo 500.</p></div></div>
+        <div class="update-actions">
+          <button class="btn btn-secondary" type="button">Enviar evento de prueba</button>
+          <button class="btn btn-secondary" type="button">Borrar la cola</button>
+        </div>
+      </div>
+    </div>
+  </form>
+  <nav class="dock"><button class="btn btn-primary" data-action="diag-save">Guardar</button></nav>
+</main>
+
+<main data-screen="diagnostico-token" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Diagnóstico</h1>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="diag-switch">
+      <div><h2 id="dg3-sw-l">Enviar diagnóstico</h2>
+        <p id="dg3-sw-d">Encendido, pero en pausa.</p></div>
+      <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="dg3-sw-l" aria-describedby="dg3-sw-d"><span></span></button>
+    </div>
+    <div class="diag-status bad" role="alert"><svg aria-hidden="true" focusable="false"><use href="#i-alert"/></svg>
+      <div><strong>El recolector rechazó el token</strong><span>Los eventos se guardan en la cola (14). Pega el token nuevo y guarda para reanudar.</span></div></div>
+    <div class="field invalid">
+      <label for="dg3-token">Token</label>
+      <div class="input"><input id="dg3-token" type="password" autocomplete="off" aria-invalid="true" aria-describedby="dg3-h" value=""><button type="button" data-action="reveal">Mostrar</button></div>
+      <p class="help" id="dg3-h">Ejecuta «scripts/telemetry.sh token» en el computador y pega el resultado.</p>
+    </div>
+  </form>
+  <nav class="dock"><button class="btn btn-primary" data-action="diag-save">Guardar y reanudar</button></nav>
+</main>
+
+<main data-screen="diagnostico-borrar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#diagnostico" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Diagnóstico</h1>
+  </header>
+  <div class="dialog-backdrop" role="presentation"></div>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dgd-t" aria-describedby="dgd-d">
+    <h2 id="dgd-t">¿Borrar la cola?</h2>
+    <p id="dgd-d">Se pierden 14 eventos que aún no se enviaron. Tus comidas no se tocan.</p>
+    <div class="dialog-actions">
+      <a class="btn btn-primary" href="#diagnostico" data-autofocus>Conservar la cola</a>
+      <a class="btn btn-danger-outline" href="#diagnostico">Sí, borrar</a>
+    </div>
+  </div>
 </main>
 
 <script>

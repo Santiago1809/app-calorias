@@ -1,0 +1,8 @@
+[package]
+name = "soma-stt"
+version = "0.1.0"
+edition = "2024"
+description = "Lógica pura de dictado local para sôma (audio, posprocesado)"
+
+[dependencies]
+thiserror = "2"

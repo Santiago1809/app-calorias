@@ -10,6 +10,6 @@
     <string name="widget_subtitle">"Llevas %1$s de %2$s kcal"</string>
     <string name="widget_add_content_description">"Registrar comida"</string>
     <string name="widget_open_content_description">"Abrir sôma"</string>
-    <string name="widget_balance_content_description">"Te quedan hoy: %1$s kcal. %2$s"</string>
-    <string name="widget_stale_content_description">"Te quedan hoy: %1$s kcal. Llevas 0 de %2$s kcal."</string>
+    <string name="widget_balance_content_description">"Te quedan %1$s kilocalorías hoy. %2$s"</string>
+    <string name="widget_stale_content_description">"Te quedan %1$s kilocalorías hoy. Llevas 0 de %2$s kilocalorías."</string>
 </resources>

@@ -138,7 +138,12 @@ else:
     print(f"tauri.conf.json version already {sys.argv[1]}")
 PY
 
-cargo tauri android build --debug --target aarch64
+# sherpa-onnx (librerías nativas + API JVM) se descarga/verifica siempre; es
+# idempotente. Ningún modelo de voz va en el APK: se descargan desde la app.
+bash "$ROOT/scripts/fetch-sherpa-libs.sh"
+
+BUILD_ARGS=(--debug --target aarch64)
+cargo tauri android build "${BUILD_ARGS[@]}"
 
 APK="src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
 [[ -f "$APK" ]] || { echo "APK not found: $APK" >&2; exit 1; }

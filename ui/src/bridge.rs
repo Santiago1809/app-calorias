@@ -922,3 +922,134 @@ pub async fn save_exercise_log(
     })?;
     invoke("save_exercise_log", Some(payload)).await
 }
+
+#[cfg(feature = "dictation")]
+#[derive(Serialize)]
+struct TranscribeAudioPayload<'a> {
+    pcm_base64: &'a str,
+    sample_rate: u32,
+}
+
+#[cfg(feature = "dictation")]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct TranscribeAudioDto {
+    pub text: String,
+    pub duration_ms: u64,
+}
+
+#[cfg(feature = "dictation")]
+pub async fn transcribe_audio(
+    pcm_base64: &str,
+    sample_rate: u32,
+) -> Result<TranscribeAudioDto, String> {
+    let payload = payload_of(&TranscribeAudioPayload {
+        pcm_base64,
+        sample_rate,
+    })?;
+    invoke("transcribe_audio", Some(payload)).await
+}
+
+#[cfg(feature = "dictation")]
+pub async fn cancel_transcription() -> Result<(), String> {
+    invoke::<serde::de::IgnoredAny>("cancel_transcription", None)
+        .await
+        .map(|_| ())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct TelemetryConfigDto {
+    pub enabled: bool,
+    pub url: String,
+    pub level: String,
+    pub include_photos: bool,
+    pub has_token: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct TelemetryStatusDto {
+    pub state: String,
+    pub enabled: bool,
+    pub queue_len: usize,
+    pub dropped: u64,
+    pub corrupt_lines: u64,
+    pub last_ok_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub next_retry_in_s: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct TelemetrySetConfigPayload<'a> {
+    enabled: bool,
+    url: &'a str,
+    level: &'a str,
+    include_photos: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct TelemetryEventPayload<'a> {
+    kind: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<std::collections::HashMap<String, String>>,
+}
+
+pub async fn telemetry_get_config() -> Result<TelemetryConfigDto, String> {
+    invoke("telemetry_get_config", None).await
+}
+
+pub async fn telemetry_set_config(
+    enabled: bool,
+    url: &str,
+    level: &str,
+    include_photos: bool,
+    token: Option<&str>,
+) -> Result<TelemetryConfigDto, String> {
+    let payload = payload_of(&TelemetrySetConfigPayload {
+        enabled,
+        url,
+        level,
+        include_photos,
+        token,
+    })?;
+    invoke("telemetry_set_config", Some(payload)).await
+}
+
+pub async fn telemetry_status() -> Result<TelemetryStatusDto, String> {
+    invoke("telemetry_status", None).await
+}
+
+pub async fn telemetry_send_test() -> Result<String, String> {
+    invoke("telemetry_send_test", None).await
+}
+
+pub async fn telemetry_clear_queue() -> Result<(), String> {
+    invoke::<serde::de::IgnoredAny>("telemetry_clear_queue", None)
+        .await
+        .map(|_| ())
+}
+
+/// Fire-and-forget UI event: never blocks or surfaces errors to the user.
+pub fn telemetry_event_fire_and_forget(event: crate::logic::TelemetryEventDraft) {
+    debug_assert!(
+        event.data.as_ref().is_none_or(|entries| {
+            crate::logic::telemetry_data_json_len(entries) <= crate::logic::EVENT_DATA_MAX_BYTES
+        }),
+        "telemetry event data exceeds 8 KiB"
+    );
+    wasm_bindgen_futures::spawn_local(async move {
+        let data = event
+            .data
+            .map(|entries| entries.into_iter().collect::<std::collections::HashMap<_, _>>());
+        let payload = TelemetryEventPayload {
+            kind: event.kind,
+            screen: event.screen.as_deref(),
+            data,
+        };
+        if let Ok(payload) = payload_of(&payload) {
+            let _ = invoke::<serde::de::IgnoredAny>("telemetry_event", Some(payload)).await;
+        }
+    });
+}

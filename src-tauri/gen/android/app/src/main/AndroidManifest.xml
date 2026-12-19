@@ -3,6 +3,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 0.4.2 NO incluye dictado de voz: no se pide micrófono ni se empaqueta modelo.
+         Para reactivar el dictado (cuando exista motor; p. ej. Moonshine/sherpa-onnx)
+         hay que volver a añadir aquí:
+           <uses-permission android:name="android.permission.RECORD_AUDIO" />
+           <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+           <uses-feature android:name="android.hardware.microphone" android:required="false" />
+         y, si se usa whisper.cpp, compilar con `--features stt-whisper` y
+         SOMA_BUNDLE_STT_MODEL=1 (ver crates/soma-stt/README.md). -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- AndroidTV support -->

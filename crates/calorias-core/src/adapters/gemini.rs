@@ -1,6 +1,7 @@
 //! Gemini API adapter for [`FoodRecognizer`] and [`RoutinePlanner`].
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -31,10 +32,32 @@ fat in grams. Split mixed meals into their components (e.g. rice, chicken, salad
 Latin American serving sizes when unspecified. Write food names in Spanish. If the description \
 contains no food, return an empty list.";
 
+/// Optional observer notified after every Gemini call (used by telemetry).
+#[derive(Clone, Debug)]
+pub struct CallRecord {
+    pub op: String,
+    pub model: String,
+    pub status: Option<u16>,
+    pub latency_ms: u64,
+    pub ok: bool,
+    pub error_kind: Option<String>,
+    pub items_count: Option<usize>,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub parsed: Option<Value>,
+}
+
+/// Receives one [`CallRecord`] per Gemini operation. Must never change call behavior.
+pub trait CallObserver: Send + Sync {
+    fn on_call(&self, record: &CallRecord);
+}
+
 pub struct GeminiRecognizer {
     client: reqwest::Client,
     api_key: String,
     model: String,
+    base_url: String,
+    observer: Option<Arc<dyn CallObserver>>,
 }
 
 impl GeminiRecognizer {
@@ -44,30 +67,115 @@ impl GeminiRecognizer {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("failed to build Gemini HTTP client");
-        Self { client, api_key: api_key.into(), model: model.into() }
+        Self {
+            client,
+            api_key: api_key.into(),
+            model: model.into(),
+            base_url: ENDPOINT.to_string(),
+            observer: None,
+        }
     }
 
-    async fn post(&self, request: &Value) -> Result<String, RecognizeError> {
-        let url = format!("{ENDPOINT}/{}:generateContent", self.model);
-        let response = self
+    pub fn with_observer(
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+        observer: Arc<dyn CallObserver>,
+    ) -> Self {
+        let mut recognizer = Self::new(api_key, model);
+        recognizer.observer = Some(observer);
+        recognizer
+    }
+
+    pub fn set_observer(&mut self, observer: Arc<dyn CallObserver>) {
+        self.observer = Some(observer);
+    }
+
+    async fn send_request(
+        &self,
+        request: &Value,
+    ) -> (Option<u16>, Result<String, RecognizeError>) {
+        let url = format!("{}/{}:generateContent", self.base_url, self.model);
+        let response = match self
             .client
             .post(url)
             .header("x-goog-api-key", &self.api_key)
             .json(request)
             .send()
             .await
-            .map_err(network_error)?;
+        {
+            Ok(response) => response,
+            Err(err) => return (None, Err(network_error(err))),
+        };
         let status = response.status();
-        let body = response.text().await.map_err(network_error)?;
+        let code = Some(status.as_u16());
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(err) => return (code, Err(network_error(err))),
+        };
         if !status.is_success() {
-            return Err(RecognizeError::Api(api_error_message(status.as_u16(), &body)));
+            return (code, Err(RecognizeError::Api(api_error_message(status.as_u16(), &body))));
         }
-        Ok(body)
+        (code, Ok(body))
     }
 
-    async fn send(&self, request: &Value) -> Result<Vec<FoodItem>, RecognizeError> {
-        let body = self.post(request).await?;
-        parse_response(&body)
+    #[allow(clippy::too_many_arguments)]
+    fn notify<T>(
+        &self,
+        op: &str,
+        status: Option<u16>,
+        started: Instant,
+        request: Option<&Value>,
+        output: Option<String>,
+        parsed: Option<Value>,
+        items_count: Option<usize>,
+        result: Result<T, RecognizeError>,
+    ) -> Result<T, RecognizeError> {
+        if let Some(observer) = &self.observer {
+            let (ok, error_kind) = match &result {
+                Ok(_) => (true, None),
+                Err(err) => (false, Some(record_error_kind(err, status).to_string())),
+            };
+            let record = CallRecord {
+                op: op.to_string(),
+                model: self.model.clone(),
+                status,
+                latency_ms: started.elapsed().as_millis() as u64,
+                ok,
+                error_kind,
+                items_count,
+                input: request.and_then(request_text),
+                output,
+                parsed,
+            };
+            let observer = observer.clone();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                observer.on_call(&record)
+            }));
+        }
+        result
+    }
+
+    async fn send(&self, op: &str, request: &Value) -> Result<Vec<FoodItem>, RecognizeError> {
+        let started = Instant::now();
+        let (status, body_result) = self.send_request(request).await;
+        let (result, output) = match body_result {
+            Ok(body) => (parse_response(&body), Some(body)),
+            Err(err) => (Err(err), None),
+        };
+        let (parsed_summary, items_count) = match &result {
+            Ok(items) => (Some(summarize_items(items)), Some(items.len())),
+            Err(_) => (None, None),
+        };
+        self.notify(
+            op,
+            status,
+            started,
+            Some(request),
+            output,
+            parsed_summary,
+            items_count,
+            result,
+        )
     }
 
     /// Reads a photographed nutrition facts label. Nothing from the photo is stored.
@@ -76,8 +184,77 @@ impl GeminiRecognizer {
         image: &[u8],
         mime_type: &str,
     ) -> Result<LabelReading, RecognizeError> {
-        let body = self.post(&build_label_request(image, mime_type)).await?;
-        parse_label_response(&body)
+        let request = build_label_request(image, mime_type);
+        let started = Instant::now();
+        let (status, body_result) = self.send_request(&request).await;
+        let (result, output) = match body_result {
+            Ok(body) => (parse_label_response(&body), Some(body)),
+            Err(err) => (Err(err), None),
+        };
+        let parsed = result
+            .as_ref()
+            .ok()
+            .and_then(|reading| serde_json::to_value(reading).ok());
+        self.notify(
+            "read_label",
+            status,
+            started,
+            Some(&request),
+            output,
+            parsed,
+            None,
+            result,
+        )
+    }
+}
+
+fn request_text(request: &Value) -> Option<String> {
+    let parts = request.pointer("/contents/0/parts")?.as_array()?;
+    let texts: Vec<&str> = parts
+        .iter()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect();
+    if texts.is_empty() {
+        None
+    } else {
+        Some(texts.join("\n"))
+    }
+}
+
+fn summarize_items(items: &[FoodItem]) -> Value {
+    Value::Array(
+        items
+            .iter()
+            .map(|item| {
+                json!({
+                    "name": item.name,
+                    "grams": item.grams,
+                    "kcal": item.nutrients.kcal,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn record_error_kind(err: &RecognizeError, status: Option<u16>) -> &'static str {
+    match err {
+        RecognizeError::Network(message) => {
+            if message.contains("timed out") {
+                "timeout"
+            } else if message.contains("connect") {
+                "connect"
+            } else {
+                "network"
+            }
+        }
+        RecognizeError::Api(_) => {
+            if status.is_some() {
+                "http_status"
+            } else {
+                "api"
+            }
+        }
+        RecognizeError::BadResponse(_) => "bad_response",
     }
 }
 
@@ -96,26 +273,77 @@ fn network_error(e: reqwest::Error) -> RecognizeError {
 
 impl RoutinePlanner for GeminiRecognizer {
     async fn generate_routine(&self, request: &RoutineRequest) -> Result<Routine, RecognizeError> {
-        request
-            .preferences
-            .validate()
-            .map_err(|error| RecognizeError::BadResponse(error.to_string()))?;
-        let body = self.post(&build_routine_request(request)).await?;
-        let routine = parse_routine_response(&body)?;
-        check_routine_against_preferences(routine, &request.preferences)
+        let started = Instant::now();
+        if let Err(error) = request.preferences.validate() {
+            let result: Result<Routine, RecognizeError> =
+                Err(RecognizeError::BadResponse(error.to_string()));
+            return self.notify(
+                "generate_routine",
+                None,
+                started,
+                Some(&build_routine_request(request)),
+                None,
+                None,
+                None,
+                result,
+            );
+        }
+        let payload = build_routine_request(request);
+        let (status, body_result) = self.send_request(&payload).await;
+        let (result, output) = match body_result {
+            Ok(body) => {
+                let parsed = parse_routine_response(&body).and_then(|routine| {
+                    check_routine_against_preferences(routine, &request.preferences)
+                });
+                (parsed, Some(body))
+            }
+            Err(err) => (Err(err), None),
+        };
+        let parsed_summary = result.as_ref().ok().map(|routine| {
+            json!({
+                "days": routine.days.len(),
+                "exercises": routine
+                    .days
+                    .iter()
+                    .map(|day| day.exercises.len())
+                    .sum::<usize>(),
+            })
+        });
+        self.notify(
+            "generate_routine",
+            status,
+            started,
+            Some(&payload),
+            output,
+            parsed_summary,
+            result.as_ref().ok().map(|routine| routine.days.len()),
+            result,
+        )
     }
 }
 
 impl FoodRecognizer for GeminiRecognizer {
     async fn recognize(&self, image: &[u8], mime_type: &str) -> Result<Vec<FoodItem>, RecognizeError> {
-        self.send(&build_request(image, mime_type)).await
+        self.send("analyze_photo", &build_request(image, mime_type)).await
     }
 
     async fn estimate_text(&self, description: &str) -> Result<Vec<FoodItem>, RecognizeError> {
         if description.trim().is_empty() {
-            return Err(RecognizeError::BadResponse("meal description is empty".into()));
+            let started = Instant::now();
+            let result: Result<Vec<FoodItem>, RecognizeError> =
+                Err(RecognizeError::BadResponse("meal description is empty".into()));
+            return self.notify(
+                "estimate_text",
+                None,
+                started,
+                None,
+                None,
+                None,
+                None,
+                result,
+            );
         }
-        self.send(&build_text_request(description)).await
+        self.send("estimate_text", &build_text_request(description)).await
     }
 }
 
@@ -1124,4 +1352,111 @@ mod tests {
         assert_eq!(parse_label_response(&body).unwrap().name, None);
     }
 
+}
+
+
+#[cfg(test)]
+mod observer_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+    use std::thread;
+
+    #[derive(Default)]
+    struct RecordingObserver {
+        records: Mutex<Vec<CallRecord>>,
+    }
+
+    impl CallObserver for RecordingObserver {
+        fn on_call(&self, record: &CallRecord) {
+            self.records.lock().unwrap().push(record.clone());
+        }
+    }
+
+    struct PanickingObserver;
+    impl CallObserver for PanickingObserver {
+        fn on_call(&self, _record: &CallRecord) {
+            panic!("observer failure");
+        }
+    }
+
+    fn fake_gemini(body: &'static str, status: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        format!("http://{addr}")
+    }
+
+    fn valid_body() -> &'static str {
+        r#"{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Arepa\",\"grams\":80,\"kcal\":180,\"protein_g\":4,\"carbs_g\":32,\"fat_g\":3}]}"}]}}]}"#
+    }
+
+    #[tokio::test]
+    async fn observer_receives_record_and_does_not_change_results() {
+        let base = fake_gemini(valid_body(), "200 OK");
+        let mut without = GeminiRecognizer::new("k", DEFAULT_MODEL);
+        without.base_url = base;
+        let items_without = without.estimate_text("una arepa").await.unwrap();
+
+        let base = fake_gemini(valid_body(), "200 OK");
+        let observer = Arc::new(RecordingObserver::default());
+        let mut with = GeminiRecognizer::with_observer("k", DEFAULT_MODEL, observer.clone());
+        with.base_url = base;
+        let items_with = with.estimate_text("una arepa").await.unwrap();
+        assert_eq!(items_without, items_with);
+        let records = observer.records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.op, "estimate_text");
+        assert_eq!(record.model, DEFAULT_MODEL);
+        assert_eq!(record.status, Some(200));
+        assert!(record.ok);
+        assert_eq!(record.items_count, Some(1));
+        assert!(record.error_kind.is_none());
+        assert!(record.input.as_deref().unwrap_or("").contains("una arepa"));
+        assert!(record.output.as_deref().unwrap_or("").contains("Arepa"));
+        let parsed = record.parsed.as_ref().unwrap();
+        assert_eq!(parsed[0]["name"], "Arepa");
+        assert_eq!(parsed[0]["kcal"], 180.0);
+    }
+
+    #[tokio::test]
+    async fn observer_does_not_change_errors_and_survives_panics() {
+        let base = fake_gemini("{}", "500 Internal Server Error");
+        let mut without = GeminiRecognizer::new("k", DEFAULT_MODEL);
+        without.base_url = base;
+        let err_without = without.estimate_text("una arepa").await.unwrap_err();
+
+        let base = fake_gemini("{}", "500 Internal Server Error");
+        let mut with = GeminiRecognizer::new("k", DEFAULT_MODEL);
+        with.base_url = base;
+        with.set_observer(Arc::new(PanickingObserver));
+        let err_with = with.estimate_text("una arepa").await.unwrap_err();
+        assert_eq!(err_without.to_string(), err_with.to_string());
+
+        let base = fake_gemini("not json", "200 OK");
+        let mut without = GeminiRecognizer::new("k", DEFAULT_MODEL);
+        without.base_url = base;
+        let err_without = without.estimate_text("una arepa").await.unwrap_err();
+        let base = fake_gemini("not json", "200 OK");
+        let observer = Arc::new(RecordingObserver::default());
+        let mut with = GeminiRecognizer::with_observer("k", DEFAULT_MODEL, observer.clone());
+        with.base_url = base;
+        let err_with = with.estimate_text("una arepa").await.unwrap_err();
+        assert_eq!(err_without.to_string(), err_with.to_string());
+        let records = observer.records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].ok);
+        assert_eq!(records[0].error_kind.as_deref(), Some("bad_response"));
+    }
 }

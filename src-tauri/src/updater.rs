@@ -1,10 +1,12 @@
 //! In-app update check, APK download and Android installer launch.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use tokio::io::AsyncWriteExt;
@@ -38,6 +40,22 @@ const DOWNLOAD_SAVE_ERROR: &str =
     "No pude guardar la actualización. Revisa el espacio libre del dispositivo y los permisos.";
 const DOWNLOAD_MISMATCH_ERROR: &str =
     "La descarga no coincide con lo publicado. Inténtalo de nuevo.";
+
+static LAST_CAUSE: StdMutex<Option<String>> = StdMutex::new(None);
+
+fn note_cause(message: String) {
+    eprintln!("{message}");
+    if let Ok(mut guard) = LAST_CAUSE.lock() {
+        *guard = Some(message);
+    }
+}
+
+fn take_cause() -> Option<String> {
+    LAST_CAUSE
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
 const INSTALL_PATH_ERROR: &str = "La ruta de la actualización no es válida.";
 #[cfg_attr(target_os = "android", allow(dead_code))]
 const INSTALL_PLATFORM_ERROR: &str = "La instalación automática solo está disponible en Android.";
@@ -289,7 +307,7 @@ fn build_download_client() -> Result<reqwest::Client, String> {
 }
 
 fn map_download_send_error(err: reqwest::Error) -> String {
-    eprintln!("[updater] descarga: fallo al conectar o esperar respuesta: {err}");
+    note_cause(format!("[updater] descarga: fallo al conectar o esperar respuesta: {err}"));
     if err.is_connect() {
         DOWNLOAD_CONNECT_ERROR.to_string()
     } else {
@@ -298,12 +316,12 @@ fn map_download_send_error(err: reqwest::Error) -> String {
 }
 
 fn map_download_stream_error(err: reqwest::Error) -> String {
-    eprintln!("[updater] descarga: corte o falta de datos: {err}");
+    note_cause(format!("[updater] descarga: corte o falta de datos: {err}"));
     DOWNLOAD_INTERRUPTED_ERROR.to_string()
 }
 
 fn log_save_error(context: &str, err: impl std::fmt::Display) -> String {
-    eprintln!("[updater] descarga: {context}: {err}");
+    note_cause(format!("[updater] descarga: {context}: {err}"));
     DOWNLOAD_SAVE_ERROR.to_string()
 }
 
@@ -320,7 +338,7 @@ async fn fetch_manifest_from(
         .send()
         .await
         .map_err(|err| {
-            eprintln!("[updater] manifiesto: fallo de red: {err}");
+            note_cause(format!("[updater] manifiesto: fallo de red: {err}"));
             CHECK_NETWORK_ERROR.to_string()
         })?;
     if !response.status().is_success() {
@@ -402,8 +420,7 @@ pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-#[tauri::command]
-pub async fn check_update(app: AppHandle) -> Result<UpdateCheckDto, String> {
+async fn check_update_inner(app: &AppHandle) -> Result<UpdateCheckDto, String> {
     let current_version = app.package_info().version.to_string();
     let client = build_client()?;
     let manifest = fetch_manifest(&client).await?;
@@ -418,6 +435,33 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateCheckDto, String> {
     })
 }
 
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> Result<UpdateCheckDto, String> {
+    let started = Instant::now();
+    let _ = take_cause();
+    let result = check_update_inner(&app).await;
+    let ok = result.is_ok();
+    let cause = if ok {
+        None
+    } else {
+        take_cause().or_else(|| result.as_ref().err().cloned())
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    crate::telemetry::event(
+        "updater",
+        Some(ok),
+        Some(ms),
+        json!({
+            "stage": "check",
+            "ok": ok,
+            "cause": cause,
+            "bytes": Value::Null,
+            "ms": ms,
+        }),
+    );
+    result
+}
+
 async fn download_apk(
     client: &reqwest::Client,
     manifest: &Manifest,
@@ -429,15 +473,15 @@ async fn download_apk(
         .await
         .map_err(map_download_send_error)?;
     if !response.status().is_success() {
-        eprintln!("[updater] descarga: estado HTTP {}", response.status());
+        note_cause(format!("[updater] descarga: estado HTTP {}", response.status()));
         return Err(DOWNLOAD_HTTP_ERROR.into());
     }
     let limit = download_limit(manifest.size_bytes);
     if response.content_length().is_some_and(|len| len > limit) {
-        eprintln!(
+        note_cause(format!(
             "[updater] descarga: content-length {} supera el límite {limit}",
             response.content_length().unwrap_or(0)
-        );
+        ));
         return Err(DOWNLOAD_MISMATCH_ERROR.into());
     }
     let temp = target.with_extension("apk.part");
@@ -451,10 +495,10 @@ async fn download_apk(
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(map_download_stream_error)?;
             if !chunk_within_limit(total, chunk.len(), limit) {
-                eprintln!(
+                note_cause(format!(
                     "[updater] descarga: cuerpo supera el límite {limit} (llevaba {total}, trozo {})",
                     chunk.len()
-                );
+                ));
                 return Err(DOWNLOAD_MISMATCH_ERROR.to_string());
             }
             total += chunk.len() as u64;
@@ -475,10 +519,10 @@ async fn download_apk(
             &manifest.sha256,
             &actual_sha,
         ) {
-            eprintln!(
+            note_cause(format!(
                 "[updater] descarga: archivo incorrecto: total={total}, esperado={}, sha256={actual_sha}, esperado={}",
                 manifest.size_bytes, manifest.sha256
-            );
+            ));
             return Err(err);
         }
         tokio::fs::rename(&temp, target)
@@ -493,11 +537,10 @@ async fn download_apk(
     result
 }
 
-#[tauri::command]
-pub async fn download_update(app: AppHandle) -> Result<String, String> {
+async fn download_update_inner(app: &AppHandle) -> Result<String, String> {
     let _guard = DOWNLOAD_LOCK.lock().await;
     let manifest = fetch_manifest(&build_client()?).await?;
-    let dir = updates_dir(&app).await?;
+    let dir = updates_dir(app).await?;
     let filename = safe_apk_filename(&manifest.version)?;
     let target = dir.join(filename);
     if target.is_file()
@@ -514,16 +557,51 @@ pub async fn download_update(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn install_update(
-    app: AppHandle,
-    path: String,
+pub async fn download_update(app: AppHandle) -> Result<String, String> {
+    let started = Instant::now();
+    let _ = take_cause();
+    let result = download_update_inner(&app).await;
+    let ok = result.is_ok();
+    let cause = if ok {
+        None
+    } else {
+        take_cause().or_else(|| result.as_ref().err().cloned())
+    };
+    let bytes = if ok {
+        result
+            .as_ref()
+            .ok()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.len())
+    } else {
+        None
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    crate::telemetry::event(
+        "updater",
+        Some(ok),
+        Some(ms),
+        json!({
+            "stage": "download",
+            "ok": ok,
+            "cause": cause,
+            "bytes": bytes,
+            "ms": ms,
+        }),
+    );
+    result
+}
+
+async fn install_update_inner(
+    app: &AppHandle,
+    path: &str,
 ) -> Result<InstallOutcomeDto, String> {
     let cache = app
         .path()
         .app_cache_dir()
         .map_err(|_| INSTALL_PATH_ERROR.to_string())?;
     let updates_dir = cache.join("updates");
-    let validated = validate_apk_path(&updates_dir, &path)?;
+    let validated = validate_apk_path(&updates_dir, path)?;
 
     #[cfg(target_os = "android")]
     {
@@ -551,6 +629,36 @@ pub async fn install_update(
         let _ = validated;
         Err(INSTALL_PLATFORM_ERROR.into())
     }
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    path: String,
+) -> Result<InstallOutcomeDto, String> {
+    let started = Instant::now();
+    let _ = take_cause();
+    let result = install_update_inner(&app, &path).await;
+    let ok = result.is_ok();
+    let cause = if ok {
+        None
+    } else {
+        take_cause().or_else(|| result.as_ref().err().cloned())
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    crate::telemetry::event(
+        "updater",
+        Some(ok),
+        Some(ms),
+        json!({
+            "stage": "install",
+            "ok": ok,
+            "cause": cause,
+            "bytes": Value::Null,
+            "ms": ms,
+        }),
+    );
+    result
 }
 
 async fn resolve_browser_url(client: &reqwest::Client, manifest_url: &str) -> String {

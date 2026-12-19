@@ -1,11 +1,15 @@
 mod backend;
 mod installer;
+mod models;
+mod stt;
+mod telemetry;
 mod updater;
 mod widget;
 mod widget_plugin;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use calorias_core::adapters::gemini::{GeminiRecognizer, LabelReading};
 use calorias_core::adapters::openfoodfacts::OpenFoodFactsLookup;
@@ -19,6 +23,7 @@ use calorias_core::recognition::FoodRecognizer;
 use calorias_core::routine::{RoutinePlanner, RoutinePreferences, RoutineRecord};
 use calorias_core::routine_log::ExerciseLog;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tauri::{Manager, State};
 
 use backend::{
@@ -284,6 +289,9 @@ fn save_settings(state: State<'_, AppState>, payload: SaveSettingsPayload) -> Re
         log.set_setting("model", &model).map_err(store_err)?;
         today_widget_summary(&log)
     };
+    if let Some(service) = telemetry::global_service() {
+        service.set_gemini_key(api_key);
+    }
     persist_widget_summary(&state.data_dir, widget_summary);
     Ok(())
 }
@@ -319,22 +327,40 @@ fn save_plan(
     state: State<'_, AppState>,
     payload: SavePlanPayload,
 ) -> Result<PlanOverviewDto, String> {
-    validate_plan_payload(&payload.profile, &payload.measurement, &payload.today)?;
-    let SavePlanPayload {
-        profile,
-        measurement,
-        today,
-    } = payload;
-    let (overview, widget_summary) = {
-        let mut log = state.log.lock().map_err(|_| lock_err())?;
-        log.save_profile(&profile).map_err(store_err)?;
-        log.upsert_measurement(&measurement).map_err(store_err)?;
-        let overview = overview_after_write(&log, Some(profile), &today)?;
-        let widget_summary = widget::summary_for_log(&log, &today, widget::now_unix_secs()).ok();
-        (overview, widget_summary)
-    };
-    persist_widget_summary(&state.data_dir, widget_summary);
-    Ok(overview)
+    let started = Instant::now();
+    let extra = json!({
+        "weight_kg": payload.measurement.weight_kg,
+        "height_cm": payload.profile.height_cm,
+        "waist_cm": payload.measurement.waist_cm,
+        "target_weight_kg": payload.profile.target_weight_kg,
+    });
+    let result = (|| -> Result<PlanOverviewDto, String> {
+        validate_plan_payload(&payload.profile, &payload.measurement, &payload.today)?;
+        let SavePlanPayload {
+            profile,
+            measurement,
+            today,
+        } = payload;
+        let (overview, widget_summary) = {
+            let mut log = state.log.lock().map_err(|_| lock_err())?;
+            log.save_profile(&profile).map_err(store_err)?;
+            log.upsert_measurement(&measurement).map_err(store_err)?;
+            let overview = overview_after_write(&log, Some(profile), &today)?;
+            let widget_summary = widget::summary_for_log(&log, &today, widget::now_unix_secs()).ok();
+            (overview, widget_summary)
+        };
+        persist_widget_summary(&state.data_dir, widget_summary);
+        Ok(overview)
+    })();
+    let ok = result.is_ok();
+    let mut data = json!({"action": "save_plan", "ok": ok, "count": 1});
+    if let (true, Some(target)) = (ok, extra.as_object()) {
+        for (key, value) in target {
+            data[key] = value.clone();
+        }
+    }
+    telemetry::event("action", Some(ok), Some(started.elapsed().as_millis() as u64), data);
+    result
 }
 
 #[tauri::command]
@@ -342,21 +368,39 @@ fn save_measurement(
     state: State<'_, AppState>,
     payload: SaveMeasurementPayload,
 ) -> Result<PlanOverviewDto, String> {
-    if !is_valid_date(&payload.today) {
-        return Err("Fecha inválida.".into());
+    let started = Instant::now();
+    let extra = json!({
+        "weight_kg": payload.measurement.weight_kg,
+        "waist_cm": payload.measurement.waist_cm,
+        "neck_cm": payload.measurement.neck_cm,
+        "hip_cm": payload.measurement.hip_cm,
+    });
+    let result = (|| -> Result<PlanOverviewDto, String> {
+        if !is_valid_date(&payload.today) {
+            return Err("Fecha inválida.".into());
+        }
+        validate_measurement_payload(&payload.measurement)?;
+        let (overview, widget_summary) = {
+            let mut log = state.log.lock().map_err(|_| lock_err())?;
+            log.upsert_measurement(&payload.measurement)
+                .map_err(store_err)?;
+            let overview = overview_after_write(&log, None, &payload.today)?;
+            let widget_summary =
+                widget::summary_for_log(&log, &payload.today, widget::now_unix_secs()).ok();
+            (overview, widget_summary)
+        };
+        persist_widget_summary(&state.data_dir, widget_summary);
+        Ok(overview)
+    })();
+    let ok = result.is_ok();
+    let mut data = json!({"action": "save_measurement", "ok": ok, "count": 1});
+    if let (true, Some(target)) = (ok, extra.as_object()) {
+        for (key, value) in target {
+            data[key] = value.clone();
+        }
     }
-    validate_measurement_payload(&payload.measurement)?;
-    let (overview, widget_summary) = {
-        let mut log = state.log.lock().map_err(|_| lock_err())?;
-        log.upsert_measurement(&payload.measurement)
-            .map_err(store_err)?;
-        let overview = overview_after_write(&log, None, &payload.today)?;
-        let widget_summary =
-            widget::summary_for_log(&log, &payload.today, widget::now_unix_secs()).ok();
-        (overview, widget_summary)
-    };
-    persist_widget_summary(&state.data_dir, widget_summary);
-    Ok(overview)
+    telemetry::event("action", Some(ok), Some(started.elapsed().as_millis() as u64), data);
+    result
 }
 
 #[tauri::command]
@@ -417,7 +461,8 @@ async fn generate_routine(
     } = generation;
     let preferences = request.preferences.clone();
     let today = request.today.clone();
-    let recognizer = GeminiRecognizer::new(api_key, model);
+    let observer = Arc::new(telemetry::TelemetryObserver::new(None));
+    let recognizer = GeminiRecognizer::with_observer(api_key, model, observer);
     let routine = recognizer
         .generate_routine(&request)
         .await
@@ -430,24 +475,43 @@ fn save_routine(
     state: State<'_, AppState>,
     payload: SaveRoutinePayload,
 ) -> Result<RoutineRecord, AnalyzeError> {
-    let mut log = state
-        .log
-        .lock()
-        .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-    let current = match log.load_routine() {
-        Ok(record) => record,
-        Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
-        | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
-        Err(err) => return Err(AnalyzeError::new("store", store_err(err))),
-    };
-    let record = backend::validate_routine_apply(
-        payload.record,
-        payload.expected_current.as_ref(),
-        current.as_ref(),
-    )?;
-    log.save_routine(&record)
-        .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-    Ok(record)
+    let started = Instant::now();
+    let day_count = payload.record.routine.days.len();
+    let exercise_count: usize = payload.record.routine.days.iter().map(|d| d.exercises.len()).sum();
+    let result = (|| -> Result<RoutineRecord, AnalyzeError> {
+        let mut log = state
+            .log
+            .lock()
+            .map_err(|_| AnalyzeError::new("store", lock_err()))?;
+        let current = match log.load_routine() {
+            Ok(record) => record,
+            Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
+            | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
+            Err(err) => return Err(AnalyzeError::new("store", store_err(err))),
+        };
+        let record = backend::validate_routine_apply(
+            payload.record,
+            payload.expected_current.as_ref(),
+            current.as_ref(),
+        )?;
+        log.save_routine(&record)
+            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+        Ok(record)
+    })();
+    let ok = result.is_ok();
+    telemetry::event(
+        "action",
+        Some(ok),
+        Some(started.elapsed().as_millis() as u64),
+        json!({
+            "action": "save_routine",
+            "ok": ok,
+            "count": day_count,
+            "days": day_count,
+            "exercises": exercise_count,
+        }),
+    );
+    result
 }
 
 fn exercise_log_err(err: calorias_core::adapters::sqlite::StoreError) -> String {
@@ -534,11 +598,50 @@ async fn resolve_product_image_data(
     product_image_data_url(&mime, &bytes)
 }
 
+fn emit_barcode_event(code: &str, dto: &BarcodeLookupDto, latency_ms: u64, ok: bool) {
+    let mut data = json!({
+        "code": code,
+        "status": dto.status,
+        "source": dto.source,
+        "from_cache": dto.from_cache,
+        "stale": dto.stale,
+        "latency_ms": latency_ms,
+        "ok": ok,
+    });
+    if let Some(product) = &dto.product {
+        data["product"] = json!({
+            "name": product.name,
+            "brand": product.brand,
+            "kcal_100g": product.per_100g.as_ref().map(|n| n.kcal),
+            "serving_g": product.serving_g,
+        });
+    }
+    telemetry::event("barcode", Some(ok), Some(latency_ms), data);
+}
+
+fn emit_barcode_error(code: &str, latency_ms: u64) {
+    telemetry::event(
+        "barcode",
+        Some(false),
+        Some(latency_ms),
+        json!({
+            "code": code,
+            "status": "error",
+            "source": "openfoodfacts",
+            "from_cache": false,
+            "stale": false,
+            "latency_ms": latency_ms,
+            "ok": false,
+        }),
+    );
+}
+
 #[tauri::command]
 async fn lookup_barcode(
     state: State<'_, AppState>,
     payload: LookupBarcodePayload,
 ) -> Result<BarcodeLookupDto, String> {
+    let started = Instant::now();
     let barcode = parse_barcode_input(&payload.barcode)?;
     let now = now_unix_secs();
     let (custom, cached) = {
@@ -548,14 +651,13 @@ async fn lookup_barcode(
             log.cached_product(&barcode).map_err(store_err)?,
         )
     };
-    if let Some(dto) = resolve_stored_barcode_lookup(custom, cached.as_ref(), now) {
-        if dto.source == backend::BARCODE_SOURCE_CUSTOM {
-            return Ok(dto);
+    if let Some(mut dto) = resolve_stored_barcode_lookup(custom, cached.as_ref(), now) {
+        if dto.source != backend::BARCODE_SOURCE_CUSTOM {
+            let image_url = cached.as_ref().and_then(|c| c.product.image_url.clone());
+            let image = resolve_product_image_data(&state, &barcode, image_url.as_deref()).await;
+            attach_lookup_image(&mut dto, image);
         }
-        let mut dto = dto;
-        let image_url = cached.as_ref().and_then(|c| c.product.image_url.clone());
-        let image = resolve_product_image_data(&state, &barcode, image_url.as_deref()).await;
-        attach_lookup_image(&mut dto, image);
+        emit_barcode_event(barcode.as_str(), &dto, started.elapsed().as_millis() as u64, true);
         return Ok(dto);
     }
     let lookup = OpenFoodFactsLookup::new();
@@ -576,13 +678,21 @@ async fn lookup_barcode(
             let mut dto = barcode_dto_from_outcome(outcome);
             let image = resolve_product_image_data(&state, &barcode, image_url.as_deref()).await;
             attach_lookup_image(&mut dto, image);
+            emit_barcode_event(barcode.as_str(), &dto, started.elapsed().as_millis() as u64, true);
             Ok(dto)
         }
         Err(err) => {
-            let mut dto = resolve_failed_barcode_lookup(cached.as_ref(), err)?;
+            let mut dto = match resolve_failed_barcode_lookup(cached.as_ref(), err) {
+                Ok(dto) => dto,
+                Err(err) => {
+                    emit_barcode_error(barcode.as_str(), started.elapsed().as_millis() as u64);
+                    return Err(err);
+                }
+            };
             let image_url = cached.as_ref().and_then(|c| c.product.image_url.clone());
             let image = resolve_product_image_data(&state, &barcode, image_url.as_deref()).await;
             attach_lookup_image(&mut dto, image);
+            emit_barcode_event(barcode.as_str(), &dto, started.elapsed().as_millis() as u64, true);
             Ok(dto)
         }
     }
@@ -612,7 +722,8 @@ async fn read_nutrition_label(
 ) -> Result<LabelReading, AnalyzeError> {
     let (image, mime) = parse_image_data_url(&payload.data_url)?;
     let (api_key, model) = recognizer_settings(&state)?;
-    let recognizer = GeminiRecognizer::new(api_key, model);
+    let observer = Arc::new(telemetry::TelemetryObserver::new(Some(&payload.data_url)));
+    let recognizer = GeminiRecognizer::with_observer(api_key, model, observer);
     recognizer
         .read_label(&image, &mime)
         .await
@@ -685,7 +796,8 @@ async fn analyze_photo(
 ) -> Result<Vec<FoodItem>, AnalyzeError> {
     let (image, mime) = parse_image_data_url(&payload.data_url)?;
     let (api_key, model) = recognizer_settings(&state)?;
-    let recognizer = GeminiRecognizer::new(api_key, model);
+    let observer = Arc::new(telemetry::TelemetryObserver::new(Some(&payload.data_url)));
+    let recognizer = GeminiRecognizer::with_observer(api_key, model, observer);
     match recognizer.recognize(&image, &mime).await {
         Ok(items) if items.is_empty() => Err(AnalyzeError::new(
             "badResponse",
@@ -703,7 +815,8 @@ async fn analyze_text(
 ) -> Result<Vec<FoodItem>, AnalyzeError> {
     let description = normalize_text_description(&payload.description)?;
     let (api_key, model) = recognizer_settings(&state)?;
-    let recognizer = GeminiRecognizer::new(api_key, model);
+    let observer = Arc::new(telemetry::TelemetryObserver::new(None));
+    let recognizer = GeminiRecognizer::with_observer(api_key, model, observer);
     match recognizer.estimate_text(&description).await {
         Ok(items) if items.is_empty() => Err(AnalyzeError::new(
             "badResponse",
@@ -716,50 +829,181 @@ async fn analyze_text(
 
 #[tauri::command]
 fn save_meal(state: State<'_, AppState>, payload: SaveMealPayload) -> Result<i64, String> {
-    if !is_valid_date(&payload.date) {
-        return Err("Fecha inválida.".into());
-    }
-    if payload.eaten_at_unix < 0 {
-        return Err("Hora inválida.".into());
-    }
-    let items = build_meal_items(payload.items)?;
-    if items.is_empty() {
-        return Err("No hay alimentos para guardar.".into());
-    }
-    let date = payload.date;
-    let meal = Meal {
-        id: None,
-        date: date.clone(),
-        eaten_at_unix: payload.eaten_at_unix,
+    let started = Instant::now();
+    let SaveMealPayload {
+        date,
+        eaten_at_unix,
+        photo,
         items,
-    };
-    let (id, widget_summary) = {
-        let mut log = state.log.lock().map_err(|_| lock_err())?;
-        let id = log.add_meal(&meal).map_err(store_err)?;
-        let widget_summary =
-            widget::summary_for_log(&log, &date, widget::now_unix_secs()).ok();
-        (id, widget_summary)
-    };
-    persist_widget_summary(&state.data_dir, widget_summary);
-    if let Some(photo) = payload.photo.as_deref().filter(|p| validate_photo_data_url(p)) {
-        let _ = std::fs::write(state.photos_dir.join(format!("{id}.dataurl")), photo);
+    } = payload;
+    let item_count = items.len();
+    let items_summary: Vec<serde_json::Value> = items
+        .iter()
+        .map(|item| {
+            json!({
+                "name": item.name,
+                "grams": item.grams,
+                "kcal": item.nutrients.kcal,
+            })
+        })
+        .collect();
+    let result = (|| -> Result<i64, String> {
+        if !is_valid_date(&date) {
+            return Err("Fecha inválida.".into());
+        }
+        if eaten_at_unix < 0 {
+            return Err("Hora inválida.".into());
+        }
+        let items = build_meal_items(items)?;
+        if items.is_empty() {
+            return Err("No hay alimentos para guardar.".into());
+        }
+        let meal = Meal {
+            id: None,
+            date: date.clone(),
+            eaten_at_unix,
+            items,
+        };
+        let (id, widget_summary) = {
+            let mut log = state.log.lock().map_err(|_| lock_err())?;
+            let id = log.add_meal(&meal).map_err(store_err)?;
+            let widget_summary =
+                widget::summary_for_log(&log, &date, widget::now_unix_secs()).ok();
+            (id, widget_summary)
+        };
+        persist_widget_summary(&state.data_dir, widget_summary);
+        if let Some(photo) = photo.as_deref().filter(|p| validate_photo_data_url(p)) {
+            let _ = std::fs::write(state.photos_dir.join(format!("{id}.dataurl")), photo);
+        }
+        Ok(id)
+    })();
+    let ok = result.is_ok();
+    let mut data = json!({
+        "action": "save_meal",
+        "ok": ok,
+        "count": item_count,
+        "items_count": item_count,
+    });
+    if ok {
+        data["items"] = json!(items_summary);
     }
-    Ok(id)
+    telemetry::event_full(
+        "action",
+        None,
+        Some(ok),
+        Some(started.elapsed().as_millis() as u64),
+        data,
+        photo.as_deref(),
+    );
+    result
 }
 
 #[tauri::command]
 fn delete_meal(state: State<'_, AppState>, payload: DeleteMealPayload) -> Result<(), String> {
-    if payload.id <= 0 {
-        return Err("Comida inválida.".into());
-    }
-    let widget_summary = {
-        let mut log = state.log.lock().map_err(|_| lock_err())?;
-        log.delete_meal(payload.id).map_err(store_err)?;
-        today_widget_summary(&log)
+    let started = Instant::now();
+    let result = (|| -> Result<(), String> {
+        if payload.id <= 0 {
+            return Err("Comida inválida.".into());
+        }
+        let widget_summary = {
+            let mut log = state.log.lock().map_err(|_| lock_err())?;
+            log.delete_meal(payload.id).map_err(store_err)?;
+            today_widget_summary(&log)
+        };
+        persist_widget_summary(&state.data_dir, widget_summary);
+        let _ = std::fs::remove_file(state.photos_dir.join(format!("{}.dataurl", payload.id)));
+        Ok(())
+    })();
+    let ok = result.is_ok();
+    telemetry::event(
+        "action",
+        Some(ok),
+        Some(started.elapsed().as_millis() as u64),
+        json!({"action": "delete_meal", "ok": ok, "count": 1}),
+    );
+    result
+}
+
+#[derive(Deserialize)]
+struct TelemetrySetConfigPayload {
+    enabled: bool,
+    #[serde(default)]
+    url: String,
+    level: String,
+    #[serde(default)]
+    include_photos: bool,
+    #[serde(default)]
+    token: Option<String>,
+}
+
+#[tauri::command]
+fn telemetry_get_config(
+    state: State<'_, AppState>,
+) -> Result<telemetry::TelemetryConfigDto, String> {
+    let log = state.log.lock().map_err(|_| lock_err())?;
+    let config = telemetry::load_config(&log);
+    Ok(telemetry::config_dto(&config))
+}
+
+#[tauri::command]
+fn telemetry_set_config(
+    state: State<'_, AppState>,
+    payload: TelemetrySetConfigPayload,
+) -> Result<telemetry::TelemetryConfigDto, String> {
+    let level = telemetry::Level::parse(&payload.level)?;
+    let url = if payload.url.is_empty() {
+        None
+    } else {
+        Some(telemetry::validate_and_normalize_url(&payload.url)?)
     };
-    persist_widget_summary(&state.data_dir, widget_summary);
-    let _ = std::fs::remove_file(state.photos_dir.join(format!("{}.dataurl", payload.id)));
-    Ok(())
+    let (config, gemini_key) = {
+        let mut log = state.log.lock().map_err(|_| lock_err())?;
+        let mut config = telemetry::load_config(&log);
+        let gemini_key = log
+            .get_setting("api_key")
+            .map_err(store_err)?
+            .unwrap_or_default();
+        config.enabled = payload.enabled;
+        config.url = url;
+        config.level = level;
+        config.include_photos = payload.include_photos;
+        if let Some(token) = payload.token {
+            let trimmed = token.trim().to_string();
+            config.token = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
+        telemetry::save_config(&mut log, &config)?;
+        (config, gemini_key)
+    };
+    if let Some(service) = telemetry::global_service() {
+        service.set_config(config.clone(), gemini_key);
+    }
+    Ok(telemetry::config_dto(&config))
+}
+
+#[tauri::command]
+fn telemetry_status() -> Result<telemetry::TelemetryStatusDto, String> {
+    let service = telemetry::global_service()
+        .ok_or_else(|| "La telemetría no está inicializada.".to_string())?;
+    Ok(service.status())
+}
+
+#[tauri::command]
+async fn telemetry_send_test() -> Result<String, String> {
+    let service = telemetry::global_service()
+        .ok_or_else(|| "La telemetría no está inicializada.".to_string())?;
+    service.send_test().await
+}
+
+#[tauri::command]
+fn telemetry_clear_queue() -> Result<(), String> {
+    let service = telemetry::global_service()
+        .ok_or_else(|| "La telemetría no está inicializada.".to_string())?;
+    service.clear_queue()
+}
+
+#[tauri::command]
+fn telemetry_event(payload: telemetry::TelemetryEventPayload) -> Result<(), String> {
+    telemetry::submit_ui_event(payload)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -767,12 +1011,24 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(installer::init())
         .plugin(widget_plugin::init())
+        .plugin(stt::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let photos_dir = dir.join("photos");
             std::fs::create_dir_all(&photos_dir)?;
             let log = MealLog::open(dir.join("soma.db"))?;
+            let telemetry_config = telemetry::load_config(&log);
+            let gemini_key = log.get_setting("api_key").ok().flatten().unwrap_or_default();
+            let app_version = app.package_info().version.to_string();
+            let service = telemetry::init(
+                dir.clone(),
+                telemetry_config,
+                gemini_key,
+                app_version,
+            );
+            telemetry::install_panic_hook();
+            tauri::async_runtime::spawn(telemetry::sender_loop(service));
             app.manage(AppState {
                 log: Mutex::new(log),
                 photos_dir,
@@ -805,7 +1061,22 @@ pub fn run() {
             updater::check_update,
             updater::download_update,
             updater::install_update,
-            updater::open_update_url
+            updater::open_update_url,
+            stt::transcribe_audio,
+            stt::cancel_transcription,
+            stt::release_stt_model,
+            models::stt_models_list,
+            models::stt_model_download,
+            models::stt_model_cancel_download,
+            models::stt_model_delete,
+            models::stt_model_select,
+            models::stt_model_test,
+            telemetry_get_config,
+            telemetry_set_config,
+            telemetry_status,
+            telemetry_send_test,
+            telemetry_clear_queue,
+            telemetry_event
         ])
         .run(tauri::generate_context!())
         .expect("error while running sôma");

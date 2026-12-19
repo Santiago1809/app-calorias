@@ -71,6 +71,7 @@ rust {
 }
 
 dependencies {
+    implementation(files("libs/sherpa-onnx-jvm-2.0.4.jar"))
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

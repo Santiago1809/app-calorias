@@ -1,3 +1,3 @@
 [workspace]
 resolver = "3"
-members = ["crates/calorias-core", "ui", "src-tauri"]
+members = ["crates/calorias-core", "crates/soma-stt", "ui", "src-tauri"]

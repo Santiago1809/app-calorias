@@ -67,6 +67,7 @@ class WidgetProvider : AppWidgetProvider() {
             val balance: String,
             val subtitle: String,
             val contentDescription: String,
+            val balanceDescription: String,
         )
 
         fun updateAll(context: Context) {
@@ -131,6 +132,7 @@ class WidgetProvider : AppWidgetProvider() {
                 balanceTextSizeSp(display.balance),
             )
             views.setContentDescription(R.id.widget_root, display.contentDescription)
+            views.setContentDescription(R.id.widget_balance, display.balanceDescription)
 
             buildPendingIntent(context, add = false)?.let { pending ->
                 views.setOnClickPendingIntent(R.id.widget_root, pending)
@@ -223,10 +225,12 @@ class WidgetProvider : AppWidgetProvider() {
             if (summary.date != today) {
                 if (!isValidGoal(summary.goalKcal)) return fallbackDisplay()
                 val goal = formatKcal(summary.goalKcal)
+                val goalUnit = kcalUnit(summary.goalKcal)
                 return WidgetDisplay(
                     balance = goal,
                     subtitle = "Llevas 0 de $goal kcal",
-                    contentDescription = "Te quedan hoy: $goal kcal. Llevas 0 de $goal kcal.",
+                    contentDescription = "Te quedan $goal $goalUnit hoy. Llevas 0 de $goal $goalUnit.",
+                    balanceDescription = "Te quedan $goal $goalUnit hoy",
                 )
             }
             if (!isValidGoal(summary.goalKcal) ||
@@ -238,10 +242,13 @@ class WidgetProvider : AppWidgetProvider() {
             val goal = formatKcal(summary.goalKcal)
             val consumed = formatKcal(summary.consumedKcal)
             val remaining = formatKcal(summary.remainingKcal)
+            val remainingUnit = kcalUnit(summary.remainingKcal)
+            val goalUnit = kcalUnit(summary.goalKcal)
             return WidgetDisplay(
                 balance = remaining,
                 subtitle = "Llevas $consumed de $goal kcal",
-                contentDescription = "Te quedan hoy: $remaining kcal. Llevas $consumed de $goal kcal.",
+                contentDescription = "Te quedan $remaining $remainingUnit hoy. Llevas $consumed de $goal $goalUnit.",
+                balanceDescription = "Te quedan $remaining $remainingUnit hoy",
             )
         }
 
@@ -254,7 +261,13 @@ class WidgetProvider : AppWidgetProvider() {
                 balance = "—",
                 subtitle = "Abre sôma",
                 contentDescription = "Abre sôma para ver tu saldo de calorías.",
+                balanceDescription = "Abre sôma para ver tu saldo de calorías.",
             )
+        }
+
+        private fun kcalUnit(value: Double): String {
+            val rounded = value.roundToLong()
+            return if (rounded == 1L || rounded == -1L) "kilocaloría" else "kilocalorías"
         }
 
         internal fun formatKcal(value: Double): String {

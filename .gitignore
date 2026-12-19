@@ -10,6 +10,7 @@
 /src-tauri/gen/android/.tauri/
 /src-tauri/gen/android/local.properties
 /src-tauri/gen/android/app/src/main/jniLibs/
+/src-tauri/gen/android/app/libs/
 /src-tauri/gen/android/app/src/main/assets/
 /src-tauri/gen/schemas/
 /.impeccable/mocks/
@@ -17,3 +18,8 @@
 /.impeccable/review/
 /.impeccable/hook.cache.json
 /.atl/
+
+# Telemetría de diagnóstico: nada generado se versiona
+__pycache__/
+*.pyc
+*.jsonl

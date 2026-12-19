@@ -662,7 +662,7 @@ pub fn validate_model(text: &str) -> Result<String, &'static str> {
 
 pub fn review_hint(any_changed: bool) -> &'static str {
     if any_changed {
-        "Los valores en naranja son tus correcciones; se aplican al guardar."
+        "Los valores modificados (en naranja) son tus correcciones; se aplican al guardar."
     } else {
         "Estimación de Gemini. Puedes corregirla."
     }
@@ -2138,9 +2138,802 @@ pub fn accept_scanned_code(last_accepted: Option<&str>, raw: &str) -> ScanCodeOu
     }
 }
 
+
+// ---------- accessibility: spoken phrases ----------
+
+pub const SCANNER_CAMERA_OPEN_ANNOUNCEMENT: &str =
+    "Cámara abierta, apunta al código de barras del producto";
+pub const SCANNER_CODE_DETECTED_ANNOUNCEMENT: &str = "Código detectado, buscando producto";
+pub const MEAL_SAVED_ANNOUNCEMENT: &str = "Comida guardada";
+
+/// Removes control and bidi characters and collapses whitespace for spoken labels.
+pub fn clean_speech_text(input: &str) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for ch in input.chars() {
+        if ch.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if ch.is_control()
+            || matches!(
+                ch,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FEFF}'
+            )
+        {
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out.trim().to_string()
+}
+
+/// Spoken kilocalories with singular/plural and a spoken minus for negative values.
+pub fn spoken_kcal(value: f64) -> String {
+    if !value.is_finite() {
+        return "0 kilocalorías".into();
+    }
+    let rounded = value.round();
+    if rounded == 0.0 {
+        return "0 kilocalorías".into();
+    }
+    let mag = fmt_number(rounded.abs());
+    let unit = if (rounded.abs() - 1.0).abs() < 0.5 {
+        "kilocaloría"
+    } else {
+        "kilocalorías"
+    };
+    if rounded < 0.0 {
+        format!("menos {mag} {unit}")
+    } else {
+        format!("{mag} {unit}")
+    }
+}
+
+pub fn spoken_grams(value: f64) -> String {
+    if !value.is_finite() {
+        return "0 gramos".into();
+    }
+    let rounded = (value.abs() * 10.0).round() / 10.0;
+    let mag = if (rounded - rounded.trunc()).abs() < 1e-9 {
+        fmt_number(rounded)
+    } else {
+        fmt_decimal(rounded, 1)
+    };
+    let unit = if (rounded - 1.0).abs() < 1e-9 {
+        "gramo"
+    } else {
+        "gramos"
+    };
+    if value < 0.0 && rounded > 0.0 {
+        format!("menos {mag} {unit}")
+    } else {
+        format!("{mag} {unit}")
+    }
+}
+
+pub fn spoken_kg(value: f64) -> String {
+    if !value.is_finite() {
+        return "0 kilogramos".into();
+    }
+    let rounded = (value.abs() * 100.0).round() / 100.0;
+    let mag = fmt_decimal(rounded, 2);
+    let unit = if (rounded - 1.0).abs() < 1e-9 {
+        "kilogramo"
+    } else {
+        "kilogramos"
+    };
+    if value < 0.0 && rounded > 0.0 {
+        format!("menos {mag} {unit}")
+    } else {
+        format!("{mag} {unit}")
+    }
+}
+
+/// Full spoken label for one ledger row on Hoy.
+pub fn ledger_reading(
+    time: &str,
+    foods: &str,
+    debit_kcal: f64,
+    after_kcal: f64,
+    last: bool,
+) -> String {
+    let time = clean_speech_text(time);
+    let prefix = if time.is_empty() {
+        "Comida".to_string()
+    } else {
+        format!("A las {time}")
+    };
+    let foods = clean_speech_text(foods);
+    let foods = if foods.is_empty() {
+        "sin alimentos".to_string()
+    } else {
+        foods
+    };
+    let debit = if debit_kcal.is_finite() {
+        debit_kcal.abs()
+    } else {
+        0.0
+    };
+    format!(
+        "{prefix}: {foods}; resta {}; {} {}",
+        spoken_kcal(debit),
+        qualifier(last),
+        spoken_kcal(after_kcal),
+    )
+}
+
+/// Full spoken label for one item row in "Revisa y guarda".
+pub fn review_item_reading(name: &str, grams: f64, kcal: f64, changed: bool) -> String {
+    let clean = clean_speech_text(name);
+    let name = if clean.is_empty() {
+        "Alimento sin nombre".to_string()
+    } else {
+        clean
+    };
+    let mut line = format!(
+        "{name}: {}, {}",
+        spoken_grams(grams),
+        spoken_kcal(kcal)
+    );
+    if changed {
+        line.push_str(", modificado sin guardar");
+    }
+    line
+}
+
+/// Full spoken label for one exercise row of a routine day.
+pub fn exercise_reading(
+    name: &str,
+    sets: u8,
+    reps: &str,
+    rest_seconds: Option<u16>,
+    last_kg: Option<f64>,
+) -> String {
+    let clean = clean_speech_text(name);
+    let name = if clean.is_empty() {
+        "Ejercicio".to_string()
+    } else {
+        clean
+    };
+    let sets_part = if sets == 1 {
+        "1 serie".to_string()
+    } else {
+        format!("{sets} series")
+    };
+    let reps = clean_speech_text(reps);
+    let dose = if reps.is_empty() {
+        format!("{sets_part} sin repeticiones")
+    } else if reps.to_lowercase().contains("repeticion") {
+        format!("{sets_part} de {reps}")
+    } else {
+        format!("{sets_part} de {reps} repeticiones")
+    };
+    let rest = match rest_seconds {
+        Some(1) => "descanso de 1 segundo".to_string(),
+        Some(seconds) if seconds > 1 => format!("descanso de {seconds} segundos"),
+        _ => "sin descanso".to_string(),
+    };
+    let last = match last_kg.filter(|v| v.is_finite() && (0.0..=1000.0).contains(v)) {
+        Some(kg) => format!("última vez {}", spoken_kg(kg)),
+        None => "primera vez".to_string(),
+    };
+    format!("{name}: {dose}; {rest}; {last}")
+}
+
+/// Spoken label for a routine day tab, including its suggested weekday.
+pub fn routine_tab_reading(days_per_week: u8, today: &str, index: usize) -> String {
+    let day = routine_day_names(days_per_week)
+        .get(index)
+        .copied()
+        .unwrap_or("");
+    let today_flag = routine_day_is_today(days_per_week, today, index);
+    match (day.is_empty(), today_flag) {
+        (true, true) => format!("Día {}, {}", index + 1, ROUTINE_TODAY_LABEL),
+        (true, false) => format!("Día {}", index + 1),
+        (false, true) => format!("Día {}, {}, {}", index + 1, day, ROUTINE_TODAY_LABEL),
+        (false, false) => format!("Día {}, {}", index + 1, day),
+    }
+}
+
+/// Announcement when a product lookup succeeds.
+pub fn product_found_announcement(name: &str, kcal_per_100g: f64) -> String {
+    let clean = clean_speech_text(name);
+    let name = if clean.is_empty() {
+        "Producto sin nombre".to_string()
+    } else {
+        clean
+    };
+    format!(
+        "Producto encontrado: {name}, {} por 100 gramos",
+        spoken_kcal(kcal_per_100g)
+    )
+}
+
+
+// Dictado de voz (S15 / S18). Se compila con la feature `dictation` o en
+// pruebas para que la lógica pura y sus tests sigan disponibles. Para
+// reactivarlo en la app: `trunk build --release --features dictation`
+// (y `cargo build/clippy/test -p soma-ui --features dictation`).
+#[cfg(any(test, feature = "dictation"))]
+pub mod dictation {
+// ---------- dictado de voz (S15 / S18) ----------
+
+pub const DICTATION_START_LABEL: &str = "Dictar";
+pub const DICTATION_START_ARIA_LABEL: &str = "Dictar con la voz";
+pub const DICTATION_STOP_LABEL: &str = "Terminar";
+pub const DICTATION_CANCEL_LABEL: &str = "Cancelar";
+pub const DICTATION_KEYBOARD_LABEL: &str = "Escribir con el teclado";
+pub const DICTATION_RECORDING_TITLE: &str = "Escuchando…";
+pub const DICTATION_RECORDING_BODY: &str =
+    "Habla con normalidad. Toca «Terminar» cuando acabes.";
+pub const DICTATION_TRANSCRIBING_TITLE: &str = "Transcribiendo…";
+pub const DICTATION_TRANSCRIBING_BODY: &str =
+    "Se hace en tu teléfono, sin internet. Puede tardar unos segundos.";
+pub const DICTATION_TRANSCRIBE_PROGRESS_LABEL: &str = "Progreso de la transcripción";
+pub const DICTATION_NO_PERMISSION_TITLE: &str = "Falta permiso para el micrófono";
+pub const DICTATION_NO_PERMISSION_BODY: &str =
+    "sôma lo usa solo mientras dictas y nada sale del teléfono. Actívalo en Ajustes de Android → Aplicaciones → sôma → Permisos, o escribe la comida con el teclado.";
+pub const DICTATION_ANNOUNCE_RECORDING: &str = "Grabando";
+pub const DICTATION_ANNOUNCE_TRANSCRIBING: &str =
+    "Transcribiendo, puede tardar unos segundos";
+pub const DICTATION_ANNOUNCE_SLOW: &str = "Sigue transcribiendo, falta poco";
+pub const DICTATION_ANNOUNCE_READY: &str = "Dictado listo, revisa el texto";
+pub const DICTATION_ANNOUNCE_CANCELLED_BG: &str = "Dictado cancelado al salir de la app";
+pub const DICTATION_ANNOUNCE_STOPPED_MAX: &str =
+    "Llegaste a los 30 segundos; se detuvo la grabación.";
+pub const DICTATION_NOTHING_HEARD: &str =
+    "No se escuchó nada. Acerca el teléfono y habla un poco más fuerte.";
+pub const DICTATION_TOO_SHORT: &str = "Fue muy corto";
+pub const DICTATION_TOO_LONG: &str = "El audio es demasiado largo para dictarlo.";
+pub const DICTATION_FAILED: &str = "El dictado falló, escribe la comida.";
+pub const DICTATION_PLATFORM_ERROR: &str =
+    "El dictado local solo está disponible en Android.";
+pub const DICTATION_CONFIRM_RECORDING_TITLE: &str = "¿Cancelar la grabación?";
+pub const DICTATION_CONFIRM_RECORDING_BODY: &str =
+    "Se pierde el audio que estás grabando y no se transcribe.";
+pub const DICTATION_CONFIRM_RECORDING_SAFE: &str = "Seguir grabando";
+pub const DICTATION_CONFIRM_RECORDING_DANGER: &str = "Sí, descartar grabación";
+pub const DICTATION_CONFIRM_TRANSCRIBING_TITLE: &str = "¿Cancelar la transcripción?";
+pub const DICTATION_CONFIRM_TRANSCRIBING_BODY: &str =
+    "Se descarta lo grabado y se pierde el texto que se está preparando; vuelves al cuadro de texto.";
+pub const DICTATION_CONFIRM_TRANSCRIBING_SAFE: &str = "Seguir esperando";
+pub const DICTATION_CONFIRM_TRANSCRIBING_DANGER: &str = "Sí, cancelar";
+
+pub const DICTATION_MIN_DURATION_MS: u64 = 300;
+pub const DICTATION_MAX_DURATION_MS: u64 = 30_000;
+pub const DICTATION_MAX_SECONDS: u64 = 30;
+pub const DICTATION_MAX_PCM_BASE64_BYTES: usize = 3 * 1024 * 1024;
+pub const DICTATION_TARGET_SAMPLE_RATE: u32 = 16_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictationState {
+    Inactivo,
+    Solicitando,
+    Grabando,
+    Transcribiendo,
+    Listo,
+    Error,
+}
+
+impl DictationState {
+    pub fn is_busy(self) -> bool {
+        matches!(
+            self,
+            DictationState::Solicitando
+                | DictationState::Grabando
+                | DictationState::Transcribiendo
+        )
+    }
+
+    pub fn can_start(self) -> bool {
+        matches!(
+            self,
+            DictationState::Inactivo | DictationState::Listo | DictationState::Error
+        )
+    }
+
+    pub fn is_recording(self) -> bool {
+        self == DictationState::Grabando
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictationEvent {
+    Start,
+    PermissionGranted,
+    PermissionDenied,
+    StartFailed,
+    Stop,
+    Cancel,
+    ResultReady,
+    ResultFailed,
+    Dismiss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DictationMachine {
+    pub state: DictationState,
+    pub generation: u64,
+}
+
+impl Default for DictationMachine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DictationMachine {
+    pub fn new() -> Self {
+        Self {
+            state: DictationState::Inactivo,
+            generation: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_parts(state: DictationState, generation: u64) -> Self {
+        Self { state, generation }
+    }
+
+    pub fn transition(self, event: DictationEvent) -> Option<Self> {
+        use DictationEvent as E;
+        use DictationState as S;
+        let (next, bump) = match (self.state, event) {
+            (S::Inactivo, E::Start)
+            | (S::Listo, E::Start)
+            | (S::Error, E::Start) => (S::Solicitando, true),
+            (S::Solicitando, E::PermissionGranted) => (S::Grabando, false),
+            (S::Solicitando, E::PermissionDenied) | (S::Solicitando, E::StartFailed) => {
+                (S::Error, false)
+            }
+            (S::Grabando, E::Stop) => (S::Transcribiendo, false),
+            (S::Transcribiendo, E::ResultReady) => (S::Listo, false),
+            (S::Transcribiendo, E::ResultFailed) => (S::Error, false),
+            (S::Listo, E::Dismiss) | (S::Error, E::Dismiss) => (S::Inactivo, true),
+            (_, E::Cancel) => (S::Inactivo, true),
+            _ => return None,
+        };
+        Some(Self {
+            state: next,
+            generation: if bump {
+                self.generation.wrapping_add(1)
+            } else {
+                self.generation
+            },
+        })
+    }
+
+    /// Accepts a transcription result only if it belongs to the active
+    /// transcribing generation; late results after cancel/exit are ignored.
+    pub fn apply_result(self, generation: u64, ok: bool) -> Option<Self> {
+        if self.state != DictationState::Transcribiendo || self.generation == 0 || generation != self.generation {
+            return None;
+        }
+        self.transition(if ok {
+            DictationEvent::ResultReady
+        } else {
+            DictationEvent::ResultFailed
+        })
+    }
+
+    pub fn accepts_generation(self, generation: u64) -> bool {
+        generation != 0 && self.generation == generation
+    }
+}
+
+pub fn dictation_time_label(elapsed_ms: u64) -> String {
+    let seconds = (elapsed_ms / 1000).min(DICTATION_MAX_SECONDS);
+    format!("0:{seconds:02}")
+}
+
+pub fn dictation_time_aria(elapsed_ms: u64) -> String {
+    format!(
+        "Tiempo grabado: {} de 0:30",
+        dictation_time_label(elapsed_ms)
+    )
+}
+
+pub fn dictation_max_samples(sample_rate: u32) -> usize {
+    if sample_rate == 0 {
+        return 0;
+    }
+    sample_rate as usize * DICTATION_MAX_SECONDS as usize
+}
+
+pub fn dictation_min_samples(sample_rate: u32) -> usize {
+    if sample_rate == 0 {
+        return usize::MAX;
+    }
+    let rate = sample_rate as u64;
+    ((rate * DICTATION_MIN_DURATION_MS).div_ceil(1000)) as usize
+}
+
+pub fn dictation_elapsed_ms(sample_count: usize, sample_rate: u32) -> u64 {
+    if sample_rate == 0 {
+        return 0;
+    }
+    (sample_count as u64).saturating_mul(1000) / u64::from(sample_rate)
+}
+
+pub fn dictation_too_short(sample_count: usize, sample_rate: u32) -> bool {
+    sample_count < dictation_min_samples(sample_rate)
+}
+
+/// Copies the soma-stt estimate (≈3× audio duration) for the small model.
+/// Minimum 6 s, maximum 120 s; deliberately not imported from the crate.
+pub fn estimate_transcribe_seconds(duration_ms: u64) -> u32 {
+    let seconds = duration_ms.saturating_mul(3).div_ceil(1_000);
+    seconds.clamp(6, 120) as u32
+}
+
+pub fn transcribe_wait_label(seconds: u32) -> String {
+    format!("Tarda unos {seconds} segundos (el modelo preciso es más lento)")
+}
+
+pub fn dictation_transcribe_progress_percent(elapsed_ms: u64, estimated_seconds: u32) -> u32 {
+    let total_ms = u64::from(estimated_seconds.max(1)).saturating_mul(1_000);
+    let percent = elapsed_ms.saturating_mul(95) / total_ms;
+    percent.min(95) as u32
+}
+
+pub fn transcribe_slow_announcement(
+    elapsed_ms: u64,
+    already_announced: bool,
+) -> Option<&'static str> {
+    if !already_announced && elapsed_ms >= 10_000 {
+        Some(DICTATION_ANNOUNCE_SLOW)
+    } else {
+        None
+    }
+}
+
+pub fn dictation_is_full(sample_count: usize, sample_rate: u32) -> bool {
+    let max = dictation_max_samples(sample_rate);
+    max > 0 && sample_count >= max
+}
+
+/// Returns the milestone at 10s/20s once each, never repeating and never at 30s.
+pub fn dictation_tick_announcement(
+    elapsed_ms: u64,
+    last_announced_secs: u64,
+) -> Option<(u64, String)> {
+    let secs = elapsed_ms / 1000;
+    if !(10..DICTATION_MAX_SECONDS).contains(&secs) {
+        return None;
+    }
+    let milestone = (secs / 10) * 10;
+    if milestone >= 10 && milestone > last_announced_secs {
+        Some((milestone, format!("Llevas {milestone} segundos")))
+    } else {
+        None
+    }
+}
+
+/// Keeps real text; empty or punctuation-only results mean nothing was heard.
+pub fn dictation_text_from_result(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.chars().any(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DictationInsertion {
+    pub text: String,
+    pub cursor: usize,
+}
+
+/// Inserts dictated text into `existing` at the DOM selection (UTF-16 units).
+/// Selection is replaced, surrounding text is preserved, and missing spaces at
+/// word boundaries are added once. `cursor` in the result is also UTF-16 units.
+pub fn insert_dictated_text(
+    existing: &str,
+    selection_start: usize,
+    selection_end: usize,
+    dictated: &str,
+) -> DictationInsertion {
+    let dictated = dictated.trim();
+    let mut start = selection_start.min(selection_end).min(u16_boundary_len(existing));
+    let mut end = selection_start.max(selection_end).min(u16_boundary_len(existing));
+    start = floor_utf16_boundary(existing, start);
+    end = floor_utf16_boundary(existing, end);
+    let start_byte = byte_index_from_utf16(existing, start);
+    let end_byte = byte_index_from_utf16(existing, end);
+    if dictated.is_empty() {
+        return DictationInsertion {
+            text: existing.to_string(),
+            cursor: start,
+        };
+    }
+    let before = &existing[..start_byte];
+    let after = &existing[end_byte..];
+    let first = dictated.chars().next().unwrap_or(' ');
+    let last = dictated.chars().last().unwrap_or(' ');
+    let mut insertion = String::new();
+    let needs_before = !before.is_empty()
+        && !before.chars().last().is_some_and(char::is_whitespace)
+        && !first.is_whitespace();
+    if needs_before {
+        insertion.push(' ');
+    }
+    insertion.push_str(dictated);
+    let needs_after = !after.is_empty()
+        && !after.chars().next().is_some_and(char::is_whitespace)
+        && !last.is_whitespace();
+    if needs_after {
+        insertion.push(' ');
+    }
+    let mut text = String::with_capacity(existing.len() + insertion.len());
+    text.push_str(before);
+    text.push_str(&insertion);
+    text.push_str(after);
+    let cursor_byte = before.len() + insertion.len();
+    let cursor = text[..cursor_byte].encode_utf16().count();
+    DictationInsertion { text, cursor }
+}
+
+fn u16_boundary_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn floor_utf16_boundary(s: &str, units: usize) -> usize {
+    let mut acc = 0usize;
+    for ch in s.chars() {
+        if acc >= units {
+            return acc;
+        }
+        let next = acc + ch.len_utf16();
+        if next > units {
+            return acc;
+        }
+        acc = next;
+    }
+    acc
+}
+
+fn byte_index_from_utf16(s: &str, units: usize) -> usize {
+    let mut acc = 0usize;
+    for (byte_idx, ch) in s.char_indices() {
+        if acc >= units {
+            return byte_idx;
+        }
+        let next = acc + ch.len_utf16();
+        if next > units {
+            return byte_idx;
+        }
+        acc = next;
+    }
+    s.len()
+}
+
+pub fn f32_to_pcm16(samples: &[f32]) -> Vec<i16> {
+    samples
+        .iter()
+        .map(|&s| {
+            if s.is_nan() {
+                0
+            } else if s.is_infinite() {
+                if s.is_sign_positive() {
+                    i16::MAX
+                } else {
+                    i16::MIN
+                }
+            } else {
+                (s.clamp(-1.0, 1.0) * 32767.0).round() as i16
+            }
+        })
+        .collect()
+}
+
+pub fn pcm16_to_le_bytes(samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn base64_encoded_len(raw_len: usize) -> usize {
+    raw_len.div_ceil(3) * 4
+}
+
+fn resample_linear_to_16k(samples: &[f32], from_rate: u32) -> Vec<f32> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    if from_rate == DICTATION_TARGET_SAMPLE_RATE || from_rate == 0 {
+        return samples.to_vec();
+    }
+    let from = f64::from(from_rate);
+    let to = f64::from(DICTATION_TARGET_SAMPLE_RATE);
+    let out_len = ((samples.len() as u64 * u64::from(DICTATION_TARGET_SAMPLE_RATE)
+        + u64::from(from_rate) / 2)
+        / u64::from(from_rate))
+        .max(1) as usize;
+    let last_index = samples.len() - 1;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * from / to;
+        let idx = pos.floor() as usize;
+        if idx >= last_index {
+            out.push(samples[last_index]);
+        } else {
+            let frac = (pos - idx as f64) as f32;
+            let a = samples[idx];
+            let b = samples[idx + 1];
+            out.push(a + (b - a) * frac);
+        }
+    }
+    out
+}
+
+/// Converts captured f32 to PCM i16 LE base64. If the payload would exceed the
+/// backend's 3 MB base64 limit (e.g. 30 s at 48 kHz), resamples to 16 kHz and
+/// returns that rate so the call stays within bounds.
+pub fn dictation_pcm_payload(samples: &[f32], sample_rate: u32) -> (String, u32) {
+    let pcm = pcm16_to_le_bytes(&f32_to_pcm16(samples));
+    let mut encoded = encode_base64(&pcm);
+    if encoded.len() <= DICTATION_MAX_PCM_BASE64_BYTES {
+        return (encoded, sample_rate);
+    }
+    let resampled = resample_linear_to_16k(samples, sample_rate);
+    let pcm = pcm16_to_le_bytes(&f32_to_pcm16(&resampled));
+    encoded = encode_base64(&pcm);
+    (encoded, DICTATION_TARGET_SAMPLE_RATE)
+}
+
+pub fn rms_level(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    let mut count = 0u64;
+    for &s in samples {
+        if s.is_finite() {
+            let v = f64::from(s.clamp(-1.0, 1.0));
+            sum += v * v;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return 0.0;
+    }
+    ((sum / count as f64).sqrt() as f32).clamp(0.0, 1.0)
+}
+
+pub fn meter_bar_height(level: f32) -> u32 {
+    if !level.is_finite() {
+        return 4;
+    }
+    let scaled = (level.clamp(0.0, 1.0) * 32.0).round() as u32;
+    (4 + scaled).min(36)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicErrorKind {
+    NotAllowed,
+    NotFound,
+    NotReadable,
+    NotSupported,
+    Security,
+    Unknown,
+}
+
+pub fn classify_mic_error(name: &str) -> MicErrorKind {
+    match name.trim() {
+        "NotAllowedError" | "PermissionDeniedError" => MicErrorKind::NotAllowed,
+        "NotFoundError" | "DevicesNotFoundError" => MicErrorKind::NotFound,
+        "NotReadableError" | "TrackStartError" => MicErrorKind::NotReadable,
+        "NotSupportedError" | "TypeError" => MicErrorKind::NotSupported,
+        "SecurityError" => MicErrorKind::Security,
+        _ => MicErrorKind::Unknown,
+    }
+}
+
+pub fn mic_error_message(kind: MicErrorKind) -> &'static str {
+    match kind {
+        MicErrorKind::NotAllowed => DICTATION_NO_PERMISSION_BODY,
+        MicErrorKind::NotFound => "No encontré un micrófono en el teléfono.",
+        MicErrorKind::NotReadable => {
+            "El micrófono está ocupado por otra aplicación. Ciérrala e inténtalo de nuevo."
+        }
+        MicErrorKind::NotSupported => "Tu teléfono no permite grabar audio en la app.",
+        MicErrorKind::Security => {
+            "No pude usar el micrófono por seguridad. Escribe la comida con el teclado."
+        }
+        MicErrorKind::Unknown => {
+            "No pude acceder al micrófono. Inténtalo de nuevo o escribe la comida."
+        }
+    }
+}
+
+pub fn is_mic_permission_denied(kind: MicErrorKind) -> bool {
+    kind == MicErrorKind::NotAllowed
+}
+
+pub fn backend_dictation_error_message(raw: &str) -> String {
+    let text = raw.trim();
+    if text.contains("solo está disponible en Android") {
+        return DICTATION_PLATFORM_ERROR.to_string();
+    }
+    if text.contains("No se escuchó nada") {
+        return DICTATION_NOTHING_HEARD.to_string();
+    }
+    if text.contains("demasiado corto") || text.contains("Fue muy corto") {
+        return DICTATION_TOO_SHORT.to_string();
+    }
+    if text.contains("demasiado largo") || text.contains("demasiado grande") {
+        return DICTATION_TOO_LONG.to_string();
+    }
+    DICTATION_FAILED.to_string()
+}
+
+pub fn dictation_result_message(raw_result: &str) -> Result<String, &'static str> {
+    dictation_text_from_result(raw_result).ok_or(DICTATION_NOTHING_HEARD)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictationOutcome {
+    Ready(String),
+    Failed(String),
+}
+
+/// Single classification for both backend result shapes: `Ok(text)` (empty or
+/// punctuation-only means nothing was heard) and `Err(raw)` (backend errors,
+/// including the silence safeguard).
+pub fn dictation_outcome_message(outcome: Result<&str, &str>) -> DictationOutcome {
+    match outcome {
+        Ok(text) => match dictation_result_message(text) {
+            Ok(text) => DictationOutcome::Ready(text),
+            Err(message) => DictationOutcome::Failed(message.to_string()),
+        },
+        Err(raw) => DictationOutcome::Failed(backend_dictation_error_message(raw)),
+    }
+}
+
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::dictation::*;
 
     fn n(kcal: f64, protein_g: f64, carbs_g: f64, fat_g: f64) -> Nutrients {
         Nutrients { kcal, protein_g, carbs_g, fat_g }
@@ -2292,7 +3085,7 @@ mod tests {
         );
         assert_eq!(
             review_hint(true),
-            "Los valores en naranja son tus correcciones; se aplican al guardar."
+            "Los valores modificados (en naranja) son tus correcciones; se aplican al guardar."
         );
     }
 
@@ -3903,4 +4696,1356 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clean_speech_text_strips_controls_and_collapses_whitespace() {
+        assert_eq!(clean_speech_text("  Arroz\n\tcon   pollo  "), "Arroz con pollo");
+        assert_eq!(clean_speech_text("Malo\u{0000}\u{0007}Nombre"), "MaloNombre");
+        assert_eq!(clean_speech_text("\u{202E}Reverso\u{200B}"), "Reverso");
+        assert_eq!(clean_speech_text("   \n\t "), "");
+    }
+
+    #[test]
+    fn spoken_kcal_handles_singular_plural_zero_negative_and_large() {
+        assert_eq!(spoken_kcal(1.0), "1 kilocaloría");
+        assert_eq!(spoken_kcal(2.0), "2 kilocalorías");
+        assert_eq!(spoken_kcal(0.0), "0 kilocalorías");
+        assert_eq!(spoken_kcal(-0.0), "0 kilocalorías");
+        assert_eq!(spoken_kcal(-1.0), "menos 1 kilocaloría");
+        assert_eq!(spoken_kcal(-455.0), "menos 455 kilocalorías");
+        assert_eq!(spoken_kcal(1135.0), "1.135 kilocalorías");
+        assert_eq!(spoken_kcal(1_000_000.0), "1.000.000 kilocalorías");
+        assert_eq!(spoken_kcal(f64::NAN), "0 kilocalorías");
+        assert_eq!(spoken_kcal(f64::INFINITY), "0 kilocalorías");
+        assert_eq!(spoken_kcal(1.4), "1 kilocaloría");
+        assert_eq!(spoken_kcal(1.6), "2 kilocalorías");
+    }
+
+    #[test]
+    fn spoken_grams_and_kg_handle_singular_plural_and_negatives() {
+        assert_eq!(spoken_grams(1.0), "1 gramo");
+        assert_eq!(spoken_grams(2.0), "2 gramos");
+        assert_eq!(spoken_grams(150.0), "150 gramos");
+        assert_eq!(spoken_grams(12.5), "12,5 gramos");
+        assert_eq!(spoken_grams(0.0), "0 gramos");
+        assert_eq!(spoken_grams(-5.0), "menos 5 gramos");
+        assert_eq!(spoken_grams(f64::NAN), "0 gramos");
+        assert_eq!(spoken_kg(1.0), "1 kilogramo");
+        assert_eq!(spoken_kg(40.5), "40,5 kilogramos");
+        assert_eq!(spoken_kg(0.0), "0 kilogramos");
+        assert_eq!(spoken_kg(-2.25), "menos 2,25 kilogramos");
+        assert_eq!(spoken_kg(f64::INFINITY), "0 kilogramos");
+    }
+
+    #[test]
+    fn ledger_reading_builds_the_prototype_sentence() {
+        assert_eq!(
+            ledger_reading("12:55", "Arroz, pollo", 455.0, 1135.0, true),
+            "A las 12:55: Arroz, pollo; resta 455 kilocalorías; quedan 1.135 kilocalorías"
+        );
+        assert_eq!(
+            ledger_reading("08:05", "Café", 1.0, 1999.0, false),
+            "A las 08:05: Café; resta 1 kilocaloría; quedaban 1.999 kilocalorías"
+        );
+    }
+
+    #[test]
+    fn ledger_reading_handles_blanks_negative_and_controls() {
+        assert_eq!(
+            ledger_reading("\n", "   ", -0.0, -135.0, true),
+            "Comida: sin alimentos; resta 0 kilocalorías; quedan menos 135 kilocalorías"
+        );
+        assert_eq!(
+            ledger_reading("12:55", "Arroz\u{0007}", -455.0, 0.0, false),
+            "A las 12:55: Arroz; resta 455 kilocalorías; quedaban 0 kilocalorías"
+        );
+        assert_eq!(
+            ledger_reading("12:55", "X".repeat(300).as_str(), 10.0, 20.0, true),
+            format!(
+                "A las 12:55: {}; resta 10 kilocalorías; quedan 20 kilocalorías",
+                "X".repeat(300)
+            )
+        );
+        assert_eq!(
+            ledger_reading("12:55", "Arroz", f64::NAN, f64::NAN, true),
+            "A las 12:55: Arroz; resta 0 kilocalorías; quedan 0 kilocalorías"
+        );
+    }
+
+    #[test]
+    fn review_item_reading_handles_name_grams_kcal_and_changed() {
+        assert_eq!(
+            review_item_reading("Arroz", 150.0, 195.0, false),
+            "Arroz: 150 gramos, 195 kilocalorías"
+        );
+        assert_eq!(
+            review_item_reading("Pollo", 1.0, 1.0, true),
+            "Pollo: 1 gramo, 1 kilocaloría, modificado sin guardar"
+        );
+        assert_eq!(
+            review_item_reading("  ", 0.0, -5.0, false),
+            "Alimento sin nombre: 0 gramos, menos 5 kilocalorías"
+        );
+        assert_eq!(
+            review_item_reading("Ar\u{0000}roz\nintegral", 2.5, 100.0, false),
+            "Arroz integral: 2,5 gramos, 100 kilocalorías"
+        );
+        let long = "A".repeat(400);
+        assert!(review_item_reading(&long, 10.0, 10.0, false).starts_with(&long));
+    }
+
+    #[test]
+    fn exercise_reading_handles_series_rest_and_last_load() {
+        assert_eq!(
+            exercise_reading("Press banca", 4, "10", Some(60), Some(40.0)),
+            "Press banca: 4 series de 10 repeticiones; descanso de 60 segundos; última vez 40 kilogramos"
+        );
+        assert_eq!(
+            exercise_reading("Sentadilla", 1, "12", Some(1), Some(1.0)),
+            "Sentadilla: 1 serie de 12 repeticiones; descanso de 1 segundo; última vez 1 kilogramo"
+        );
+        assert_eq!(
+            exercise_reading("", 0, "  ", None, None),
+            "Ejercicio: 0 series sin repeticiones; sin descanso; primera vez"
+        );
+        assert_eq!(
+            exercise_reading("Plancha", 3, "30 segundos", Some(0), Some(-5.0)),
+            "Plancha: 3 series de 30 segundos repeticiones; sin descanso; primera vez"
+        );
+        assert_eq!(
+            exercise_reading("Curl", 2, "10 repeticiones", Some(45), Some(12.5)),
+            "Curl: 2 series de 10 repeticiones; descanso de 45 segundos; última vez 12,5 kilogramos"
+        );
+        assert_eq!(
+            exercise_reading("Remo\u{0007}", 2, "8-12", Some(90), Some(f64::NAN)),
+            "Remo: 2 series de 8-12 repeticiones; descanso de 90 segundos; primera vez"
+        );
+    }
+
+    #[test]
+    fn product_found_announcement_keeps_the_full_name_and_plural() {
+        let long = format!("{} con \n sabor intenso", "Chocolate".repeat(40));
+        let msg = product_found_announcement(&long, 455.0);
+        assert!(msg.starts_with("Producto encontrado: Chocolate"));
+        assert!(msg.ends_with(", 455 kilocalorías por 100 gramos"));
+        assert!(!msg.contains('\n'));
+        assert!(msg.contains(&"Chocolate".repeat(40)));
+        assert_eq!(
+            product_found_announcement("Leche", 1.0),
+            "Producto encontrado: Leche, 1 kilocaloría por 100 gramos"
+        );
+        assert_eq!(
+            product_found_announcement("  ", 0.0),
+            "Producto encontrado: Producto sin nombre, 0 kilocalorías por 100 gramos"
+        );
+    }
+
+    #[test]
+    fn routine_tab_reading_names_the_day_and_today() {
+        // 2026-12-21 is Monday, first training day of a 4-day routine.
+        assert_eq!(routine_tab_reading(4, "2026-12-21", 0), "Día 1, Lun, Te toca hoy");
+        assert_eq!(routine_tab_reading(4, "2026-12-21", 2), "Día 3, Jue");
+        assert_eq!(routine_tab_reading(4, "not-a-date", 0), "Día 1, Lun");
+        assert_eq!(routine_tab_reading(9, "2026-12-21", 2), "Día 3");
+    }
+
+    #[test]
+    fn dictation_ui_copy_constants_are_present() {
+        for text in [
+            DICTATION_START_LABEL,
+            DICTATION_START_ARIA_LABEL,
+            DICTATION_STOP_LABEL,
+            DICTATION_CANCEL_LABEL,
+            DICTATION_KEYBOARD_LABEL,
+            DICTATION_RECORDING_TITLE,
+            DICTATION_RECORDING_BODY,
+            DICTATION_TRANSCRIBING_TITLE,
+            DICTATION_TRANSCRIBING_BODY,
+            DICTATION_TRANSCRIBE_PROGRESS_LABEL,
+            DICTATION_NO_PERMISSION_TITLE,
+            DICTATION_NO_PERMISSION_BODY,
+            DICTATION_ANNOUNCE_RECORDING,
+            DICTATION_ANNOUNCE_TRANSCRIBING,
+            DICTATION_ANNOUNCE_SLOW,
+            DICTATION_ANNOUNCE_READY,
+            DICTATION_ANNOUNCE_CANCELLED_BG,
+            DICTATION_ANNOUNCE_STOPPED_MAX,
+            DICTATION_NOTHING_HEARD,
+            DICTATION_TOO_SHORT,
+            DICTATION_TOO_LONG,
+            DICTATION_FAILED,
+            DICTATION_PLATFORM_ERROR,
+            DICTATION_CONFIRM_RECORDING_TITLE,
+            DICTATION_CONFIRM_RECORDING_BODY,
+            DICTATION_CONFIRM_RECORDING_SAFE,
+            DICTATION_CONFIRM_RECORDING_DANGER,
+            DICTATION_CONFIRM_TRANSCRIBING_TITLE,
+            DICTATION_CONFIRM_TRANSCRIBING_BODY,
+            DICTATION_CONFIRM_TRANSCRIBING_SAFE,
+            DICTATION_CONFIRM_TRANSCRIBING_DANGER,
+        ] {
+            assert!(!text.trim().is_empty());
+        }
+        assert_eq!(DICTATION_MAX_DURATION_MS, 30_000);
+        assert!(DictationState::Grabando.is_recording());
+    }
+
+    // ---------- dictado de voz: pruebas adversariales ----------
+
+    #[test]
+    fn dictation_machine_happy_path_and_invalid_transitions() {
+        use DictationEvent as E;
+        use DictationState as S;
+        let m = DictationMachine::new();
+        assert_eq!(m.state, S::Inactivo);
+        assert_eq!(m.generation, 0);
+        // Terminar/cancelar resultado sin grabar no hace nada útil.
+        assert_eq!(m.transition(E::Stop), None);
+        assert_eq!(m.transition(E::Stop), None);
+        assert_eq!(m.transition(E::PermissionGranted), None);
+        assert_eq!(m.transition(E::ResultReady), None);
+
+        let m = m.transition(E::Start).unwrap();
+        assert_eq!(m.state, S::Solicitando);
+        assert_eq!(m.generation, 1);
+        // Doble inicio mientras solicita permiso.
+        assert_eq!(m.transition(E::Start), None);
+        assert_eq!(m.transition(E::Stop), None);
+        assert_eq!(m.transition(E::Stop), None);
+
+        let m = m.transition(E::PermissionGranted).unwrap();
+        assert_eq!(m.state, S::Grabando);
+        assert_eq!(m.generation, 1);
+        // Doble inicio grabando.
+        assert_eq!(m.transition(E::Start), None);
+        assert_eq!(m.transition(E::PermissionDenied), None);
+
+        let m = m.transition(E::Stop).unwrap();
+        assert_eq!(m.state, S::Transcribiendo);
+        assert_eq!(m.transition(E::Start), None);
+        assert_eq!(m.transition(E::Stop), None);
+        assert_eq!(m.transition(E::Stop), None);
+
+        assert_eq!(m.apply_result(0, true), None);
+        assert_eq!(m.apply_result(2, true), None);
+        let m = m.apply_result(1, true).unwrap();
+        assert_eq!(m.state, S::Listo);
+        // Un segundo resultado tardío ya no aplica.
+        assert_eq!(m.apply_result(1, true), None);
+        assert_eq!(m.transition(E::Start), Some(DictationMachine { state: S::Solicitando, generation: 2 }));
+        let m = m.transition(E::Dismiss).unwrap();
+        assert_eq!(m.state, S::Inactivo);
+    }
+
+    #[test]
+    fn dictation_machine_cancel_every_state_and_reject_late_results() {
+        use DictationEvent as E;
+        use DictationState as S;
+        let states = [
+            (S::Inactivo, 0),
+            (S::Solicitando, 1),
+            (S::Grabando, 1),
+            (S::Transcribiendo, 1),
+            (S::Listo, 1),
+            (S::Error, 1),
+        ];
+        for (state, generation) in states {
+            let m = DictationMachine::from_parts(state, generation);
+            let cancelled = m.transition(E::Cancel).expect("cancelar en cada estado");
+            assert_eq!(cancelled.state, S::Inactivo, "cancelar desde {state:?}");
+            assert_eq!(cancelled.generation, generation + 1, "generación tras cancelar {state:?}");
+            // Un resultado de la generación anterior es tardío y no inserta.
+            let late = DictationMachine::from_parts(S::Transcribiendo, generation);
+            assert_eq!(late.apply_result(generation, true).is_some(), generation != 0);
+            assert!(!cancelled.accepts_generation(generation));
+            if let Some(late_after_cancel) = late.transition(E::Cancel) {
+                assert_eq!(late_after_cancel.apply_result(generation, true), None);
+                assert_eq!(late_after_cancel.apply_result(late_after_cancel.generation, true), None);
+            }
+        }
+        // Error de permiso y de arranque.
+        let m = DictationMachine::from_parts(S::Solicitando, 1);
+        assert_eq!(m.transition(E::PermissionDenied).unwrap().state, S::Error);
+        assert_eq!(m.transition(E::StartFailed).unwrap().state, S::Error);
+        let m = DictationMachine::from_parts(S::Transcribiendo, 1);
+        assert_eq!(m.apply_result(1, false).unwrap().state, S::Error);
+        assert_eq!(m.apply_result(1, false).unwrap().transition(E::Start).unwrap().state, S::Solicitando);
+    }
+
+    #[test]
+    fn dictation_machine_busy_and_start_flags() {
+        assert!(!DictationState::Inactivo.is_busy());
+        assert!(DictationState::Solicitando.is_busy());
+        assert!(DictationState::Grabando.is_busy());
+        assert!(DictationState::Transcribiendo.is_busy());
+        assert!(!DictationState::Listo.is_busy());
+        assert!(!DictationState::Error.is_busy());
+        assert!(DictationState::Inactivo.can_start());
+        assert!(!DictationState::Solicitando.can_start());
+        assert!(!DictationState::Grabando.can_start());
+        assert!(!DictationState::Transcribiendo.can_start());
+        assert!(DictationState::Error.can_start());
+        assert!(DictationState::Listo.can_start());
+    }
+
+    #[test]
+    fn dictation_time_format_and_cap() {
+        assert_eq!(dictation_time_label(0), "0:00");
+        assert_eq!(dictation_time_label(7_420), "0:07");
+        assert_eq!(dictation_time_label(29_999), "0:29");
+        assert_eq!(dictation_time_label(30_000), "0:30");
+        assert_eq!(dictation_time_label(31_000), "0:30");
+        assert_eq!(dictation_time_label(u64::MAX), "0:30");
+        assert_eq!(dictation_time_aria(7_000), "Tiempo grabado: 0:07 de 0:30");
+        assert_eq!(dictation_elapsed_ms(16_000, 16_000), 1_000);
+        assert_eq!(dictation_elapsed_ms(100, 0), 0);
+        assert_eq!(dictation_max_samples(16_000), 480_000);
+        assert_eq!(dictation_max_samples(0), 0);
+        assert_eq!(dictation_min_samples(16_000), 4_800);
+        assert_eq!(dictation_min_samples(44_100), 13_230);
+        assert!(dictation_too_short(4_799, 16_000));
+        assert!(!dictation_too_short(4_800, 16_000));
+        assert!(!dictation_is_full(479_999, 16_000));
+        assert!(dictation_is_full(480_000, 16_000));
+        assert!(!dictation_is_full(1, 0));
+    }
+
+    #[test]
+    fn dictation_insert_handles_boundaries_selection_and_unicode() {
+        let ins = insert_dictated_text("", 0, 0, "arroz con pollo");
+        assert_eq!(ins.text, "arroz con pollo");
+        assert_eq!(ins.cursor, "arroz con pollo".encode_utf16().count());
+
+        // Inicio sin espacio previo, final con espacio de separación.
+        let ins = insert_dictated_text("con pollo", 0, 0, "arroz");
+        assert_eq!(ins.text, "arroz con pollo");
+        assert_eq!(ins.cursor, 6);
+
+        // Final añade un espacio antes.
+        let ins = insert_dictated_text("arroz", 5, 5, "con pollo");
+        assert_eq!(ins.text, "arroz con pollo");
+        assert_eq!(ins.cursor, "arroz con pollo".encode_utf16().count());
+
+        // Medio con separación a ambos lados.
+        let ins = insert_dictated_text("arroz pollo", 5, 5, "con");
+        assert_eq!(ins.text, "arroz con pollo");
+        assert_eq!(&ins.text[..ins.cursor], "arroz con");
+
+        // Selección reemplazada, el resto se conserva.
+        let ins = insert_dictated_text("arroz con pollo", 6, 9, "sin");
+        assert_eq!(ins.text, "arroz sin pollo");
+        assert_eq!(&ins.text[..ins.cursor], "arroz sin");
+
+        // Texto vacío dictado no cambia nada.
+        let ins = insert_dictated_text("arroz", 2, 2, "   ");
+        assert_eq!(ins.text, "arroz");
+        assert_eq!(ins.cursor, 2);
+
+        // Cursor fuera de rango se fija al final.
+        let ins = insert_dictated_text("arroz", 999, 1000, "con pollo");
+        assert_eq!(ins.text, "arroz con pollo");
+        // Selección invertida se normaliza como inicio..fin.
+        let ins = insert_dictated_text("arroz con pollo", 9, 6, "sin");
+        assert_eq!(ins.text, "arroz sin pollo");
+        // Fin fuera de rango se fija al largo del texto.
+        let ins = insert_dictated_text("arroz", 3, 500, "cena");
+        assert_eq!(ins.text, "arr cena");
+
+        // Unicode, emoji y tildes: índices UTF-16 del DOM.
+        let base = "Café 😀";
+        let len = base.encode_utf16().count();
+        assert_eq!(len, 7);
+        let ins = insert_dictated_text(base, len, len, "con leche");
+        assert_eq!(ins.text, "Café 😀 con leche");
+        assert_eq!(ins.cursor, "Café 😀 con leche".encode_utf16().count());
+        // Un índice que cae dentro del sustituto del emoji se ajusta sin pánico.
+        let ins = insert_dictated_text(base, 6, 6, "y");
+        assert_eq!(ins.text, "Café y 😀");
+        assert!(ins.text.is_char_boundary(ins.text.len()));
+
+        // Saltos de línea se respetan y no se duplican espacios.
+        let ins = insert_dictated_text("arroz\n", 6, 6, "con pollo");
+        assert_eq!(ins.text, "arroz\ncon pollo");
+        let ins = insert_dictated_text("arroz ", 6, 6, " con pollo");
+        assert_eq!(ins.text, "arroz con pollo");
+        let ins = insert_dictated_text(" arroz", 0, 0, "con ");
+        assert_eq!(ins.text, "con arroz");
+        let ins = insert_dictated_text("arroz", 5, 5, "con pollo");
+        assert_eq!(ins.text, "arroz con pollo");
+    }
+
+    #[test]
+    fn dictation_pcm_conversion_handles_clipping_nan_and_infinity() {
+        let pcm = f32_to_pcm16(&[
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            2.0,
+            -2.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.5,
+            -0.5,
+            1e-9,
+        ]);
+        assert_eq!(pcm[0], 0);
+        assert_eq!(pcm[1], 0);
+        assert_eq!(pcm[2], 32767);
+        assert_eq!(pcm[3], -32767);
+        assert_eq!(pcm[4], 32767);
+        assert_eq!(pcm[5], -32767);
+        assert_eq!(pcm[6], 0);
+        assert_eq!(pcm[7], i16::MAX);
+        assert_eq!(pcm[8], i16::MIN);
+        assert_eq!(pcm[9], 16384);
+        assert_eq!(pcm[10], -16384);
+        assert_eq!(pcm[11], 0);
+        assert!(f32_to_pcm16(&[]).is_empty());
+
+        let bytes = pcm16_to_le_bytes(&[1, -1, 256, i16::MIN, i16::MAX]);
+        assert_eq!(
+            bytes,
+            vec![1, 0, 255, 255, 0, 1, 0, 0x80, 0xFF, 0x7F]
+        );
+        assert!(pcm16_to_le_bytes(&[]).is_empty());
+    }
+
+    #[test]
+    fn dictation_base64_encoding_and_size_limit() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(&[0, 255, 254]), "AP/+");
+        assert_eq!(base64_encoded_len(0), 0);
+        assert_eq!(base64_encoded_len(1), 4);
+        assert_eq!(base64_encoded_len(2), 4);
+        assert_eq!(base64_encoded_len(3), 4);
+        assert_eq!(base64_encoded_len(4), 8);
+
+        // 30 s a 16 kHz caben justo en el límite del backend.
+        let ok_16k: Vec<f32> = vec![0.1; 16_000 * 30];
+        let (b64, rate) = dictation_pcm_payload(&ok_16k, 16_000);
+        assert_eq!(rate, 16_000);
+        assert!(b64.len() <= DICTATION_MAX_PCM_BASE64_BYTES);
+        assert_eq!(b64.len(), base64_encoded_len(16_000 * 30 * 2));
+
+        // 30 s a 48 kHz superarían el límite: se remuestrea a 16 kHz.
+        let mut loud_48k: Vec<f32> = vec![0.25; 48_000 * 30];
+        loud_48k[0] = 0.8;
+        let (b64, rate) = dictation_pcm_payload(&loud_48k, 48_000);
+        assert_eq!(rate, DICTATION_TARGET_SAMPLE_RATE);
+        assert!(b64.len() <= DICTATION_MAX_PCM_BASE64_BYTES);
+        // 10 s a 44,1 kHz no hace falta remuestrear.
+        let short_44k: Vec<f32> = vec![0.0; 44_100 * 10];
+        let (b64, rate) = dictation_pcm_payload(&short_44k, 44_100);
+        assert_eq!(rate, 44_100);
+        assert_eq!(b64.len(), base64_encoded_len(44_100 * 10 * 2));
+        // Vacío no revienta.
+        let (b64, rate) = dictation_pcm_payload(&[], 16_000);
+        assert_eq!((b64.as_str(), rate), ("", 16_000));
+    }
+
+    #[test]
+    fn dictation_error_mapping_covers_browser_and_backend() {
+        assert_eq!(classify_mic_error("NotAllowedError"), MicErrorKind::NotAllowed);
+        assert_eq!(classify_mic_error("PermissionDeniedError"), MicErrorKind::NotAllowed);
+        assert_eq!(classify_mic_error("NotFoundError"), MicErrorKind::NotFound);
+        assert_eq!(classify_mic_error("NotReadableError"), MicErrorKind::NotReadable);
+        assert_eq!(classify_mic_error("NotSupportedError"), MicErrorKind::NotSupported);
+        assert_eq!(classify_mic_error("SecurityError"), MicErrorKind::Security);
+        assert_eq!(classify_mic_error("OtroError"), MicErrorKind::Unknown);
+        assert_eq!(classify_mic_error(""), MicErrorKind::Unknown);
+        assert!(is_mic_permission_denied(MicErrorKind::NotAllowed));
+        assert!(!is_mic_permission_denied(MicErrorKind::NotFound));
+        for kind in [
+            MicErrorKind::NotAllowed,
+            MicErrorKind::NotFound,
+            MicErrorKind::NotReadable,
+            MicErrorKind::NotSupported,
+            MicErrorKind::Security,
+            MicErrorKind::Unknown,
+        ] {
+            let msg = mic_error_message(kind);
+            assert!(!msg.is_empty());
+            assert!(msg.ends_with('.') || msg.ends_with("teclado") || msg.ends_with("app"));
+        }
+        assert_eq!(mic_error_message(MicErrorKind::NotFound), "No encontré un micrófono en el teléfono.");
+        assert_eq!(
+            mic_error_message(MicErrorKind::NotSupported),
+            "Tu teléfono no permite grabar audio en la app."
+        );
+
+        assert_eq!(
+            backend_dictation_error_message("El dictado local solo está disponible en Android."),
+            DICTATION_PLATFORM_ERROR
+        );
+        assert_eq!(
+            backend_dictation_error_message("  El dictado local solo está disponible en Android. "),
+            DICTATION_PLATFORM_ERROR
+        );
+        assert_eq!(backend_dictation_error_message("No se escuchó nada."), DICTATION_NOTHING_HEARD);
+        assert_eq!(
+            backend_dictation_error_message("El audio es demasiado corto: dicta al menos 0,3 segundos."),
+            "Fue muy corto"
+        );
+        assert_eq!(
+            backend_dictation_error_message("El audio es demasiado largo: el máximo es 30 segundos."),
+            "El audio es demasiado largo para dictarlo."
+        );
+        assert_eq!(
+            backend_dictation_error_message("El audio es demasiado grande para dictarlo."),
+            "El audio es demasiado largo para dictarlo."
+        );
+        assert_eq!(
+            backend_dictation_error_message("No pude cargar el modelo de dictado: x"),
+            "El dictado falló, escribe la comida."
+        );
+        assert_eq!(backend_dictation_error_message(""), "El dictado falló, escribe la comida.");
+        assert_eq!(backend_dictation_error_message("Se canceló el dictado."), DICTATION_FAILED);
+    }
+
+    #[test]
+    fn dictation_announcements_only_once_per_milestone() {
+        assert_eq!(dictation_tick_announcement(0, 0), None);
+        assert_eq!(dictation_tick_announcement(9_999, 0), None);
+        assert_eq!(
+            dictation_tick_announcement(10_000, 0),
+            Some((10, "Llevas 10 segundos".to_string()))
+        );
+        assert_eq!(dictation_tick_announcement(10_500, 10), None);
+        assert_eq!(dictation_tick_announcement(19_999, 10), None);
+        assert_eq!(
+            dictation_tick_announcement(20_000, 10),
+            Some((20, "Llevas 20 segundos".to_string()))
+        );
+        assert_eq!(dictation_tick_announcement(25_000, 20), None);
+        // A los 30 s no se anuncia "Llevas 30 segundos": se avisa el corte.
+        assert_eq!(dictation_tick_announcement(30_000, 20), None);
+        assert_eq!(dictation_tick_announcement(31_000, 20), None);
+        // Si el primer aviso llega tarde (p. ej. 12 s) se anuncia una sola vez.
+        assert_eq!(
+            dictation_tick_announcement(12_000, 0),
+            Some((10, "Llevas 10 segundos".to_string()))
+        );
+        assert_eq!(dictation_tick_announcement(13_000, 10), None);
+    }
+
+    #[test]
+    fn dictation_result_text_empty_or_punctuation_is_nothing_heard() {
+        assert_eq!(dictation_text_from_result(""), None);
+        assert_eq!(dictation_text_from_result("   \n\t "), None);
+        assert_eq!(dictation_text_from_result("..."), None);
+        assert_eq!(dictation_text_from_result("¡!.,;:…—"), None);
+        assert_eq!(dictation_text_from_result("😀 🎉"), None);
+        assert_eq!(dictation_text_from_result("  arroz con pollo  "), Some("arroz con pollo".into()));
+        assert_eq!(dictation_text_from_result("Café con leche."), Some("Café con leche.".into()));
+        assert_eq!(dictation_text_from_result("100 g"), Some("100 g".into()));
+        assert_eq!(dictation_result_message("  "), Err(DICTATION_NOTHING_HEARD));
+        assert_eq!(dictation_result_message("no se escuchó nada"), Ok("no se escuchó nada".into()));
+        assert_eq!(
+            dictation_outcome_message(Ok("")),
+            DictationOutcome::Failed(DICTATION_NOTHING_HEARD.to_string())
+        );
+        assert_eq!(
+            dictation_outcome_message(Ok(" ... ")),
+            DictationOutcome::Failed(DICTATION_NOTHING_HEARD.to_string())
+        );
+        assert_eq!(
+            dictation_outcome_message(Ok("  arroz con pollo ")),
+            DictationOutcome::Ready("arroz con pollo".to_string())
+        );
+        assert_eq!(
+            dictation_outcome_message(Err("No se escuchó nada.")),
+            DictationOutcome::Failed(DICTATION_NOTHING_HEARD.to_string())
+        );
+        assert_eq!(
+            dictation_outcome_message(Err("El audio es demasiado corto: dicta al menos 0,3 segundos.")),
+            DictationOutcome::Failed(DICTATION_TOO_SHORT.to_string())
+        );
+        assert_eq!(
+            dictation_outcome_message(Err("El dictado local solo está disponible en Android.")),
+            DictationOutcome::Failed(DICTATION_PLATFORM_ERROR.to_string())
+        );
+        assert_eq!(
+            dictation_outcome_message(Err("fallo desconocido")),
+            DictationOutcome::Failed(DICTATION_FAILED.to_string())
+        );
+        assert_eq!(
+            DICTATION_NOTHING_HEARD,
+            "No se escuchó nada. Acerca el teléfono y habla un poco más fuerte."
+        );
+        assert_eq!(DICTATION_TOO_SHORT, "Fue muy corto");
+        assert_eq!(DICTATION_FAILED, "El dictado falló, escribe la comida.");
+        assert_eq!(DICTATION_ANNOUNCE_RECORDING, "Grabando");
+        assert_eq!(
+            DICTATION_ANNOUNCE_TRANSCRIBING,
+            "Transcribiendo, puede tardar unos segundos"
+        );
+        assert_eq!(DICTATION_ANNOUNCE_READY, "Dictado listo, revisa el texto");
+        assert_eq!(DICTATION_ANNOUNCE_CANCELLED_BG, "Dictado cancelado al salir de la app");
+        assert_eq!(DICTATION_CONFIRM_RECORDING_SAFE, "Seguir grabando");
+        assert_eq!(DICTATION_CONFIRM_RECORDING_DANGER, "Sí, descartar grabación");
+        assert_eq!(DICTATION_CONFIRM_TRANSCRIBING_SAFE, "Seguir esperando");
+        assert_eq!(DICTATION_CONFIRM_TRANSCRIBING_DANGER, "Sí, cancelar");
+    }
+
+    #[test]
+    fn dictation_transcribe_estimate_edges() {
+        assert_eq!(estimate_transcribe_seconds(0), 6);
+        assert_eq!(estimate_transcribe_seconds(299), 6);
+        assert_eq!(estimate_transcribe_seconds(1_000), 6);
+        assert_eq!(estimate_transcribe_seconds(2_000), 6);
+        assert_eq!(estimate_transcribe_seconds(6_000), 18);
+        assert_eq!(estimate_transcribe_seconds(10_000), 30);
+        assert_eq!(estimate_transcribe_seconds(30_000), 90);
+        assert_eq!(estimate_transcribe_seconds(u64::MAX), 120);
+        assert_eq!(estimate_transcribe_seconds(40_000), 120);
+        assert_eq!(
+            transcribe_wait_label(18),
+            "Tarda unos 18 segundos (el modelo preciso es más lento)"
+        );
+        assert_eq!(dictation_transcribe_progress_percent(0, 18), 0);
+        assert_eq!(dictation_transcribe_progress_percent(18_000, 18), 95);
+        assert_eq!(dictation_transcribe_progress_percent(60_000, 18), 95);
+        assert_eq!(dictation_transcribe_progress_percent(9_000, 18), 47);
+        assert_eq!(dictation_transcribe_progress_percent(5_000, 10), 47);
+        assert_eq!(dictation_transcribe_progress_percent(5_000, 0), 95);
+        assert_eq!(
+            DICTATION_ANNOUNCE_SLOW,
+            "Sigue transcribiendo, falta poco"
+        );
+        assert_eq!(transcribe_slow_announcement(9_999, false), None);
+        assert_eq!(
+            transcribe_slow_announcement(10_000, false),
+            Some(DICTATION_ANNOUNCE_SLOW)
+        );
+        assert_eq!(transcribe_slow_announcement(10_000, true), None);
+        assert_eq!(transcribe_slow_announcement(20_000, true), None);
+        assert!(DICTATION_CONFIRM_TRANSCRIBING_BODY.contains("Se descarta lo grabado"));
+    }
+
+    #[test]
+    fn dictation_level_and_meter_are_bounded() {
+        assert_eq!(rms_level(&[]), 0.0);
+        assert_eq!(rms_level(&[0.0, 0.0]), 0.0);
+        let full = rms_level(&[1.0, -1.0, 1.0, -1.0]);
+        assert!((full - 1.0).abs() < 0.0001);
+        let clipped = rms_level(&[10.0, -10.0]);
+        assert!((clipped - 1.0).abs() < 0.0001);
+        assert_eq!(rms_level(&[f32::NAN, f32::INFINITY]), 0.0);
+        assert_eq!(meter_bar_height(0.0), 4);
+        assert_eq!(meter_bar_height(f32::NAN), 4);
+        assert_eq!(meter_bar_height(1.0), 36);
+        assert_eq!(meter_bar_height(-1.0), 4);
+        assert_eq!(meter_bar_height(10.0), 36);
+    }
+
+
+}
+
+// ---------- diagnostics (S20 / T45) ----------
+
+pub const DIAG_QUEUE_MAX: u32 = 500;
+pub const DIAG_URL_REQUIRED: &str = "Falta la dirección del recolector.";
+pub const DIAG_URL_INVALID: &str = "Escribe una dirección https:// válida, sin espacios.";
+pub const DIAG_TOKEN_REQUIRED: &str = "Falta el token del recolector.";
+pub const DIAG_TOKEN_REQUIRED_PAUSED: &str = "Pega el token nuevo y guarda para reanudar.";
+pub const DIAG_TOKEN_HELP_NEW: &str = "Se guarda solo en este teléfono.";
+pub const DIAG_TOKEN_HELP_SAVED: &str =
+    "Se guarda solo en este teléfono. Déjalo así para conservar el actual.";
+pub const DIAG_TOKEN_HELP_INVALID: &str =
+    "Ejecuta «scripts/telemetry.sh token» en el computador y pega el resultado.";
+pub const DIAG_TOKEN_PLACEHOLDER: &str = "••••••••••••••••";
+pub const DIAG_SWITCH_OFF: &str = "Apagado. sôma no envía nada fuera de este teléfono.";
+pub const DIAG_SWITCH_ON: &str = "Encendido. Los eventos se envían por lotes.";
+pub const DIAG_SWITCH_PAUSED: &str = "Encendido, pero en pausa.";
+pub const DIAG_HELP: &str = "Sirve para que quien mantiene la app vea qué falló en tu teléfono. Solo funciona con una dirección y un token que tú pegues aquí.";
+pub const DIAG_URL_HELP: &str = "Cambia cada vez que se reinicia el túnel en el computador.";
+pub const DIAG_LEVEL_HELP: &str = "Básico: tipo de evento, tiempos y errores. Completo: también lo que escribes y lo que responde Gemini. La clave de Gemini y el token nunca se envían.";
+pub const DIAG_QUEUE_HELP: &str = "Se guardan aquí hasta que haya conexión.";
+pub const DIAG_SAVE_LABEL: &str = "Guardar";
+pub const DIAG_RESUME_LABEL: &str = "Guardar y reanudar";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiagLevel {
+    #[default]
+    Basic,
+    Full,
+}
+
+impl DiagLevel {
+    pub fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("full") {
+            Self::Full
+        } else {
+            Self::Basic
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "Básico",
+            Self::Full => "Completo",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiagSaved {
+    pub enabled: bool,
+    pub url: String,
+    pub level: DiagLevel,
+    pub include_photos: bool,
+    pub has_token: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagForm {
+    pub enabled: bool,
+    pub url: String,
+    pub level: DiagLevel,
+    pub include_photos: bool,
+    /// What the user typed; never pre-filled with the saved token.
+    pub token: String,
+    pub reveal: bool,
+    pub url_error: Option<String>,
+    pub token_error: Option<String>,
+}
+
+impl DiagForm {
+    pub fn from_saved(saved: &DiagSaved) -> Self {
+        Self {
+            enabled: saved.enabled,
+            url: saved.url.clone(),
+            level: saved.level,
+            include_photos: saved.include_photos && saved.level == DiagLevel::Full,
+            token: String::new(),
+            reveal: false,
+            url_error: None,
+            token_error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiagErrors {
+    pub url: Option<String>,
+    pub token: Option<String>,
+}
+
+pub fn validate_diag_url(raw: &str) -> Result<(), &'static str> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err(DIAG_URL_REQUIRED);
+    }
+    if url.chars().count() > 300 {
+        return Err(DIAG_URL_INVALID);
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(DIAG_URL_INVALID);
+    }
+    let Some((scheme_raw, rest)) = url.split_once("://") else {
+        return Err(DIAG_URL_INVALID);
+    };
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(DIAG_URL_INVALID);
+    }
+    if rest.is_empty() || rest.starts_with('/') || rest.contains(['#', '?', '@']) {
+        return Err(DIAG_URL_INVALID);
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(DIAG_URL_INVALID);
+    }
+    if scheme == "http" {
+        let host = if let Some(after) = authority.strip_prefix('[') {
+            match after.find(']') {
+                Some(end) => &authority[..end + 2],
+                None => return Err(DIAG_URL_INVALID),
+            }
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+            return Err(DIAG_URL_INVALID);
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_diag_form(
+    enabled: bool,
+    token_invalid: bool,
+    url: &str,
+    token: &str,
+    has_token: bool,
+) -> DiagErrors {
+    let mut errors = DiagErrors::default();
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty() {
+        if enabled {
+            errors.url = Some(DIAG_URL_REQUIRED.into());
+        }
+    } else if let Err(message) = validate_diag_url(trimmed_url) {
+        errors.url = Some(message.into());
+    }
+    if enabled {
+        let typed_token = !token.trim().is_empty();
+        if (!has_token && !typed_token) || (token_invalid && !typed_token) {
+            errors.token = Some(
+                if token_invalid {
+                    DIAG_TOKEN_REQUIRED_PAUSED
+                } else {
+                    DIAG_TOKEN_REQUIRED
+                }
+                .into(),
+            );
+        }
+    }
+    errors
+}
+
+/// Only send a token when the user actually typed one; blank keeps the saved one.
+pub fn diag_token_payload(token: &str) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn diag_is_dirty(saved: &DiagSaved, form: &DiagForm) -> bool {
+    let photos = form.include_photos && form.level == DiagLevel::Full;
+    form.enabled != saved.enabled
+        || form.url.trim() != saved.url.trim()
+        || form.level != saved.level
+        || photos != saved.include_photos
+        || !form.token.trim().is_empty()
+}
+
+pub fn set_diag_level(form: &mut DiagForm, level: DiagLevel) {
+    form.level = level;
+    if level == DiagLevel::Basic {
+        form.include_photos = false;
+    }
+}
+
+pub fn can_clear_diag_queue(queue_len: usize) -> bool {
+    queue_len > 0
+}
+
+pub fn diag_switch_description(enabled: bool, token_invalid: bool) -> &'static str {
+    if !enabled {
+        DIAG_SWITCH_OFF
+    } else if token_invalid {
+        DIAG_SWITCH_PAUSED
+    } else {
+        DIAG_SWITCH_ON
+    }
+}
+
+pub fn diag_dock_label(token_invalid: bool) -> &'static str {
+    if token_invalid {
+        DIAG_RESUME_LABEL
+    } else {
+        DIAG_SAVE_LABEL
+    }
+}
+
+pub fn diag_token_help(has_token: bool, token_invalid: bool, error: Option<&str>) -> String {
+    if let Some(error) = error {
+        return error.to_string();
+    }
+    if token_invalid {
+        DIAG_TOKEN_HELP_INVALID.into()
+    } else if has_token {
+        DIAG_TOKEN_HELP_SAVED.into()
+    } else {
+        DIAG_TOKEN_HELP_NEW.into()
+    }
+}
+
+pub fn diag_token_placeholder(has_token: bool, token: &str) -> &'static str {
+    if has_token && token.is_empty() {
+        DIAG_TOKEN_PLACEHOLDER
+    } else {
+        ""
+    }
+}
+
+pub fn diag_clear_queue_copy(queue_len: usize) -> (String, String, &'static str, &'static str) {
+    (
+        "¿Borrar la cola?".into(),
+        format!("Se pierden {queue_len} eventos que aún no se enviaron. Tus comidas no se tocan."),
+        "Conservar la cola",
+        "Sí, borrar",
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagBannerTone {
+    Ok,
+    Neutral,
+    Bad,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagBanner {
+    pub tone: DiagBannerTone,
+    pub title: String,
+    pub body: String,
+}
+
+impl DiagBanner {
+    pub fn is_alert(&self) -> bool {
+        self.tone == DiagBannerTone::Bad
+    }
+}
+
+pub fn format_elapsed_es(elapsed_s: i64) -> String {
+    let secs = elapsed_s.max(0);
+    if secs < 60 {
+        format!("{secs} s")
+    } else if secs < 3600 {
+        format!("{} min", secs / 60)
+    } else if secs < 86_400 {
+        format!("{} h", secs / 3600)
+    } else {
+        format!("{} d", secs / 86_400)
+    }
+}
+
+pub fn queue_events_phrase(n: usize) -> String {
+    if n == 1 {
+        "1 evento".into()
+    } else {
+        format!("{n} eventos")
+    }
+}
+
+pub fn queue_pending_heading(n: usize) -> String {
+    if n == 1 {
+        "1 evento pendiente".into()
+    } else {
+        format!("{n} eventos pendientes")
+    }
+}
+
+pub fn diag_banner(
+    state: &str,
+    queue_len: usize,
+    last_ok_at: Option<i64>,
+    next_retry_in_s: Option<u64>,
+    now: i64,
+) -> Option<DiagBanner> {
+    match state.trim() {
+        "off" => None,
+        "unconfigured" => Some(DiagBanner {
+            tone: DiagBannerTone::Neutral,
+            title: "Falta la dirección o el token".into(),
+            body: "Completa la dirección y el token y guarda.".into(),
+        }),
+        "active" | "sending" => {
+            let when = match last_ok_at {
+                Some(at) => format!("Último envío hace {}", format_elapsed_es(now - at)),
+                None => "Aún no hay envíos".into(),
+            };
+            Some(DiagBanner {
+                tone: DiagBannerTone::Ok,
+                title: "Conectado".into(),
+                body: format!("{when} · {} en cola", queue_events_phrase(queue_len)),
+            })
+        }
+        "retry_wait" => Some(DiagBanner {
+            tone: DiagBannerTone::Neutral,
+            title: "Sin conexión".into(),
+            body: match next_retry_in_s {
+                Some(secs) => format!("Reintentando en {secs} s"),
+                None => "Reintentando en unos segundos".into(),
+            },
+        }),
+        "token_invalid" => Some(DiagBanner {
+            tone: DiagBannerTone::Bad,
+            title: "El recolector rechazó el token".into(),
+            body: format!(
+                "Los eventos se guardan en la cola ({queue_len}). Pega el token nuevo y guarda para reanudar."
+            ),
+        }),
+        _ => None,
+    }
+}
+
+pub const NAV_SCREEN_MAX_CHARS: usize = 200;
+pub const JS_ERROR_MAX_CHARS: usize = 500;
+pub const EVENT_DATA_MAX_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TelemetryEventDraft {
+    pub kind: &'static str,
+    pub screen: Option<String>,
+    pub data: Option<Vec<(String, String)>>,
+}
+
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => s[..idx].to_string(),
+        None => s.to_string(),
+    }
+}
+
+pub fn nav_event_draft(screen: &str) -> TelemetryEventDraft {
+    TelemetryEventDraft {
+        kind: "nav",
+        screen: Some(truncate_chars(screen.trim(), NAV_SCREEN_MAX_CHARS)),
+        data: None,
+    }
+}
+
+pub fn js_error_message(message: Option<&str>, error_message: Option<&str>) -> String {
+    let candidate = message
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .or_else(|| error_message.map(str::trim).filter(|text| !text.is_empty()))
+        .unwrap_or("Error de JavaScript");
+    truncate_chars(candidate, JS_ERROR_MAX_CHARS)
+}
+
+pub fn rejection_message(reason_message: Option<&str>, reason_text: Option<&str>) -> String {
+    let candidate = reason_message
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .or_else(|| reason_text.map(str::trim).filter(|text| !text.is_empty()))
+        .unwrap_or("Promesa rechazada sin mensaje");
+    truncate_chars(candidate, JS_ERROR_MAX_CHARS)
+}
+
+pub fn js_error_event_draft(message: &str) -> TelemetryEventDraft {
+    let trimmed = message.trim();
+    let text = if trimmed.is_empty() {
+        "Error de JavaScript".to_string()
+    } else {
+        truncate_chars(trimmed, JS_ERROR_MAX_CHARS)
+    };
+    TelemetryEventDraft {
+        kind: "js_error",
+        screen: None,
+        data: Some(vec![("message".to_string(), text)]),
+    }
+}
+
+fn json_escaped_len(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c {
+            '"' | '\\' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
+
+pub fn telemetry_data_json_len(entries: &[(String, String)]) -> usize {
+    let mut total = 2; // { }
+    for (index, (key, value)) in entries.iter().enumerate() {
+        if index > 0 {
+            total += 1; // ,
+        }
+        total += 2 + json_escaped_len(key) + 1 + json_escaped_len(value); // "key":value
+    }
+    total
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+
+    fn saved(enabled: bool, url: &str, level: DiagLevel, photos: bool, has_token: bool) -> DiagSaved {
+        DiagSaved {
+            enabled,
+            url: url.into(),
+            level,
+            include_photos: photos,
+            has_token,
+        }
+    }
+
+    #[test]
+    fn enabling_requires_url_and_token() {
+        let errors = validate_diag_form(true, false, "", "", false);
+        assert_eq!(errors.url.as_deref(), Some(DIAG_URL_REQUIRED));
+        assert_eq!(errors.token.as_deref(), Some(DIAG_TOKEN_REQUIRED));
+
+        let errors = validate_diag_form(true, false, "   ", "   ", false);
+        assert_eq!(errors.url.as_deref(), Some(DIAG_URL_REQUIRED));
+        assert_eq!(errors.token.as_deref(), Some(DIAG_TOKEN_REQUIRED));
+
+        // Saved token counts as present, and a typed token satisfies the field.
+        let errors = validate_diag_form(true, false, "https://x.trycloudflare.com", "", true);
+        assert_eq!(errors, DiagErrors::default());
+        let errors = validate_diag_form(true, false, "https://x.trycloudflare.com", " tok ", false);
+        assert_eq!(errors, DiagErrors::default());
+
+        // Off with empty fields is valid.
+        let errors = validate_diag_form(false, false, "", "", false);
+        assert_eq!(errors, DiagErrors::default());
+    }
+
+    #[test]
+    fn paused_state_requires_a_new_token_even_if_one_is_saved() {
+        let errors = validate_diag_form(true, true, "https://x.trycloudflare.com", "", true);
+        assert_eq!(errors.token.as_deref(), Some(DIAG_TOKEN_REQUIRED_PAUSED));
+        let errors = validate_diag_form(true, true, "https://x.trycloudflare.com", "  ", true);
+        assert_eq!(errors.token.as_deref(), Some(DIAG_TOKEN_REQUIRED_PAUSED));
+        let errors = validate_diag_form(true, true, "https://x.trycloudflare.com", "nuevo", true);
+        assert_eq!(errors, DiagErrors::default());
+    }
+
+    #[test]
+    fn url_validation_rejects_spaces_and_odd_schemes() {
+        for bad in [
+            "https://x.trycloudflare.com con espacio",
+            "https://x.trycloudflare.com/a b",
+            "ftp://x.trycloudflare.com",
+            "javascript:alert(1)",
+            "x.trycloudflare.com",
+            "https://",
+            "https:///path",
+            "http://example.com",
+            "https://user:pass@example.com",
+            "https://example.com/path?q=1",
+            "https://example.com/#frag",
+            "  ",
+        ] {
+            assert!(validate_diag_url(bad).is_err(), "debió rechazar {bad:?}");
+        }
+        for good in [
+            "https://ejemplo-aleatorio.trycloudflare.com",
+            "http://127.0.0.1:7878",
+            "http://localhost:7878",
+            "http://[::1]:7878",
+            "https://example.com/base",
+        ] {
+            assert!(validate_diag_url(good).is_ok(), "debió aceptar {good:?}");
+        }
+        // A malformed URL is also rejected while disabled.
+        let errors = validate_diag_form(false, false, "ftp://malo", "", false);
+        assert_eq!(errors.url.as_deref(), Some(DIAG_URL_INVALID));
+    }
+
+    #[test]
+    fn token_payload_never_sends_blank_or_whitespace() {
+        assert_eq!(diag_token_payload(""), None);
+        assert_eq!(diag_token_payload("   "), None);
+        assert_eq!(diag_token_payload("  abc  ").as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn dirty_state_tracks_typed_fields_and_token_erase() {
+        let saved = saved(true, "https://x.trycloudflare.com", DiagLevel::Basic, false, true);
+        let mut form = DiagForm::from_saved(&saved);
+        assert!(!diag_is_dirty(&saved, &form));
+
+        form.token = "nuevo".into();
+        assert!(diag_is_dirty(&saved, &form));
+        form.token.clear();
+        assert!(!diag_is_dirty(&saved, &form), "borrar el token vuelve a limpio");
+        form.token = "   ".into();
+        assert!(!diag_is_dirty(&saved, &form), "espacios no cuentan como token");
+
+        form.level = DiagLevel::Full;
+        assert!(diag_is_dirty(&saved, &form));
+        form.level = DiagLevel::Basic;
+        assert!(!diag_is_dirty(&saved, &form), "volver al nivel guardado limpia");
+
+        form.url = "https://otro.trycloudflare.com".into();
+        assert!(diag_is_dirty(&saved, &form));
+        form.url = "https://x.trycloudflare.com".into();
+
+        form.enabled = false;
+        assert!(diag_is_dirty(&saved, &form));
+        form.enabled = true;
+        assert!(!diag_is_dirty(&saved, &form));
+    }
+
+    #[test]
+    fn photos_are_forced_off_when_switching_to_basic() {
+        let mut form = DiagForm {
+            enabled: true,
+            url: "https://x.trycloudflare.com".into(),
+            level: DiagLevel::Full,
+            include_photos: true,
+            token: String::new(),
+            reveal: false,
+            url_error: None,
+            token_error: None,
+        };
+        set_diag_level(&mut form, DiagLevel::Basic);
+        assert_eq!(form.level, DiagLevel::Basic);
+        assert!(!form.include_photos);
+        set_diag_level(&mut form, DiagLevel::Full);
+        assert!(!form.include_photos, "volver a Completo no reactiva la miniatura");
+    }
+
+    #[test]
+    fn queue_clear_is_disabled_at_zero() {
+        assert!(!can_clear_diag_queue(0));
+        assert!(can_clear_diag_queue(1));
+        assert!(can_clear_diag_queue(500));
+    }
+
+    #[test]
+    fn banner_maps_all_six_states_and_unknowns() {
+        let now = 10_000;
+
+        assert_eq!(diag_banner("off", 0, None, None, now), None);
+        assert_eq!(diag_banner("unknown-state", 3, None, None, now), None);
+        assert_eq!(diag_banner("", 3, None, None, now), None);
+        assert_eq!(diag_banner("  OFF  ", 0, None, None, now), None);
+
+        let unconfigured = diag_banner("unconfigured", 0, None, None, now).unwrap();
+        assert_eq!(unconfigured.title, "Falta la dirección o el token");
+        assert!(!unconfigured.is_alert());
+
+        let active = diag_banner("active", 2, Some(now - 120), None, now).unwrap();
+        assert_eq!(active.title, "Conectado");
+        assert_eq!(active.body, "Último envío hace 2 min · 2 eventos en cola");
+        assert!(!active.is_alert());
+
+        let sending = diag_banner("sending", 1, Some(now - 5), None, now).unwrap();
+        assert_eq!(sending.title, "Conectado");
+        assert_eq!(sending.body, "Último envío hace 5 s · 1 evento en cola");
+
+        let never = diag_banner("active", 0, None, None, now).unwrap();
+        assert_eq!(never.body, "Aún no hay envíos · 0 eventos en cola");
+
+        let retry = diag_banner("retry_wait", 4, None, Some(12), now).unwrap();
+        assert_eq!(retry.title, "Sin conexión");
+        assert_eq!(retry.body, "Reintentando en 12 s");
+        assert!(!retry.is_alert());
+        let retry_none = diag_banner("retry_wait", 4, None, None, now).unwrap();
+        assert_eq!(retry_none.body, "Reintentando en unos segundos");
+
+        let invalid = diag_banner("token_invalid", 14, Some(now - 60), None, now).unwrap();
+        assert!(invalid.is_alert());
+        assert_eq!(invalid.title, "El recolector rechazó el token");
+        assert_eq!(
+            invalid.body,
+            "Los eventos se guardan en la cola (14). Pega el token nuevo y guarda para reanudar."
+        );
+    }
+
+    #[test]
+    fn relative_time_covers_boundaries_hours_and_clock_skew() {
+        assert_eq!(format_elapsed_es(0), "0 s");
+        assert_eq!(format_elapsed_es(1), "1 s");
+        assert_eq!(format_elapsed_es(59), "59 s");
+        assert_eq!(format_elapsed_es(60), "1 min");
+        assert_eq!(format_elapsed_es(61), "1 min");
+        assert_eq!(format_elapsed_es(119), "1 min");
+        assert_eq!(format_elapsed_es(3599), "59 min");
+        assert_eq!(format_elapsed_es(3600), "1 h");
+        assert_eq!(format_elapsed_es(7325), "2 h");
+        assert_eq!(format_elapsed_es(86_399), "23 h");
+        assert_eq!(format_elapsed_es(86_400), "1 d");
+        // Clock skew: a timestamp in the future never shows a negative age.
+        assert_eq!(format_elapsed_es(-5), "0 s");
+        assert_eq!(format_elapsed_es(-86_400), "0 s");
+
+        let banner = diag_banner("active", 0, Some(10_500), None, 10_000).unwrap();
+        assert_eq!(banner.body, "Último envío hace 0 s · 0 eventos en cola");
+        assert_eq!(queue_events_phrase(0), "0 eventos");
+        assert_eq!(queue_events_phrase(1), "1 evento");
+        assert_eq!(queue_events_phrase(14), "14 eventos");
+        assert_eq!(queue_pending_heading(0), "0 eventos pendientes");
+        assert_eq!(queue_pending_heading(1), "1 evento pendiente");
+        assert_eq!(queue_pending_heading(500), "500 eventos pendientes");
+    }
+
+    #[test]
+    fn clear_dialog_copy_matches_prototype() {
+        let (title, body, safe, danger) = diag_clear_queue_copy(14);
+        assert_eq!(title, "¿Borrar la cola?");
+        assert_eq!(body, "Se pierden 14 eventos que aún no se enviaron. Tus comidas no se tocan.");
+        assert_eq!(safe, "Conservar la cola");
+        assert_eq!(danger, "Sí, borrar");
+    }
+
+    #[test]
+    fn token_help_and_placeholder_never_expose_a_saved_token() {
+        assert_eq!(diag_token_placeholder(true, ""), DIAG_TOKEN_PLACEHOLDER);
+        assert_eq!(diag_token_placeholder(true, "abc"), "");
+        assert_eq!(diag_token_placeholder(false, ""), "");
+        assert_eq!(diag_token_help(true, false, None), DIAG_TOKEN_HELP_SAVED);
+        assert_eq!(diag_token_help(false, false, None), DIAG_TOKEN_HELP_NEW);
+        assert_eq!(diag_token_help(true, true, None), DIAG_TOKEN_HELP_INVALID);
+        assert_eq!(diag_token_help(true, true, Some("error")), "error");
+        assert_eq!(diag_switch_description(false, false), DIAG_SWITCH_OFF);
+        assert_eq!(diag_switch_description(true, true), DIAG_SWITCH_PAUSED);
+        assert_eq!(diag_switch_description(true, false), DIAG_SWITCH_ON);
+        assert_eq!(diag_dock_label(false), "Guardar");
+        assert_eq!(diag_dock_label(true), "Guardar y reanudar");
+    }
+
+    #[test]
+    fn event_builders_are_bounded_and_carry_no_user_content() {
+        let long_screen = "x".repeat(500);
+        let nav = nav_event_draft(&long_screen);
+        assert_eq!(nav.kind, "nav");
+        assert_eq!(nav.screen.as_ref().unwrap().chars().count(), NAV_SCREEN_MAX_CHARS);
+        assert!(nav.data.is_none(), "nav no lleva datos");
+        let nav_short = nav_event_draft("  ajustes  ");
+        assert_eq!(nav_short.screen.as_deref(), Some("ajustes"));
+
+        // Multibyte / emoji right at the truncation boundary stays valid UTF-8.
+        let emoji = "😀".repeat(JS_ERROR_MAX_CHARS + 10);
+        let message = js_error_message(Some(&emoji), None);
+        assert_eq!(message.chars().count(), JS_ERROR_MAX_CHARS);
+        assert!(message.is_char_boundary(message.len()));
+        assert!(!message.contains('\u{FFFD}'));
+
+        let mixed = format!("{}ñ😀{}", "a".repeat(JS_ERROR_MAX_CHARS - 2), "b".repeat(50));
+        let mixed_message = js_error_message(Some(&mixed), None);
+        assert_eq!(mixed_message.chars().count(), JS_ERROR_MAX_CHARS);
+        assert!(mixed_message.ends_with("ñ😀"));
+        assert_eq!(js_error_message(None, None), "Error de JavaScript");
+        assert_eq!(js_error_message(Some("   "), Some("  boom  ")), "boom");
+        assert_eq!(rejection_message(None, None), "Promesa rechazada sin mensaje");
+        assert_eq!(rejection_message(Some("  fallo  "), Some("otro")), "fallo");
+        assert_eq!(rejection_message(None, Some("texto")), "texto");
+
+        let draft = js_error_event_draft(&format!("  {}  ", "z".repeat(900)));
+        assert_eq!(draft.kind, "js_error");
+        assert!(draft.screen.is_none());
+        let data = draft.data.as_ref().unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].0, "message");
+        assert_eq!(data[0].1.chars().count(), JS_ERROR_MAX_CHARS);
+        for (key, _) in data {
+            for forbidden in [
+                "api_key", "token", "photo", "photos", "meal", "food", "secret", "stack",
+            ] {
+                assert_ne!(key, forbidden);
+            }
+        }
+        assert_eq!(js_error_event_draft("  ").data.unwrap()[0].1, "Error de JavaScript");
+
+        // Worst-case escaping (control chars and emoji) still fits under 8 KiB.
+        let worst = js_error_event_draft(&"\u{1}😀\"\\".repeat(200));
+        let data = worst.data.unwrap();
+        assert!(telemetry_data_json_len(&data) <= EVENT_DATA_MAX_BYTES);
+        assert!(data[0].1.chars().count() <= JS_ERROR_MAX_CHARS);
+    }
 }

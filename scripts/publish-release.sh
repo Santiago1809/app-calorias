@@ -145,10 +145,22 @@ PY
 bash "$ROOT/scripts/fetch-sherpa-libs.sh"
 
 BUILD_ARGS=(--debug --target aarch64)
+APK="src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
+# Gradle updates an existing APK in place and leaves dead space where the old
+# native library was, which can double its size: always package from scratch.
+rm -f "$APK"
+rm -rf src-tauri/gen/android/app/build/intermediates/incremental/packageUniversalDebug
 cargo tauri android build "${BUILD_ARGS[@]}"
 
-APK="src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
 [[ -f "$APK" ]] || { echo "APK not found: $APK" >&2; exit 1; }
+
+# Installed apps reject updates over 512 MB; stop well before that limit.
+MAX_APK_BYTES=$((400 * 1024 * 1024))
+APK_BYTES="$(stat -c %s "$APK")"
+if (( APK_BYTES > MAX_APK_BYTES )); then
+  echo "APK is $APK_BYTES bytes, over the $MAX_APK_BYTES limit; not publishing." >&2
+  exit 1
+fi
 
 VERSION_CODE="$(read_version_code)"
 

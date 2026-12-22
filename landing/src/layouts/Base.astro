@@ -1,0 +1,71 @@
+---
+import '../styles/global.css';
+import { ClientRouter } from 'astro:transitions';
+import { Font } from 'astro:assets';
+import Logo from '../assets/logo.svg';
+import { REPO } from '../release.mjs';
+interface Props { titulo: string; descripcion: string }
+const { titulo, descripcion } = Astro.props;
+const abs = (p: string) => new URL(p, Astro.site).href;
+const og = abs('/og.jpg');
+const ogAlt = 'sôma. Desarma tu plato. Mira cuánto suma. Alimentos sueltos con sus calorías alrededor del titular.';
+const inicio = Astro.url.pathname === '/';
+---
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{titulo}</title>
+    <meta name="description" content={descripcion} />
+    <meta name="theme-color" content="#0D0D0D" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={titulo} />
+    <meta property="og:description" content={descripcion} />
+    <meta property="og:site_name" content="sôma" />
+    <meta property="og:locale" content="es_CO" />
+    <meta property="og:url" content={abs(Astro.url.pathname)} />
+    <meta property="og:image" content={og} />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogAlt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={titulo} />
+    <meta name="twitter:description" content={descripcion} />
+    <meta name="twitter:image" content={og} />
+    <meta name="twitter:image:alt" content={ogAlt} />
+    <link rel="canonical" href={abs(Astro.url.pathname)} />
+    <Font cssVariable="--syne" preload />
+    <Font cssVariable="--dm-sans" preload />
+    <ClientRouter />
+  </head>
+  <body>
+    <a class="saltar" href="#contenido">Saltar al contenido</a>
+    <header class="barra">
+      <a class="marca" href="/" aria-label="sôma, inicio" transition:name="marca"><Logo width="105" height="35" aria-hidden="true" /></a>
+      <nav aria-label="Principal">
+        <a href={inicio ? '/instalar' : '/'}>{inicio ? 'Cómo se instala' : 'Volver al inicio'}</a>
+        <a href={REPO}>GitHub</a>
+      </nav>
+    </header>
+    <slot />
+    <footer class="pie">
+      <p>Hecha por <a href="https://aioniq.vercel.app/">Aioniq</a></p>
+      <p>
+        <a href={`${REPO}/releases`}>Todas las versiones</a>
+        <a href={`${REPO}#privacidad`}>Privacidad</a>
+        <a href={`${REPO}/blob/main/LICENSE`}>Licencia MIT</a>
+      </p>
+      <p class="credito">
+        Foto del plato: Wilfredo Rodríguez (Wilfredor), <a href="https://commons.wikimedia.org/wiki/File:Bandeja_paisa,_plato_Colombiano.jpg">Wikimedia Commons</a> (CC0).
+        Datos de productos: <a href="https://world.openfoodfacts.org">Open Food Facts</a> (ODbL).
+      </p>
+    </footer>
+    <script>
+      import '../scripts/movimiento';
+    </script>
+  </body>
+</html>

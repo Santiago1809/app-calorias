@@ -1,0 +1,15 @@
+pub mod adapters;
+pub mod backup;
+pub mod barcode;
+pub mod barcode_decode;
+pub mod cloud_crypto;
+pub mod domain;
+pub mod exercise_image;
+pub mod exercise_index;
+pub mod history;
+pub mod http;
+pub mod plan;
+pub mod product_image;
+pub mod recognition;
+pub mod routine;
+pub mod routine_log;

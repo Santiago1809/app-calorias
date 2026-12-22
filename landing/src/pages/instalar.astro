@@ -1,0 +1,48 @@
+---
+import { Image } from 'astro:assets';
+import Base from '../layouts/Base.astro';
+import chicharron from '../assets/comida/chicharron.webp';
+import { RELEASES } from '../release.mjs';
+---
+<Base titulo="Cómo se instala sôma en Android" descripcion="Descarga el APK de sôma, permite la instalación en Android y agrega tu clave de IA.">
+  <main id="contenido" class="guia">
+    <div class="cabeza">
+      <h1>Cuatro pasos y a comer.</h1>
+      <span class="comida" transition:name="comida"><Image src={chicharron} alt="" widths={[420, 700]} sizes="(max-width: 760px) 60vw, 34vw" loading="eager" /></span>
+    </div>
+    <ol class="lista" role="list">
+      <li>
+        <h2>Descarga el archivo</h2>
+        <div>
+          <p>Hazlo desde tu teléfono, con Android 10 o superior. Pesa unos 290 MB: mejor con Wi-Fi.</p>
+          <a class="btn principal" href="/descargar" data-astro-reload>Descargar la última versión</a>
+          <p class="letra">¿No empieza la descarga? Bájalo de la <a href={RELEASES}>última versión en GitHub</a>.</p>
+        </div>
+      </li>
+      <li>
+        <h2>Permite la instalación</h2>
+        <div>
+          <p>Abre el archivo. sôma no está en Google Play, así que Android te pedirá permiso para instalar apps desde tu navegador. Acéptalo y vuelve atrás.</p>
+          <p class="letra">Es un proyecto personal y el APK es una versión de depuración firmada con una clave propia. Instálalo solo si confías en el origen; por eso el código está publicado.</p>
+        </div>
+      </li>
+      <li id="clave">
+        <h2>Agrega tu clave de IA</h2>
+        <div>
+          <p>Es lo que permite reconocer las fotos. En sôma, abre Ajustes, elige el proveedor y pega la clave. Se guarda solo en tu teléfono.</p>
+          <ul class="proveedores" role="list">
+            <li><a href="https://aistudio.google.com/apikey">Gemini</a><span>Puedes empezar gratis en Google AI Studio</span></li>
+            <li><a href="https://platform.openai.com/api-keys">OpenAI</a><span>Pagas a OpenAI por lo que uses</span></li>
+            <li><a href="https://platform.claude.com/settings/keys">Anthropic</a><span>Pagas a Anthropic por lo que uses</span></li>
+          </ul>
+        </div>
+      </li>
+      <li>
+        <h2>Tómale foto a tu plato</h2>
+        <div>
+          <p>Eso es todo. Cuando haya una versión nueva, búscala en Ajustes, Buscar actualización. No tienes que volver a esta página.</p>
+        </div>
+      </li>
+    </ol>
+  </main>
+</Base>

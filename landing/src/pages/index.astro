@@ -1,0 +1,209 @@
+---
+import { Image } from 'astro:assets';
+import Base from '../layouts/Base.astro';
+import Acciones from '../components/Acciones.astro';
+import plato from '../assets/plato.jpg';
+import revisa from '../assets/pantallas/revisa.webp';
+import editado from '../assets/pantallas/revisa-editado.webp';
+import historial from '../assets/pantallas/historial.webp';
+import progreso from '../assets/pantallas/progreso.webp';
+import rutina from '../assets/pantallas/rutina.webp';
+import despues from '../assets/pantallas/hoy-despues.webp';
+import { ANTES, META, SUMA_FOTO, TOTAL_PLATO, etiquetas, n, otras, piezas } from '../data';
+import { REPO } from '../release.mjs';
+
+const frase = 'Dos arepas con queso y un jugo de naranja'.split(' ');
+
+// EAN-13 bars for an example code (770 is the Colombian prefix).
+const ean = (() => {
+  const base = '770123456789';
+  const suma = [...base].reduce((t, d, i) => t + Number(d) * (i % 2 ? 3 : 1), 0);
+  const code = base + ((10 - (suma % 10)) % 10);
+  const L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
+  const inv = (s: string) => [...s].map((b) => (b === '1' ? '0' : '1')).join('');
+  const P = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL'][Number(code[0])];
+  const izq = [...code.slice(1, 7)].map((d, i) => (P[i] === 'L' ? L[+d] : [...inv(L[+d])].reverse().join(''))).join('');
+  const der = [...code.slice(7)].map((d) => inv(L[+d])).join('');
+  const bits = `101${izq}01010${der}101`;
+  return { code, barras: [...bits].flatMap((b, i) => (b === '1' ? [i] : [])) };
+})();
+
+const costo = [
+  ['Suscripción', 'No existe'],
+  ['Anuncios', 'Ninguno'],
+  ['Funciones de pago', 'Ninguna, viene completa'],
+  ['Cuenta en sôma', 'No hace falta crearla'],
+];
+const vistas = [
+  { img: historial, t: 'Historial', d: 'Qué días llegaste a la meta y cuáles la pasaste, de 7 a 90 días.', alt: 'Pantalla Historial: días en meta, promedio diario y gráfico de calorías por día' },
+  { img: progreso, t: 'Peso y cintura', d: 'Cómo vas frente a tu objetivo, con cada medición.', alt: 'Pantalla Progreso: peso actual, cambio y gráfico de peso' },
+  { img: rutina, t: 'Rutina de gimnasio', d: 'Una rutina según tus días, tu nivel y tu equipo.', alt: 'Pantalla Rutina: días por semana, nivel, duración y equipo' },
+];
+---
+<Base
+  titulo="sôma: cuenta calorías con una foto, gratis"
+  descripcion="App gratuita para Android que cuenta las calorías de tu comida con una foto. Sin suscripción, sin anuncios y sin cuenta. Tus datos se quedan en tu teléfono."
+>
+  <main id="contenido">
+    <section class="hero" aria-labelledby="titular" data-meta={META}>
+      <div class="intro">
+        <h1 id="titular">Desarma tu plato. Mira cuánto suma.</h1>
+        <p class="sub">sôma cuenta las calorías de tu comida con una foto. Gratis y sin cuenta.</p>
+      </div>
+      <ul class="piezas" role="list">
+        {piezas.map((p) => (
+          <li class={`pieza p-${p.id}`}>
+            <button type="button" aria-pressed="false" data-kcal={p.kcal} data-nombre={p.nombre}>
+              <span class="comida" transition:name={p.id === 'chicharron' ? 'comida' : undefined}>
+                <Image class="sombra" src={p.img} alt="" widths={[200, 420, 700]} sizes="(max-width: 760px) 32vw, 26vw" loading="eager" />
+                <Image class="foto" src={p.img} alt="" widths={[200, 420, 700]} sizes="(max-width: 760px) 32vw, 26vw" loading="eager" />
+              </span>
+              <span class="rotulo">{p.nombre} <b><span class="vh">menos </span><span aria-hidden="true">−</span>{p.kcal}<span class="vh"> kilocalorías</span></b></span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div class="cuenta">
+        <p class="saldo"><span class="cifra" data-saldo>{n(META)}</span></p>
+        <p class="llevas" data-llevas aria-live="polite">kcal te quedan hoy</p>
+        <div class="bandeja">
+          <div class="puestos" aria-hidden="true">{piezas.map(() => <span class="puesto"></span>)}</div>
+        </div>
+        <Acciones />
+        <p class="nota">Android 10 o superior, unos 290 MB. Para reconocer fotos necesitas una clave de IA; con la de Gemini puedes empezar gratis. <a href="/instalar">Cómo se instala</a></p>
+      </div>
+    </section>
+
+    <section class="escena" aria-labelledby="foto-titulo" data-antes={ANTES} data-resta={TOTAL_PLATO}>
+      <div class="marco">
+        <div class="plato">
+          <Image src={plato} alt="Bandeja paisa vista desde arriba: chicharrón, chorizo, carne, plátano maduro, huevo, arroz y frijoles" widths={[480, 900, 1600]} sizes="100vw" />
+          <ul class="etiquetas" role="list">
+            {etiquetas.map((e) => <li style={`--x:${e.x}%;--y:${e.y}%`}>{e.nombre} <b>{e.kcal}</b></li>)}
+          </ul>
+        </div>
+        <div class="telefono">
+          <div class="pantalla">
+            <Image class="v-revisa" src={revisa} alt="" widths={[390, 780]} sizes="360px" />
+            <Image class="v-editado" src={editado} alt="" widths={[390, 780]} sizes="360px" />
+            <Image class="v-hoy" src={despues} alt={`Pantalla Hoy de sôma: te quedan ${n(ANTES - TOTAL_PLATO)} kcal de 2.400 después de anotar el plato`} widths={[390, 780]} sizes="360px" />
+          </div>
+        </div>
+        <div class="relato">
+          <h2 id="foto-titulo">Con una foto, sôma hace la resta por ti.</h2>
+          <ol class="pasos" role="list">
+            <li><h3>Tómale una foto</h3><p>Al plato servido, desde la cámara o la galería.</p></li>
+            <li><h3>sôma nombra y estima</h3><p>Reconoce cada alimento y cuánto hay. Este plato suma <b><span data-suma>{n(SUMA_FOTO)}</span> kcal</b>.</p></li>
+            <li><h3>Corriges si algo no cuadra</h3><p>Cambias la cantidad y el resto se recalcula. Cada dato dice si fue investigado o estimado.</p></li>
+            <li><h3>Guardas y baja tu saldo</h3><p>El plato queda anotado con su foto y ves lo que te queda del día.</p></li>
+          </ol>
+          <p class="marcador"><span class="cifra" data-marcador>{n(ANTES - TOTAL_PLATO)}</span> <span data-unidad>kcal te quedan</span></p>
+        </div>
+        <p class="ejemplo">Pantallas reales con datos de ejemplo.</p>
+      </div>
+    </section>
+
+    <section class="voz" aria-labelledby="voz-titulo">
+      <div class="col">
+        <h2 id="voz-titulo">¿Sin foto? Dilo.</h2>
+        <p>Dicta o escribe lo que comiste. El dictado funciona sin conexión, con un modelo de voz que descargas una sola vez.</p>
+      </div>
+      <p class="frase">{frase.map((p, i) => <><span>{i === 0 ? `«${p}` : i === frase.length - 1 ? `${p}»` : p}</span>{' '}</>)}</p>
+    </section>
+
+    <section class="codigo-barras" aria-labelledby="barras-titulo">
+      <svg class="barras" viewBox="0 0 95 34" preserveAspectRatio="none" role="img" aria-label="Código de barras de ejemplo">
+        {ean.barras.map((x) => <rect x={x} y="0" width="1.02" height="34" />)}
+      </svg>
+      <div class="lector" aria-hidden="true"></div>
+      <div class="col">
+        <h2 id="barras-titulo">Si viene en paquete, escanéalo.</h2>
+        <p>sôma busca el código en Open Food Facts. Si el producto no está, lo creas tú y queda guardado.</p>
+      </div>
+    </section>
+
+    <section class="mas" aria-labelledby="mas-titulo">
+      <div class="col">
+        <h2 id="mas-titulo">Y te ayuda a llegar a tu meta.</h2>
+        <p>sôma calcula tu meta diaria con tu peso, tu estatura y tu actividad, y la ajusta con lo que registras. Lo que te queda hoy también cabe en un widget.</p>
+      </div>
+      <ul class="tira" role="list" tabindex="0" aria-label="Más pantallas de sôma">
+        {vistas.map((v) => (
+          <li>
+            <div class="telefono"><div class="pantalla"><Image src={v.img} alt={v.alt} widths={[390, 780]} sizes="330px" /></div></div>
+            <h3>{v.t}</h3>
+            <p>{v.d}</p>
+          </li>
+        ))}
+      </ul>
+      <p class="ejemplo">Pantallas reales con datos de ejemplo.</p>
+    </section>
+
+    <section class="extracto" aria-labelledby="costo-titulo">
+      <h2 id="costo-titulo">Lo que te cobra sôma</h2>
+      <table>
+        <thead class="vh"><tr><th scope="col">Concepto</th><th scope="col">Detalle</th><th scope="col">Valor</th></tr></thead>
+        <tbody>{costo.map(([a, b]) => <tr><th scope="row">{a}</th><td>{b}</td><td class="valor">$0</td></tr>)}</tbody>
+        <tfoot><tr><th scope="row" colspan="2">Total</th><td class="valor cifra">$0</td></tr></tfoot>
+      </table>
+      <p class="letra">
+        Lo único que pones tú es una clave de IA, de Gemini, OpenAI o Anthropic. Con la de Gemini puedes empezar gratis;
+        lo que consumas se rige por las condiciones de cada proveedor. <a href="/instalar#clave">Cómo conseguir la clave</a>
+      </p>
+      <Acciones />
+    </section>
+
+    <section class="datos" aria-labelledby="datos-titulo">
+      <h2 id="datos-titulo">Tus datos se quedan contigo.</h2>
+      <div class="lados">
+        <div>
+          <h3>Se queda en tu teléfono</h3>
+          <ul role="list">
+            <li>Tus comidas y sus fotos</li>
+            <li>Tu peso, tu cintura y tu meta</li>
+            <li>Tus rutinas</li>
+            <li>Tu dictado, que se transcribe sin conexión</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Sale solo para esto</h3>
+          <ul role="list">
+            <li>La foto o el texto de una comida, al proveedor de IA que elegiste, con tu clave</li>
+            <li>Tu perfil, tu meta, tus medidas y tus preferencias, al mismo proveedor, si creas una rutina</li>
+            <li>Nombres de alimentos, para buscar sus calorías en la web</li>
+            <li>El código de barras, a Open Food Facts</li>
+          </ul>
+        </div>
+      </div>
+      <p class="letra">Si cambias de teléfono, exportas todo a un archivo, con contraseña si quieres. Tus claves de IA nunca van en esa copia.</p>
+    </section>
+
+    <section class="repo" aria-labelledby="repo-titulo">
+      <div>
+        <h2 id="repo-titulo">No nos creas. Lee el código.</h2>
+        <p>
+          Todo lo que hace sôma está publicado en GitHub: Rust en el núcleo y en la interfaz, con Tauri 2 y Leptos, más plugins de Kotlin para Android.
+          Es código abierto con licencia MIT: puedes revisarlo, modificarlo y compilarlo.
+        </p>
+        <a class="btn" href={REPO}>Abrir el repositorio</a>
+      </div>
+      <dl class="arbol">
+        <div><dt><a href={`${REPO}/tree/main/crates/calorias-core`}>crates/calorias-core</a></dt><dd>Reglas, plan, historial, proveedores de IA y base de datos</dd></div>
+        <div><dt><a href={`${REPO}/tree/main/crates/soma-stt`}>crates/soma-stt</a></dt><dd>Dictado sin conexión</dd></div>
+        <div><dt><a href={`${REPO}/tree/main/src-tauri`}>src-tauri</a></dt><dd>App de Android y plugins en Kotlin</dd></div>
+        <div><dt><a href={`${REPO}/tree/main/ui`}>ui</a></dt><dd>Interfaz en Leptos, compilada a WebAssembly</dd></div>
+      </dl>
+    </section>
+
+    <section class="cierre" aria-labelledby="cierre-titulo">
+      <div class="lluvia" aria-hidden="true">
+        {[piezas[0].img, otras.arroz, piezas[2].img, piezas[4].img, otras.desmechada, piezas[1].img].map((img, i) => (
+          <Image class={`c${i}`} src={img} alt="" widths={[200, 420, 700]} sizes="(max-width: 760px) 40vw, 26vw" />
+        ))}
+      </div>
+      <h2 id="cierre-titulo">Sírvete. <br />sôma lleva la&nbsp;cuenta.</h2>
+      <Acciones tinta />
+      <p>Siempre bajas la última versión. Después, la app se actualiza desde Ajustes.</p>
+    </section>
+  </main>
+</Base>

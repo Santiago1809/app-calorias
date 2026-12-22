@@ -1,0 +1,33 @@
+[package]
+name = "calorias-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+argon2 = "0.5.3"
+base64 = "0.23"
+bip39 = { version = "2.1", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.10.1", features = ["stream"] }
+crc32fast = "1.5"
+flate2 = "1.1"
+getrandom = "0.2"
+hkdf = "0.12.4"
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "oned", "encoding_rs"] }
+rustls = "0.23"
+webpki-roots = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+thiserror = "2"
+unicode-normalization = "0.1"
+tokio = { version = "1", features = ["rt", "time"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[dev-dependencies]
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "oned", "encoders", "encoding_rs"] }
+tokio = { version = "1", features = ["macros", "rt"] }

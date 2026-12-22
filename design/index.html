@@ -1,0 +1,1363 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D0D0D">
+<title>sôma</title>
+<link rel="preload" href="fonts/syne-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="soma.css">
+<style>
+  /* prototype only: one screen visible at a time */
+  [data-screen] { display: none; }
+  [data-screen].active { display: block; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-gallery" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 9"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/><path d="M3 3l18 18"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r=".8"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-barcode" viewBox="0 0 24 24"><path d="M3 5v14M6.5 5v14M10 5v14M13.5 5v14M17 5v14M20.5 5v14" stroke-width="1.6"/><path d="M2 9V6.5A1.5 1.5 0 0 1 3.5 5M22 9V6.5A1.5 1.5 0 0 0 20.5 5M2 15v2.5A1.5 1.5 0 0 0 3.5 19M22 15v2.5a1.5 1.5 0 0 1-1.5 1.5" stroke-width="1.6" fill="none"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3"/></symbol>
+  <symbol id="i-dumbbell" viewBox="0 0 24 24"><path d="M4 9v6M7 7v10M17 7v10M20 9v6M7 12h10"/></symbol>
+</svg>
+
+<!-- ============ HOY ============ -->
+<main data-screen="hoy" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#historial" aria-label="Historial"><svg><use href="#i-chart"/></svg></a>
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
+  </header>
+  <section class="balance" aria-label="Balance del día">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure"><span data-bind="balance">1.135</span><span class="unit">kcal</span></div>
+    <p class="of">Llevas <b data-bind="eaten">865</b> de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b data-bind="p">52 g</b></span><span>Carbos <b data-bind="c">98 g</b></span><span>Grasa <b data-bind="f">27 g</b></span></p>
+  </section>
+  <div class="ledger-head" aria-hidden="true"><span>Comidas</span><span>Resta · saldo</span></div>
+  <ul class="ledger" data-bind="ledger">
+    <li><a class="line" href="#detalle">
+      <img class="thumb" src="img/arepa.svg" alt="">
+      <div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div>
+      <div class="amounts"><div class="debit">−410</div><div class="after">1.590 <small>quedaban</small></div></div>
+    </a></li>
+    <li><a class="line" href="#detalle">
+      <img class="thumb" src="img/almuerzo.svg" alt="">
+      <div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div>
+      <div class="amounts"><div class="debit">−455</div><div class="after">1.135 <small>quedan</small></div></div>
+    </a></li>
+  </ul>
+  <p class="ledger-foot" data-bind="foot">La próxima comida saldrá de 1.135</p>
+  <nav class="dock dense">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ HOY · nueva versión disponible ============ -->
+<main data-screen="hoy-actualizar" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
+  </header>
+  <section class="balance" aria-label="Balance del día">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure"><span>1.135</span><span class="unit">kcal</span></div>
+    <p class="of">Llevas <b>865</b> de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>52 g</b></span><span>Carbos <b>98 g</b></span><span>Grasa <b>27 g</b></span></p>
+  </section>
+  <div class="update-card" role="status">
+    <div class="update-head">
+      <svg><use href="#i-download"/></svg>
+      <div><h2>Nueva versión 0.3.0</h2>
+        <p>Mejoras de velocidad y registro por texto. 182 MB.</p></div>
+    </div>
+    <div class="update-actions">
+      <button class="btn btn-primary" type="button" data-action="do-update">Actualizar</button>
+      <button class="btn btn-secondary" type="button" data-action="dismiss-update">Ahora no</button>
+    </div>
+  </div>
+  <p class="hint">Al actualizar se conservan tus datos y comidas.</p>
+  <nav class="dock dense">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ HOY · día vacío ============ -->
+<main data-screen="vacio" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Sábado 19 de diciembre</div></div>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
+  </header>
+  <section class="balance">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Llevas 0 de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>0 g</b></span><span>Carbos <b>0 g</b></span><span>Grasa <b>0 g</b></span></p>
+  </section>
+  <div class="empty">
+    <h2>Día en blanco</h2>
+    <p>Toma una foto de tu plato o escribe lo que comiste. sôma identifica los alimentos y resta sus calorías de este saldo.</p>
+  </div>
+  <nav class="dock dense">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ HOY · sin API key (primera vez) ============ -->
+<main data-screen="primera-vez" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
+  </header>
+  <section class="balance">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Meta provisional: 2.000 kcal</p>
+  </section>
+  <div class="notice" role="status">
+    <svg><use href="#i-key"/></svg>
+    <div><h2>Falta tu clave de Gemini</h2>
+      <p>sôma usa tu propia clave para reconocer la comida. Pégala en Ajustes; solo se guarda en este teléfono.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#ajustes">Ir a Ajustes</a>
+  </nav>
+</main>
+
+<!-- ============ HOY · sin plan personalizado ============ -->
+<main data-screen="sin-plan" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
+  </header>
+  <section class="balance">
+    <div class="label">Te quedan hoy</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Llevas 0 de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>0 g</b></span><span>Carbos <b>0 g</b></span><span>Grasa <b>0 g</b></span></p>
+  </section>
+  <div class="notice" role="status">
+    <svg><use href="#i-target"/></svg>
+    <div><h2>Crea tu plan personalizado</h2>
+      <p>sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de 2.000 kcal.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#plan">Crear mi plan</a>
+  </nav>
+</main>
+
+<!-- ============ HOY · meta superada ============ -->
+<main data-screen="excedido" class="screen">
+  <header class="topbar">
+    <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
+    <div class="topbar-actions">
+      <a class="icon-btn" href="#rutina" aria-label="Rutina"><svg><use href="#i-dumbbell"/></svg></a>
+      <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
+    </div>
+  </header>
+  <section class="balance over">
+    <div class="label">Pasaste tu meta por</div>
+    <div class="figure">120<span class="unit">kcal</span></div>
+    <p class="of">Llevas <b>2.120</b> de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>84 g</b></span><span>Carbos <b>262 g</b></span><span>Grasa <b>73 g</b></span></p>
+  </section>
+  <div class="ledger-head" aria-hidden="true"><span>Comidas</span><span>Resta · saldo</span></div>
+  <ul class="ledger">
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/arepa.svg" alt=""><div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div><div class="amounts"><div class="debit">−410</div><div class="after">1.590 <small>quedaban</small></div></div></a></li>
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/almuerzo.svg" alt=""><div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div><div class="amounts"><div class="debit">−455</div><div class="after">1.135 <small>quedaban</small></div></div></a></li>
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">20:10</div><div class="foods">Pizza hawaiana, gaseosa</div></div><div class="amounts"><div class="debit">−1.255</div><div class="after">−120 <small>quedan</small></div></div></a></li>
+  </ul>
+  <nav class="dock dense">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
+  </nav>
+</main>
+
+<!-- ============ NUEVA COMIDA · TEXTO ============ -->
+<main data-screen="texto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="describe">
+    <label class="describe-label" for="meal-text">Describe lo que comiste</label>
+    <textarea id="meal-text" class="textarea" rows="4" placeholder="Ej.: batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml">Batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml</textarea>
+    <p class="help">Incluye cantidades y marcas si las sabes; sôma estima el resto.</p>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#texto-grabando" aria-label="Dictar con la voz"><svg aria-hidden="true" focusable="false"><use href="#i-mic"/></svg>Dictar</a>
+    <button class="btn btn-primary wide" data-action="text-analyze">Estimar comida</button>
+  </nav>
+</main>
+
+<!-- ============ DICTADO · grabando ============ -->
+<main data-screen="texto-grabando" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg aria-hidden="true" focusable="false"><use href="#i-close"/></svg></a>
+    <h1 class="title">Nueva comida</h1>
+  </header>
+  <div class="describe">
+    <span class="describe-label">Describe lo que comiste</span>
+    <div class="textarea dictation-preview" aria-hidden="true">Batido de frutos rojos con yogur griego…</div>
+  </div>
+  <section class="recording" role="status" aria-live="polite">
+    <div class="rec-dot" aria-hidden="true"></div>
+    <div class="rec-time" aria-label="Tiempo grabado">0:07 <small>de 0:30</small></div>
+    <div class="rec-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <h2>Escuchando…</h2>
+    <p>Habla con normalidad. Toca «Terminar» cuando acabes.</p>
+  </section>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#confirmar">Cancelar</a>
+    <a class="btn btn-primary" href="#texto-transcribiendo"><svg aria-hidden="true" focusable="false"><use href="#i-stop"/></svg>Terminar</a>
+  </nav>
+</main>
+
+<!-- ============ DICTADO · transcribiendo ============ -->
+<main data-screen="texto-transcribiendo" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg aria-hidden="true" focusable="false"><use href="#i-close"/></svg></a>
+    <h1 class="title">Nueva comida</h1>
+  </header>
+  <section class="recording" role="status" aria-live="polite">
+    <div class="spinner big" aria-hidden="true"></div>
+    <h2>Transcribiendo…</h2>
+    <p>Se hace en tu teléfono, sin internet. Puede tardar unos segundos.</p>
+  </section>
+  <nav class="dock"><a class="btn btn-secondary" href="#confirmar">Cancelar</a></nav>
+</main>
+
+<!-- ============ DICTADO · sin permiso de micrófono ============ -->
+<main data-screen="texto-sin-microfono" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#texto" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Nueva comida</h1>
+  </header>
+  <div class="notice" role="alert">
+    <svg aria-hidden="true" focusable="false"><use href="#i-mic"/></svg>
+    <div><h2>Falta permiso para el micrófono</h2>
+      <p>sôma lo usa solo mientras dictas y nada sale del teléfono. Actívalo en Ajustes de Android → Aplicaciones → sôma → Permisos, o escribe la comida con el teclado.</p></div>
+  </div>
+  <nav class="dock"><a class="btn btn-primary" href="#texto">Escribir con el teclado</a></nav>
+</main>
+
+<!-- ============ ANALIZANDO · TEXTO ============ -->
+<main data-screen="analizando-texto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="quote">
+    <div class="label">Tu descripción</div>
+    <p>Batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml</p>
+  </div>
+  <div class="status" role="status" aria-live="polite">
+    <h2>Identificando alimentos…</h2>
+    <p>Gemini está estimando porciones y calorías.</p>
+  </div>
+  <div class="skeleton"><i></i><i></i></div>
+  <div class="skeleton"><i style="width:70%"></i><i></i></div>
+  <div class="skeleton"><i style="width:55%"></i><i></i></div>
+</main>
+
+<!-- ============ ANALIZANDO ============ -->
+<main data-screen="analizando" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo scanning"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="status" role="status" aria-live="polite">
+    <h2>Identificando alimentos…</h2>
+    <p>Gemini está estimando porciones y calorías.</p>
+  </div>
+  <div class="skeleton"><i></i><i></i></div>
+  <div class="skeleton"><i style="width:70%"></i><i></i></div>
+  <div class="skeleton"><i style="width:55%"></i><i></i></div>
+</main>
+
+<!-- ============ ERROR · sin red ============ -->
+<main data-screen="sin-red" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="notice" role="alert">
+    <svg><use href="#i-wifi"/></svg>
+    <div><h2>Sin conexión</h2>
+      <p>No pude enviar la foto a Gemini. Revisa tu internet y vuelve a intentarlo; la foto sigue aquí.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando">Reintentar</a>
+    <a class="btn btn-secondary" href="#hoy">Descartar</a>
+  </nav>
+</main>
+
+<!-- ============ ERROR · clave rechazada ============ -->
+<main data-screen="api" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="notice" role="alert">
+    <svg><use href="#i-key"/></svg>
+    <div><h2>Gemini rechazó la clave</h2>
+      <p>Tu clave no es válida o se venció. Crea una nueva en AI Studio y pégala en Ajustes.</p>
+      <code>HTTP 400: API key not valid</code></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#ajustes">Abrir Ajustes</a>
+  </nav>
+</main>
+
+<!-- ============ ERROR · respuesta ilegible ============ -->
+<main data-screen="ilegible" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Nueva comida</div>
+  </header>
+  <div class="photo"><img src="img/cena.svg" alt="Foto del plato"></div>
+  <div class="notice" role="alert">
+    <svg><use href="#i-alert"/></svg>
+    <div><h2>No pude leer la respuesta</h2>
+      <p>Gemini respondió, pero no se pudo entender qué alimentos hay en el plato. La foto sigue aquí; vuelve a intentarlo.</p>
+      <code>Respuesta sin lista de alimentos</code></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#analizando">Reintentar</a>
+    <a class="btn btn-secondary" href="#hoy">Descartar</a>
+  </nav>
+</main>
+
+<!-- ============ REVISAR · TEXTO ============ -->
+<main data-screen="revisar-texto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Descartar comida"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Revisa y guarda</div>
+  </header>
+  <div class="quote">
+    <div class="label">Tu descripción</div>
+    <p>Batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 ml</p>
+  </div>
+  <div class="items-head" aria-hidden="true"><span>Alimento</span><span>Porción</span><span>kcal</span></div>
+  <div class="item">
+    <div><div class="name">Batido de frutos rojos con yogur griego</div><div class="macro">P 13 · C 24 · G 4 g</div></div>
+    <label class="grams"><span class="visually-hidden">Gramos de Batido de frutos rojos con yogur griego</span><input inputmode="numeric" value="250"><span>g</span></label>
+    <div class="kcal">180</div>
+  </div>
+  <dl class="summary">
+    <div><dt>Resta</dt><dd class="debit-total">−180</dd></div>
+    <div><dt>Te quedarán</dt><dd class="after-total"><span>955</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
+  </dl>
+  <p class="hint">Estimación de Gemini. Puedes corregirla.</p>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="save"><svg><use href="#i-check"/></svg>Guardar comida</button>
+  </nav>
+</main>
+
+<!-- ============ REVISAR ============ -->
+<main data-screen="revisar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Descartar comida"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Revisa y guarda</div>
+  </header>
+  <div class="review-photo">
+    <img src="img/cena.svg" alt="Foto del plato">
+    <p><strong>3 alimentos</strong>Toca los gramos solo si algo no cuadra.</p>
+  </div>
+  <div class="items-head" aria-hidden="true"><span>Alimento</span><span>Porción</span><span>kcal</span></div>
+  <div data-bind="items"></div>
+  <dl class="summary">
+    <div><dt>Resta</dt><dd class="debit-total" data-bind="debit">−665</dd></div>
+    <div><dt>Te quedarán</dt><dd class="after-total"><span data-bind="after">470</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
+  </dl>
+  <p class="hint" data-bind="hint">Estimación de Gemini. Puedes corregirla.</p>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="save"><svg><use href="#i-check"/></svg>Guardar comida</button>
+  </nav>
+</main>
+
+<!-- ============ DETALLE ============ -->
+<main data-screen="detalle" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">12:55</div>
+  </header>
+  <a class="photo detail-photo photo-open" href="#foto" aria-label="Ver foto a pantalla completa"><img src="img/almuerzo.svg" alt="Foto del almuerzo"></a>
+  <section class="detail-head">
+    <div class="label" style="color:var(--text-3);font-size:var(--t-sm)">Restó</div>
+    <div class="figure">−455 <span style="font:500 var(--t-md) var(--font-ui);color:var(--text-3)">kcal</span></div>
+    <p>Proteína 34 g · Carbos 58 g · Grasa 9 g</p>
+  </section>
+  <div class="item"><div><div class="name">Arroz blanco</div></div><div style="text-align:right;color:var(--text-2)">150 g</div><div class="kcal">195</div></div>
+  <div class="item"><div><div class="name">Pollo a la plancha</div></div><div style="text-align:right;color:var(--text-2)">100 g</div><div class="kcal">165</div></div>
+  <div class="item"><div><div class="name">Ensalada de tomate</div></div><div style="text-align:right;color:var(--text-2)">60 g</div><div class="kcal">15</div></div>
+  <div class="item"><div><div class="name">Jugo de mora</div></div><div style="text-align:right;color:var(--text-2)">250 ml</div><div class="kcal">80</div></div>
+  <div class="danger-zone">
+    <p>Borrar devuelve 455 kcal a tu saldo de hoy.</p>
+    <button class="btn btn-danger" data-action="delete"><svg><use href="#i-trash"/></svg>Borrar esta comida</button>
+  </div>
+</main>
+
+<!-- ============ FOTO ============ -->
+<main data-screen="foto" class="screen viewer">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#detalle" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title" tabindex="-1">Foto</h1>
+  </header>
+  <div class="viewer-stage"><img src="img/almuerzo.svg" alt="Foto de la comida"></div>
+  <div class="viewer-actions">
+    <button type="button" class="btn btn-secondary"><svg aria-hidden="true" focusable="false"><use href="#i-download"/></svg>Guardar en la galería</button>
+    <button type="button" class="btn btn-secondary">Compartir</button>
+    <button type="button" class="btn btn-secondary" autofocus>Cerrar</button>
+  </div>
+</main>
+
+<!-- ============ AJUSTES ============ -->
+<main data-screen="ajustes" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Ajustes</div>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="plan-card">
+      <div class="label">Tu plan</div>
+      <div class="plan-card-figure">2.000<span class="unit">kcal/día</span></div>
+      <div class="plan-card-sub">Perder grasa · 0,5 kg por semana</div>
+      <div class="plan-card-actions">
+        <a class="btn btn-secondary" href="#plan">Editar plan</a>
+        <a class="btn btn-secondary" href="#progreso">Ver progreso</a>
+      </div>
+    </div>
+    <div class="field">
+      <label for="provider">Proveedor de IA</label>
+      <div class="input"><select id="provider"><option value="gemini" selected>Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></div>
+      <p class="help">Elige el servicio de IA. Cada proveedor guarda su propia clave en este teléfono.</p>
+    </div>
+    <div class="field">
+      <label for="key">Clave de Gemini</label>
+      <div class="input"><input id="key" type="password" value="" placeholder="Clave guardada" autocomplete="off"><button type="button" data-action="reveal">Mostrar</button></div>
+      <button class="btn btn-secondary" type="button" data-action="delete-key">Quitar clave</button>
+      <p class="help">Clave guardada en este teléfono. Créala en aistudio.google.com. Se guarda solo en este teléfono.</p>
+    </div>
+    <div class="field">
+      <label for="model">Modelo</label>
+      <div class="input"><select id="model"><option value="gemini-3.5-flash-lite" selected>Gemini 3.5 Flash Lite</option><option value="gemini-3.5-flash">Gemini 3.5 Flash</option><option value="gemini-3.1-pro">Gemini 3.1 Pro</option></select></div>
+      <button class="btn btn-secondary" type="button" data-action="refresh-models">Actualizar lista</button>
+      <p class="help">Lista curada para este proveedor. Usa «Actualizar lista» para consultar los modelos disponibles.</p>
+    </div>
+    <div class="field">
+      <span class="field-label">Ajuste adaptativo</span>
+      <div class="toggle-row">
+        <div>
+          <h2 id="ad-sw-l">Ajuste adaptativo</h2>
+          <p id="ad-sw-d">Ajusta tu gasto con tu peso e ingesta registrados. Apágalo para usar solo la fórmula.</p>
+        </div>
+        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="ad-sw-l" aria-describedby="ad-sw-d"><span></span></button>
+      </div>
+    </div>
+    <div class="field">
+      <label>Actualizaciones</label>
+      <div class="update-card">
+        <div class="update-head">
+          <svg><use href="#i-download"/></svg>
+          <div><h2>Versión 0.2.0</h2>
+            <p>Comprueba si hay una versión nueva publicada.</p></div>
+        </div>
+        <button class="btn btn-secondary" type="button" data-action="check-update">Buscar actualización</button>
+      </div>
+      <p class="help">Si hay una nueva versión, sôma la descarga y abre el instalador de Android.</p>
+    </div>
+    <a class="nav-row" href="#voz"><span><strong>Dictado de voz</strong><small>Moonshine español · en uso</small></span><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <a class="nav-row" href="#datos"><span><strong>Tus datos</strong><small>Exportar e importar en un archivo</small></span><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="settings-save">Guardar ajustes</button>
+  </nav>
+</main>
+
+<!-- ============ MI PLAN ============ -->
+<main data-screen="plan" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Mi plan</div>
+  </header>
+  <section class="balance" aria-label="Meta diaria calculada">
+    <div class="label">Tu meta diaria</div>
+    <div class="figure">2.000<span class="unit">kcal</span></div>
+    <p class="of">Para perder 0,5 kg por semana</p>
+  </section>
+  <dl class="summary">
+    <div><dt>Metabolismo basal</dt><dd>1.855 kcal</dd></div>
+    <div><dt>Gasto con actividad (×1,375)</dt><dd>2.550 kcal</dd></div>
+    <div><dt>Déficit diario</dt><dd>−550 kcal</dd></div>
+  </dl>
+  <dl class="summary">
+    <div><dt>Gasto observado</dt><dd>2.480 kcal</dd></div>
+  </dl>
+  <p class="hint">Basado en tus últimos 28 días · confianza 72 %</p>
+  <dl class="summary">
+    <div><dt>IMC</dt><dd>28,0 · Sobrepeso</dd></div>
+    <div><dt>Cintura / estatura</dt><dd>0,56 · Elevada</dd></div>
+    <div><dt>Grasa estimada</dt><dd>24,9 %</dd></div>
+  </dl>
+  <p class="hint">Estimación orientativa con la fórmula Mifflin-St Jeor; no reemplaza una evaluación médica.</p>
+  <h2 class="subhead">Tu perfil y medidas</h2>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label id="sex-label">Sexo</label>
+      <div class="seg" role="group" aria-labelledby="sex-label">
+        <button type="button" class="on">Hombre</button>
+        <button type="button">Mujer</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="birth">Fecha de nacimiento</label>
+      <div class="input"><input id="birth" type="date" value="1996-03-14"></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="height">Estatura</label><div class="input"><input id="height" inputmode="decimal" value="178"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="weight">Peso</label><div class="input"><input id="weight" inputmode="decimal" value="88,7"><span class="suffix">kg</span></div></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="waist">Cintura</label><div class="input"><input id="waist" inputmode="decimal" value="99"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="neck">Cuello</label><div class="input"><input id="neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="hip">Cadera</label><div class="input"><input id="hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="target">Peso objetivo</label><div class="input"><input id="target" inputmode="decimal" value="82"><span class="suffix">kg</span></div></div>
+    </div>
+    <p class="help">Cuello y cadera son opcionales; mejoran la estimación de grasa corporal.</p>
+    <div class="field">
+      <label for="activity">Actividad</label>
+      <div class="input"><select id="activity">
+        <option>Sedentaria — poco o ningún ejercicio</option>
+        <option selected>Ligera — ejercicio 1–3 días</option>
+        <option>Moderada — ejercicio 3–5 días</option>
+        <option>Activa — ejercicio 6–7 días</option>
+        <option>Muy activa — trabajo físico o doble turno</option>
+      </select><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></div>
+    </div>
+    <div class="field">
+      <label id="goal-label">Objetivo</label>
+      <div class="seg" role="group" aria-labelledby="goal-label">
+        <button type="button" class="on">Perder grasa</button>
+        <button type="button">Mantener</button>
+        <button type="button">Ganar músculo</button>
+      </div>
+    </div>
+    <div class="field">
+      <label id="pace-label">Ritmo (kg por semana)</label>
+      <div class="seg" role="group" aria-labelledby="pace-label">
+        <button type="button">0,25</button>
+        <button type="button" class="on">0,5</button>
+        <button type="button">0,75</button>
+      </div>
+    </div>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="plan-save">Guardar plan</button>
+  </nav>
+</main>
+
+<!-- ============ HISTORIAL (consumo de calorías en el tiempo, S29) ============ -->
+<main data-screen="historial" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver a Hoy"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Historial</div>
+  </header>
+  <div class="hist-range">
+    <div class="seg" role="group" aria-label="Periodo">
+      <button type="button">7 días</button><button type="button" class="on" aria-pressed="true">14 días</button><button type="button">30 días</button><button type="button">90 días</button><button type="button">Todo</button>
+    </div>
+  </div>
+  <dl class="summary">
+    <div><dt>Días en meta</dt><dd>9 de 14</dd></div>
+    <div><dt>Días pasados</dt><dd>5</dd></div>
+    <div><dt>Promedio diario</dt><dd>2.013 kcal</dd></div>
+    <div><dt>Racha en meta</dt><dd>2 días</dd></div>
+  </dl>
+  <div class="trend" role="img" aria-label="Calorías diarias del 5 al 18 de diciembre; meta de 2.000 kcal; 5 días por encima de la meta">
+    <div class="trend-head"><span>Calorías por día</span><span>Meta 2.000</span></div>
+    <svg viewBox="0 0 320 150" aria-hidden="true">
+      <line x1="36" y1="130" x2="300" y2="130" stroke="#2E2E2E"/>
+      <text x="28" y="134" text-anchor="end">0</text>
+      <text x="28" y="47" text-anchor="end">2k</text>
+      <rect x="36.0" y="49.8" width="14" height="80.2" rx="2" fill="#A3A3A3"/>
+      <rect x="54.9" y="39.0" width="14" height="91.0" rx="2" fill="#FF6B5E"/>
+      <rect x="73.8" y="45.5" width="14" height="84.5" rx="2" fill="#A3A3A3"/>
+      <rect x="92.7" y="30.3" width="14" height="99.7" rx="2" fill="#FF6B5E"/>
+      <rect x="111.6" y="56.3" width="14" height="73.7" rx="2" fill="#A3A3A3"/>
+      <rect x="130.5" y="43.3" width="14" height="86.7" rx="2" fill="#A3A3A3"/>
+      <rect x="149.4" y="44.2" width="14" height="85.8" rx="2" fill="#A3A3A3"/>
+      <rect x="168.3" y="23.8" width="14" height="106.2" rx="2" fill="#FF6B5E"/>
+      <rect x="187.2" y="47.7" width="14" height="82.3" rx="2" fill="#A3A3A3"/>
+      <rect x="206.1" y="41.2" width="14" height="88.8" rx="2" fill="#FF6B5E"/>
+      <rect x="225.0" y="60.7" width="14" height="69.3" rx="2" fill="#A3A3A3"/>
+      <rect x="243.9" y="43.8" width="14" height="86.2" rx="2" fill="#A3A3A3"/>
+      <rect x="262.8" y="34.7" width="14" height="95.3" rx="2" fill="#FF6B5E"/>
+      <rect x="281.7" y="54.2" width="14" height="75.8" rx="2" fill="#A3A3A3"/>
+      <line x1="36" y1="43.3" x2="300" y2="43.3" stroke="#FFFFFF" stroke-dasharray="4 4"/>
+    </svg>
+    <div class="trend-dates"><span>5 dic</span><span>18 dic</span></div>
+    <div class="hist-legend" aria-hidden="true"><span><i class="k ok"></i>En meta</span><span><i class="k over"></i>Pasaste la meta</span></div>
+  </div>
+  <div class="ledger-head" aria-hidden="true"><span>Días</span><span>Consumo · estado</span></div>
+  <div class="measures">
+    <a class="hist-row" href="#hoy"><div><div class="date">18 dic</div></div><div class="vals"><div class="weight">1.750 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">17 dic</div></div><div class="vals"><div class="weight">2.200 kcal</div><span class="hs over">Pasaste +200</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">16 dic</div></div><div class="vals"><div class="weight">1.990 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">15 dic</div></div><div class="vals"><div class="weight">1.600 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">14 dic</div></div><div class="vals"><div class="weight">2.050 kcal</div><span class="hs over">Pasaste +50</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">13 dic</div></div><div class="vals"><div class="weight">1.900 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">12 dic</div></div><div class="vals"><div class="weight">2.450 kcal</div><span class="hs over">Pasaste +450</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">11 dic</div></div><div class="vals"><div class="weight">1.980 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">10 dic</div></div><div class="vals"><div class="weight">2.000 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">9 dic</div></div><div class="vals"><div class="weight">1.700 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">8 dic</div></div><div class="vals"><div class="weight">2.300 kcal</div><span class="hs over">Pasaste +300</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">7 dic</div></div><div class="vals"><div class="weight">1.950 kcal</div><span class="hs ok">En meta</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">6 dic</div></div><div class="vals"><div class="weight">2.100 kcal</div><span class="hs over">Pasaste +100</span></div></a>
+    <a class="hist-row" href="#hoy"><div><div class="date">5 dic</div></div><div class="vals"><div class="weight">1.850 kcal</div><span class="hs ok">En meta</span></div></a>
+  </div>
+  <a class="nav-row" href="#progreso"><span><strong>Peso y medidas</strong><small>Gráfico de peso, cintura y mediciones</small></span><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+</main>
+
+<!-- ============ PROGRESO ============ -->
+<main data-screen="progreso" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Progreso</div>
+  </header>
+  <section class="balance" aria-label="Peso actual">
+    <div class="label">Peso actual</div>
+    <div class="figure">88,7<span class="unit">kg</span></div>
+    <p class="of">Objetivo 82 kg · faltan 6,7 kg (≈ 13 semanas)</p>
+  </section>
+  <dl class="summary">
+    <div><dt>Cambio desde el 18 nov</dt><dd>−2,2 kg</dd></div>
+    <div><dt>Promedio semanal</dt><dd>−0,51 kg</dd></div>
+    <div><dt>Cintura</dt><dd>99 cm · −2 cm</dd></div>
+  </dl>
+  <div class="trend" role="img" aria-label="Peso de 90,9 kg el 18 de noviembre a 88,7 kg el 18 de diciembre; objetivo 82 kg">
+    <div class="trend-head"><span>Peso</span><span>18 nov – 18 dic</span></div>
+    <svg viewBox="0 0 320 150" aria-hidden="true">
+      <line x1="36" y1="16" x2="300" y2="16" stroke="#2E2E2E"/>
+      <line x1="36" y1="52" x2="300" y2="52" stroke="#2E2E2E"/>
+      <line x1="36" y1="88" x2="300" y2="88" stroke="#2E2E2E"/>
+      <line x1="36" y1="124" x2="300" y2="124" stroke="#2E2E2E"/>
+      <text x="28" y="20" text-anchor="end">91</text>
+      <text x="28" y="56" text-anchor="end">88</text>
+      <text x="28" y="92" text-anchor="end">85</text>
+      <text x="28" y="128" text-anchor="end">82</text>
+      <line x1="36" y1="124" x2="300" y2="124" stroke="#A3A3A3" stroke-dasharray="4 4"/>
+      <text x="36" y="116">Objetivo 82 kg</text>
+      <polyline points="40,17.2 105,24.4 170,30.4 235,37.6 300,43.6" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="40" cy="17.2" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="105" cy="24.4" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="170" cy="30.4" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="235" cy="37.6" r="2.5" fill="#1A1A1A" stroke="#FFFFFF" stroke-width="1.5"/>
+      <circle cx="300" cy="43.6" r="4" fill="#FFFFFF"/>
+    </svg>
+    <div class="trend-dates"><span>18 nov</span><span>18 dic</span></div>
+  </div>
+  <div class="ledger-head" aria-hidden="true"><span>Mediciones</span><span>Peso · cintura</span></div>
+  <div class="measures">
+    <div class="measure"><div><div class="date">18 dic</div><div class="meta">Hoy</div></div><div class="vals"><div class="weight">88,7 kg</div><div class="waist">Cintura 99 cm</div></div></div>
+    <div class="measure"><div><div class="date">9 dic</div><div class="meta">Semana 4</div></div><div class="vals"><div class="weight">89,2 kg</div><div class="waist">Cintura 99,5 cm</div></div></div>
+    <div class="measure"><div><div class="date">2 dic</div><div class="meta">Semana 3</div></div><div class="vals"><div class="weight">89,8 kg</div><div class="waist">Cintura 100 cm</div></div></div>
+    <div class="measure"><div><div class="date">25 nov</div><div class="meta">Semana 2</div></div><div class="vals"><div class="weight">90,3 kg</div><div class="waist">Cintura 100,5 cm</div></div></div>
+    <div class="measure"><div><div class="date">18 nov</div><div class="meta">Inicio</div></div><div class="vals"><div class="weight">90,9 kg</div><div class="waist">Cintura 101 cm</div></div></div>
+  </div>
+  <h2 class="subhead">Nueva medición</h2>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label for="m-date">Fecha</label>
+      <div class="input"><input id="m-date" type="date" value="2026-12-18"></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="m-weight">Peso</label><div class="input"><input id="m-weight" inputmode="decimal" value="88,7"><span class="suffix">kg</span></div></div>
+      <div class="field"><label for="m-waist">Cintura</label><div class="input"><input id="m-waist" inputmode="decimal" value="99"><span class="suffix">cm</span></div></div>
+    </div>
+    <div class="field-grid">
+      <div class="field"><label for="m-neck">Cuello</label><div class="input"><input id="m-neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="m-hip">Cadera</label><div class="input"><input id="m-hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div></div>
+    </div>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="measure-save">Guardar medición</button>
+  </nav>
+</main>
+
+<!-- ============ RUTINA ============ -->
+<main data-screen="rutina" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver a Hoy"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Rutina</div>
+  </header>
+  <section class="routine-head" aria-label="Tu rutina">
+    <h1>Fuerza y déficit · 4 días</h1>
+    <p class="routine-summary">Fuerza de cuerpo completo en 4 sesiones para mantener músculo mientras pierdes grasa, con cardio suave al final.</p>
+    <a class="routine-stats" href="#plan" aria-label="Tus datos de Mi plan">
+      <div><span>Objetivo</span><b>Perder grasa</b></div>
+      <div><span>Peso</span><b>88,7 kg</b></div>
+      <div><span>Ritmo</span><b>−0,51 kg/sem</b></div>
+    </a>
+    <div class="routine-meta">60 min por sesión · Gimnasio completo · Actualizada el 18 dic</div>
+  </section>
+  <div class="day-tabs" role="tablist" aria-label="Días de la rutina">
+    <button type="button" role="tab" data-tab="1"><span>Día 1</span><small>Lun</small></button>
+    <button type="button" role="tab" data-tab="2" class="on"><span>Día 2</span><small class="today">Te toca hoy</small></button>
+    <button type="button" role="tab" data-tab="3"><span>Día 3</span><small>Jue</small></button>
+    <button type="button" role="tab" data-tab="4"><span>Día 4</span><small>Sáb</small></button>
+  </div>
+  <section class="routine-day" data-day="1" hidden>
+    <div class="day-head">
+      <div class="day-label">Día 1</div>
+      <h2>Tren inferior + core</h2>
+      <p class="warmup">Calentamiento: 8 min bici + movilidad de cadera y tobillo.</p>
+    </div>
+    <div class="exercise"><div class="info"><div class="name">Sentadilla con barra</div><div class="notes">Sube 2,5 kg cuando completes 4×10 con buena técnica.</div></div><div class="dose"><div class="sets">4 × 6-10</div><div class="rest">120 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button><button type="button" aria-pressed="false" aria-label="Serie 4">4</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Sentadilla con barra</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Última vez: 55 kg</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Peso muerto rumano con mancuernas</div></div><div class="dose"><div class="sets">3 × 8-12</div><div class="rest">90 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Peso muerto rumano con mancuernas</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Prensa de piernas</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">90 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Prensa de piernas</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Elevación de talones en máquina</div></div><div class="dose"><div class="sets">3 × 12-15</div><div class="rest">60 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Elevación de talones en máquina</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Plancha frontal</div><div class="notes">30 s activos sin arquear la espalda.</div></div><div class="dose"><div class="sets">3 × 30-45 s</div><div class="rest">60 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div></div></div>
+  </section>
+  <section class="routine-day" data-day="2">
+    <div class="day-head">
+      <div class="day-label">Día 2</div>
+      <h2>Empuje: pecho, hombro y tríceps</h2>
+      <p class="warmup">Calentamiento: 5 min remo ergómetro + movilidad de hombro.</p>
+    </div>
+    <div class="xbar">
+      <button type="button" class="xnav" data-xnav="-1" aria-label="Ejercicio anterior" disabled><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></button>
+      <div class="xcount" role="status" aria-live="polite"><b data-xcur>1</b> de 5<div class="xdots" aria-hidden="true"><span class="on"></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span><span class=""></span></div></div>
+      <button type="button" class="xnav next" data-xnav="1" aria-label="Ejercicio siguiente"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></button>
+    </div>
+    <div class="xtrack" role="region" aria-roledescription="carrusel" aria-label="Ejercicios del día 2" tabindex="0">
+    <article class="xcard" role="group" aria-roledescription="diapositiva" aria-label="Ejercicio 1 de 5: Press de banca con barra">
+      <div class="xmedia" aria-label="Referencia de cómo se hace Press de banca con barra">
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Inicio</span></div>
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Final</span></div>
+      </div>
+      <div class="xtitle"><h3>Press de banca con barra</h3><div class="xdose"><b>4 × 6-10</b><div class="rest">120 s descanso</div></div></div>
+      <div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="true" class="done" aria-label="Serie 1">1</button><button type="button" aria-pressed="true" class="done" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button><button type="button" aria-pressed="false" aria-label="Serie 4">4</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Press de banca con barra</span><input inputmode="decimal" placeholder="0" value="62,5"><span>kg</span></label><span class="last">Última vez: 60 kg</span></div>
+      <details class="xnotes"><summary>Cómo hacerlo</summary><p>Mantén la espalda recta y controla la bajada durante 2 segundos.</p></details>
+    </article>
+    <article class="xcard" role="group" aria-roledescription="diapositiva" aria-label="Ejercicio 2 de 5: Press militar con mancuernas">
+      <div class="xmedia" aria-label="Referencia de cómo se hace Press militar con mancuernas">
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Inicio</span></div>
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Final</span></div>
+      </div>
+      <div class="xtitle"><h3>Press militar con mancuernas</h3><div class="xdose"><b>3 × 8-12</b><div class="rest">90 s descanso</div></div></div>
+      <div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Press militar con mancuernas</span><input inputmode="decimal" placeholder="0" value=""><span>kg</span></label><span class="last">Última vez: 14 kg</span></div>
+      <details class="xnotes"><summary>Cómo hacerlo</summary><p>Mantén la espalda recta y controla la bajada durante 2 segundos.</p></details>
+    </article>
+    <article class="xcard" role="group" aria-roledescription="diapositiva" aria-label="Ejercicio 3 de 5: Aperturas en máquina">
+      <div class="xmedia" aria-label="Referencia de cómo se hace Aperturas en máquina">
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Inicio</span></div>
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Final</span></div>
+      </div>
+      <div class="xtitle"><h3>Aperturas en máquina</h3><div class="xdose"><b>3 × 10-12</b><div class="rest">60 s descanso</div></div></div>
+      <div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Aperturas en máquina</span><input inputmode="decimal" placeholder="0" value=""><span>kg</span></label><span class="last">Última vez: 30 kg</span></div>
+      <details class="xnotes"><summary>Cómo hacerlo</summary><p>Mantén la espalda recta y controla la bajada durante 2 segundos.</p></details>
+    </article>
+    <article class="xcard" role="group" aria-roledescription="diapositiva" aria-label="Ejercicio 4 de 5: Extensión de tríceps en polea">
+      <div class="xmedia" aria-label="Referencia de cómo se hace Extensión de tríceps en polea">
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Inicio</span></div>
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Final</span></div>
+      </div>
+      <div class="xtitle"><h3>Extensión de tríceps en polea</h3><div class="xdose"><b>3 × 10-12</b><div class="rest">60 s descanso</div></div></div>
+      <div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Extensión de tríceps en polea</span><input inputmode="decimal" placeholder="0" value=""><span>kg</span></label><span class="last">Última vez: 25 kg</span></div>
+      <details class="xnotes"><summary>Cómo hacerlo</summary><p>Mantén la espalda recta y controla la bajada durante 2 segundos.</p></details>
+    </article>
+    <article class="xcard" role="group" aria-roledescription="diapositiva" aria-label="Ejercicio 5 de 5: Cinta inclinada">
+      <div class="xmedia" aria-label="Referencia de cómo se hace Cinta inclinada">
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Inicio</span></div>
+        <div class="xframe"><svg aria-hidden="true" focusable="false"><use href="#i-dumbbell"/></svg><span>Final</span></div>
+      </div>
+      <div class="xtitle"><h3>Cinta inclinada</h3><div class="xdose"><b>10 min</b></div></div>
+      <div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button></div><span class="last">Primera vez</span></div>
+      <details class="xnotes"><summary>Cómo hacerlo</summary><p>Ritmo conversacional para sumar gasto sin castigar las piernas.</p></details>
+    </article>
+    <article class="xcard xend" role="group" aria-roledescription="diapositiva" aria-label="Final: progresión y ajustes">
+      <div class="xtitle"><h3>Progresión</h3></div>
+      <p class="xtext">Semanas 1-2: aprende la técnica con 2-3 repeticiones en reserva. Cuando llegues al número más alto de repeticiones en todas las series, sube 2,5 kg en ejercicios superiores o 5 kg en piernas.</p>
+      <div class="xtitle"><h3>Notas</h3></div>
+      <p class="xtext">Descansa 48 h entre sesiones de fuerza. Si duele una articulación, detén el ejercicio y consulta a un profesional.</p>
+    </article>
+    </div>
+  </section>
+  <section class="routine-day" data-day="3" hidden>
+    <div class="day-head">
+      <div class="day-label">Día 3</div>
+      <h2>Tirón: espalda y bíceps</h2>
+      <p class="warmup">Calentamiento: 5 min elíptica + movilidad escapular.</p>
+    </div>
+    <div class="exercise"><div class="info"><div class="name">Jalón al pecho</div></div><div class="dose"><div class="sets">4 × 8-12</div><div class="rest">90 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button><button type="button" aria-pressed="false" aria-label="Serie 4">4</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Jalón al pecho</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Última vez: 50 kg</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Remo con barra</div></div><div class="dose"><div class="sets">4 × 6-10</div><div class="rest">120 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button><button type="button" aria-pressed="false" aria-label="Serie 4">4</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Remo con barra</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Última vez: 45 kg</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Face pull</div></div><div class="dose"><div class="sets">3 × 12-15</div><div class="rest">60 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Face pull</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Curl de bíceps con mancuernas</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">60 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Curl de bíceps con mancuernas</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Elevación de piernas colgado</div></div><div class="dose"><div class="sets">3 × 10-15</div><div class="rest">60 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Elevación de piernas colgado</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+  </section>
+  <section class="routine-day" data-day="4" hidden>
+    <div class="day-head">
+      <div class="day-label">Día 4</div>
+      <h2>Cuerpo completo + cardio</h2>
+      <p class="warmup">Calentamiento: 5 min bici + movilidad general.</p>
+    </div>
+    <div class="exercise"><div class="info"><div class="name">Peso muerto con barra</div></div><div class="dose"><div class="sets">4 × 5-8</div><div class="rest">150 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button><button type="button" aria-pressed="false" aria-label="Serie 4">4</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Peso muerto con barra</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Última vez: 80 kg</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Press inclinado con mancuernas</div></div><div class="dose"><div class="sets">3 × 8-12</div><div class="rest">90 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Press inclinado con mancuernas</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Remo en polea baja</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">90 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Remo en polea baja</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Zancadas con mancuernas</div></div><div class="dose"><div class="sets">3 × 10 por pierna</div><div class="rest">90 s descanso</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button><button type="button" aria-pressed="false" aria-label="Serie 2">2</button><button type="button" aria-pressed="false" aria-label="Serie 3">3</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Zancadas con mancuernas</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+    <div class="exercise"><div class="info"><div class="name">Bici o caminadora</div><div class="notes">Cardio final suave para completar el gasto diario.</div></div><div class="dose"><div class="sets">1 × 15 min</div><div class="rest">—</div></div><div class="log"><div class="setchips" role="group" aria-label="Series hechas"><button type="button" aria-pressed="false" aria-label="Serie 1">1</button></div><label class="load"><span class="visually-hidden">Peso en kilos de Bici o caminadora</span><input inputmode="decimal" placeholder="0"><span>kg</span></label><span class="last">Primera vez</span></div></div>
+  </section>
+  <section class="routine-block">
+    <div class="label">Progresión</div>
+    <p>Semanas 1-2: aprende la técnica con 2-3 repeticiones en reserva. Cuando llegues al número más alto de repeticiones en todas las series, sube 2,5 kg en ejercicios superiores o 5 kg en piernas. Si el peso no baja durante 2-4 semanas seguidas, agrega 10 min de cardio ligero o revisa tu déficit.</p>
+  </section>
+  <section class="routine-block">
+    <div class="label">Notas</div>
+    <p>Descansa 48 h entre sesiones de fuerza y camina 8.000-10.000 pasos al día. Si duele una articulación, detén el ejercicio y consulta a un profesional.</p>
+  </section>
+  <h2 class="subhead">Preferencias</h2>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label id="r-days-label">Días por semana</label>
+      <div class="seg" role="group" aria-labelledby="r-days-label" data-field="r-days"><button type="button">2</button><button type="button">3</button><button type="button" class="on">4</button><button type="button">5</button><button type="button">6</button></div>
+    </div>
+    <div class="field">
+      <label id="r-level-label">Nivel</label>
+      <div class="seg" role="group" aria-labelledby="r-level-label" data-field="r-level">
+        <button type="button" class="on">Principiante</button>
+        <button type="button">Intermedio</button>
+        <button type="button">Avanzado</button>
+      </div>
+    </div>
+    <div class="field">
+      <label id="r-duration-label">Duración por sesión</label>
+      <div class="seg" role="group" aria-labelledby="r-duration-label" data-field="r-duration"><button type="button">30 min</button><button type="button">45 min</button><button type="button" class="on">60 min</button><button type="button">75 min</button></div>
+    </div>
+    <div class="field">
+      <label for="r-equipment">Equipo</label>
+      <div class="input"><select id="r-equipment"><option selected>Gimnasio completo</option><option>Mancuernas y banco</option><option>Casa</option><option>Peso corporal</option></select><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></div>
+    </div>
+    <div class="field">
+      <label for="r-limits">Limitaciones o lesiones</label>
+      <textarea id="r-limits" class="textarea" rows="3" placeholder="Opcional: molestias o lesiones que deba respetar."></textarea>
+      <p class="help">La rutina se adapta a lo que escribas aquí.</p>
+    </div>
+  </form>
+  <p class="pending" data-bind="pending" hidden role="status">Cambios sin aplicar · se usan al actualizar la rutina</p>
+  <nav class="dock">
+    <button class="btn btn-primary" type="button" data-action="routine-generate">Actualizar rutina</button>
+  </nav>
+</main>
+
+<!-- ============ RUTINA · borrador (nueva rutina lista, aún sin reemplazar) ============ -->
+<main data-screen="rutina-borrador" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#rutina" aria-label="Volver a la rutina actual"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Nueva rutina</div>
+  </header>
+  <section class="routine-head" aria-label="Rutina nueva">
+    <div class="label">Borrador · aún no reemplaza la actual</div>
+    <h1>Fuerza y déficit · 5 días</h1>
+    <p class="routine-summary">Sube a 5 sesiones por tu nueva preferencia y reparte el volumen para llegar con energía a cada día.</p>
+    <div class="routine-meta">5 días/semana · 45 min · Gimnasio completo</div>
+  </section>
+  <dl class="summary diff">
+    <div><dt>Actual</dt><dd>4 días · 60 min</dd></div>
+    <div><dt>Nueva</dt><dd>5 días · 45 min</dd></div>
+  </dl>
+  <div class="day-tabs" role="tablist" aria-label="Días de la rutina nueva">
+    <button type="button" role="tab" class="on"><span>Día 1</span><small>Lun</small></button>
+    <button type="button" role="tab"><span>Día 2</span><small>Mar</small></button>
+    <button type="button" role="tab"><span>Día 3</span><small>Mié</small></button>
+    <button type="button" role="tab"><span>Día 4</span><small>Vie</small></button>
+  </div>
+  <section class="routine-day">
+    <div class="day-head"><div class="day-label">Día 1</div><h2>Tren inferior</h2><p class="warmup">Calentamiento: 6 min bici + movilidad de cadera.</p></div>
+    <div class="exercise"><div class="info"><div class="name">Sentadilla con barra</div></div><div class="dose"><div class="sets">4 × 6-10</div><div class="rest">120 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Prensa de piernas</div></div><div class="dose"><div class="sets">3 × 10-12</div><div class="rest">90 s descanso</div></div></div>
+    <div class="exercise"><div class="info"><div class="name">Peso muerto rumano</div></div><div class="dose"><div class="sets">3 × 8-12</div><div class="rest">90 s descanso</div></div></div>
+  </section>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#rutina">Conservar actual</a>
+    <a class="btn btn-primary" href="#rutina">Usar esta</a>
+  </nav>
+</main>
+
+<!-- ============ ESCANEAR ============ -->
+<main data-screen="escanear" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Escanear código</div>
+  </header>
+  <div class="viewfinder" aria-label="Vista de la cámara">
+    <div class="frame"><i></i><i></i><i></i><i></i><div class="beam"></div></div>
+    <p class="vf-hint">Apunta al código de barras del producto</p>
+  </div>
+  <p class="hint" style="text-align:center">¿No enfoca? Toma una foto del código o escribe su número.</p>
+  <nav class="dock">
+    <a class="btn btn-primary wide" href="#buscando"><svg><use href="#i-camera"/></svg>Foto del código</a>
+    <a class="btn btn-secondary" href="#manual-codigo">Número</a>
+  </nav>
+</main>
+
+<!-- ============ ESCANEAR · escribir número ============ -->
+<main data-screen="manual-codigo" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#escanear" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Número del código</div>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label for="bc">Código de barras</label>
+      <div class="input"><input id="bc" inputmode="numeric" autocomplete="off" placeholder="7702004003508"></div>
+      <p class="help">Son 8, 12 o 13 números, debajo de las barras.</p>
+    </div>
+  </form>
+  <nav class="dock"><a class="btn btn-primary" href="#buscando">Buscar producto</a></nav>
+</main>
+
+<!-- ============ ESCANEAR · buscando ============ -->
+<main data-screen="buscando" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Buscando producto</div>
+  </header>
+  <div class="status" role="status" aria-live="polite">
+    <div class="code-chip">3017620422003</div>
+    <h2>Consultando Open Food Facts…</h2>
+    <p>Solo se envía el número del código, nada más.</p>
+  </div>
+  <div class="skeleton"><i></i><i></i></div>
+  <div class="skeleton"><i style="width:60%"></i><i></i></div>
+</main>
+
+<!-- ============ PRODUCTO encontrado ============ -->
+<main data-screen="producto" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#escanear" aria-label="Escanear otro"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Producto</div>
+  </header>
+  <section class="product-head with-photo">
+    <div class="code-chip">3017620422003</div>
+    <img class="product-photo" src="img/producto.svg" alt="Foto del producto">
+    <div>
+      <h1>Crema de avellanas y cacao con leche descremada en polvo, frasco de vidrio</h1>
+      <p class="brand">Ferrero</p>
+    </div>
+    <p class="per100 per100-wrap"><b>539</b> kcal por 100 g · P 6,3 · C 57,5 · G 30,9 g</p>
+  </section>
+  <div class="field amount">
+    <label id="am-label">¿Cuánto comiste?</label>
+    <div class="seg" role="group" aria-labelledby="am-label" data-field="am">
+      <button type="button">1 porción · 15 g</button>
+      <button type="button" class="on">Otro</button>
+      <button type="button">Todo · 400 g</button>
+    </div>
+    <div class="grams-row">
+      <label class="grams"><span class="visually-hidden">Gramos comidos</span><input inputmode="numeric" value="30" id="amount-g"><span>g</span></label>
+      <span class="grams-note">de 400 g del envase</span>
+    </div>
+  </div>
+  <dl class="summary">
+    <div><dt>Resta</dt><dd class="debit-total">−162</dd></div>
+    <div><dt>Te quedarán</dt><dd class="after-total">973 <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
+  </dl>
+  <p class="hint">Datos de Open Food Facts, una base abierta hecha por usuarios. Puede tener errores.</p>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#revisar"><svg><use href="#i-check"/></svg>Revisar y guardar</a>
+  </nav>
+</main>
+
+<!-- ============ PRODUCTO sin calorías / no encontrado ============ -->
+<main data-screen="producto-sin-datos" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#escanear" aria-label="Escanear otro"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Producto</div>
+  </header>
+  <section class="product-head">
+    <div class="code-chip">7702004003508</div>
+    <h1>Bavaria Club Colombia</h1>
+    <p class="brand">Bavaria</p>
+  </section>
+  <div class="notice" role="status">
+    <svg><use href="#i-alert"/></svg>
+    <div><h2>Este producto no trae calorías</h2>
+      <p>Existe en la base, pero nadie ha cargado su tabla nutricional. Puedes leerla de la etiqueta o escribirla tú.</p></div>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-primary wide" href="#etiqueta"><svg><use href="#i-camera"/></svg>Leer etiqueta</a>
+    <a class="btn btn-secondary" href="#manual">Escribir</a>
+  </nav>
+</main>
+
+<!-- ============ ETIQUETA · leyendo con Gemini ============ -->
+<main data-screen="etiqueta" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Leyendo etiqueta</div>
+  </header>
+  <div class="photo scanning"><img src="img/cena.svg" alt="Foto de la etiqueta"></div>
+  <div class="status" role="status" aria-live="polite">
+    <h2>Leyendo la tabla nutricional…</h2>
+    <p>Apunta a la tabla «Información nutricional» y que se vea completa.</p>
+  </div>
+</main>
+
+<!-- ============ PRODUCTO manual ============ -->
+<main data-screen="manual" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#producto-sin-datos" aria-label="Volver"><svg><use href="#i-back"/></svg></a>
+    <div class="title">Datos del producto</div>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="field"><label for="pn">Nombre</label><div class="input"><input id="pn" value="Bavaria Club Colombia"></div></div>
+    <div class="field"><label for="pk">Calorías por 100 g (o 100 ml)</label><div class="input"><input id="pk" inputmode="decimal" placeholder="0"><span class="suffix">kcal</span></div>
+      <p class="help">Está en la tabla nutricional, columna «por 100».</p></div>
+    <div class="field"><label for="pp">Tamaño de una porción (opcional)</label><div class="input"><input id="pp" inputmode="decimal" placeholder="330"><span class="suffix">g</span></div></div>
+    <div class="field"><label for="ps">Proteína, carbohidratos y grasa (opcional)</label>
+      <div class="trio">
+        <div class="input"><input aria-label="Proteína" inputmode="decimal" placeholder="P"><span class="suffix">g</span></div>
+        <div class="input"><input aria-label="Carbohidratos" inputmode="decimal" placeholder="C"><span class="suffix">g</span></div>
+        <div class="input"><input aria-label="Grasa" inputmode="decimal" placeholder="G"><span class="suffix">g</span></div>
+      </div>
+      <p class="help">Se guarda para la próxima vez que escanees este código.</p></div>
+  </form>
+  <nav class="dock"><a class="btn btn-primary" href="#producto">Guardar y usar</a></nav>
+</main>
+
+<!-- ============ CONFIRMAR antes de cancelar / descartar / borrar ============ -->
+<main data-screen="confirmar" class="screen" aria-hidden="false">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg aria-hidden="true" focusable="false"><use href="#i-close"/></svg></a>
+    <h1 class="title">Revisa y guarda</h1>
+  </header>
+  <div class="review-photo"><img src="img/cena.svg" alt=""><p><strong>3 alimentos</strong>Toca los gramos solo si algo no cuadra.</p></div>
+  <div class="item"><div><div class="name">Arroz con pollo</div></div><div>300 g</div><div class="kcal">450</div></div>
+  <div class="item"><div><div class="name">Tajadas de maduro</div></div><div>80 g</div><div class="kcal">190</div></div>
+  <div class="dialog-backdrop" role="presentation"></div>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t" aria-describedby="dlg-d">
+    <h2 id="dlg-t">¿Descartar esta comida?</h2>
+    <p id="dlg-d">Se pierde lo que acabas de reconocer y no se guarda en tu día.</p>
+    <div class="dialog-actions">
+      <a class="btn btn-primary" href="#revisar" data-autofocus>Seguir aquí</a>
+      <a class="btn btn-danger-outline" href="#hoy">Sí, descartar</a>
+    </div>
+  </div>
+</main>
+
+<!-- ============ DICTADO DE VOZ ============ -->
+<main data-screen="voz" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Dictado de voz</h1>
+  </header>
+  <div class="form">
+    <p class="help">El dictado funciona en tu teléfono, sin internet. Descarga un modelo para usarlo; puedes tener varios y cambiar cuando quieras.</p>
+    <ul class="model-list" aria-label="Modelos de voz">
+      <li class="model-card selected">
+        <div class="model-head"><h2>Moonshine español</h2><span class="tag">Recomendado</span></div>
+        <p class="model-desc">Rápido y muy preciso en español. 51 MB.</p>
+        <p class="model-state" role="status"><svg aria-hidden="true" focusable="false"><use href="#i-check"/></svg>En uso</p>
+        <div class="model-actions">
+          <a class="btn btn-secondary" href="#voz-prueba">Probar este modelo</a>
+          <a class="btn btn-danger-outline" href="#voz-borrar">Borrar</a>
+        </div>
+      </li>
+      <li class="model-card">
+        <div class="model-head"><h2>Whisper small</h2></div>
+        <p class="model-desc">Más pesado y lento. Útil si prefieres Whisper. 640 MB.</p>
+        <div class="progress" role="progressbar" aria-label="Descargando Whisper small" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42"><span style="width:42%"></span></div>
+        <p class="model-state" role="status">Descargando… 42 % · 268 de 640 MB</p>
+        <div class="model-actions"><a class="btn btn-secondary" href="#voz-cancelar">Cancelar descarga</a></div>
+      </li>
+      <li class="model-card">
+        <div class="model-head"><h2>Parakeet v3</h2><span class="tag">Experimental</span></div>
+        <p class="model-desc">Muy preciso pero muy pesado: puede no caber en la memoria de tu teléfono. 488 MB.</p>
+        <div class="model-actions"><button class="btn btn-secondary" type="button"><svg aria-hidden="true" focusable="false"><use href="#i-download"/></svg>Descargar</button></div>
+      </li>
+    </ul>
+  </div>
+</main>
+
+<!-- ============ TUS DATOS (exportar e importar, S34) ============ -->
+<main data-screen="datos" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Tus datos</h1>
+  </header>
+  <p class="help data-intro">Todo vive en este teléfono. Aquí puedes llevarte una copia a un archivo y volver a cargarla cuando quieras, por ejemplo en otro teléfono.</p>
+  <h2 class="subhead">Exportar</h2>
+  <dl class="summary">
+    <div><dt>Comidas</dt><dd>214</dd></div>
+    <div><dt>Mediciones</dt><dd>12</dd></div>
+    <div><dt>Rutinas</dt><dd>2</dd></div>
+    <div><dt>Periodo</dt><dd>18 nov – 21 dic</dd></div>
+  </dl>
+  <form class="form" onsubmit="return false">
+    <div class="toggle-row">
+      <div><h2 id="ex-f-l">Incluir fotos</h2>
+        <p id="ex-f-d">38 fotos · unos 24 MB. Sin ellas el archivo pesa mucho menos.</p></div>
+      <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="ex-f-l" aria-describedby="ex-f-d"><span></span></button>
+    </div>
+    <div class="toggle-row">
+      <div><h2 id="ex-p-l">Proteger con contraseña</h2>
+        <p id="ex-p-d">Cifra el archivo en el teléfono. Si la olvidas, nadie podrá abrirlo, tampoco nosotros.</p></div>
+      <button type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="ex-p-l" aria-describedby="ex-p-d"><span></span></button>
+    </div>
+    <p class="help">El archivo nunca incluye tus claves de IA.</p>
+  </form>
+  <h2 class="subhead">Importar</h2>
+  <p class="help data-intro">Elige un archivo <b>.soma</b> creado por sôma. Antes de cambiar nada verás qué contiene.</p>
+  <nav class="dock">
+    <button class="btn btn-secondary" type="button">Importar archivo</button>
+    <button class="btn btn-primary" type="button">Exportar</button>
+  </nav>
+</main>
+
+<main data-screen="datos-importar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#datos" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Importar</h1>
+  </header>
+  <p class="help data-intro">soma-copia-2026-12-21.soma · hecha con sôma 0.4.10</p>
+  <dl class="summary">
+    <div><dt>Comidas</dt><dd>214</dd></div>
+    <div><dt>Mediciones</dt><dd>12</dd></div>
+    <div><dt>Rutinas</dt><dd>2</dd></div>
+    <div><dt>Fotos</dt><dd>38</dd></div>
+    <div><dt>Periodo</dt><dd>18 nov – 21 dic</dd></div>
+  </dl>
+  <h2 class="subhead">Qué hacer con ella</h2>
+  <form class="form" onsubmit="return false">
+    <div class="seg" role="radiogroup" aria-label="Modo de importación">
+      <button type="button" role="radio" aria-checked="true" class="on">Fusionar</button>
+      <button type="button" role="radio" aria-checked="false">Reemplazar todo</button>
+    </div>
+    <p class="help">Fusionar añade lo que te falta y conserva lo que ya tienes aquí. Importarla dos veces no duplica nada.</p>
+    <p class="pending" role="status">Se importarán 61 comidas nuevas y se omitirán 153 que ya tienes.</p>
+  </form>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#datos">Cancelar</a>
+    <button class="btn btn-primary" type="button">Importar</button>
+  </nav>
+</main>
+
+<main data-screen="datos-reemplazar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#datos-importar" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Importar</h1>
+  </header>
+  <div class="dialog-backdrop" role="presentation"></div>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dr-t" aria-describedby="dr-d">
+    <h2 id="dr-t">¿Reemplazar todo lo que tienes?</h2>
+    <p id="dr-d">Tus datos actuales se sustituyen por los del archivo. Antes guardaremos una copia de seguridad para que puedas volver atrás.</p>
+    <div class="dialog-actions">
+      <a class="btn btn-primary" href="#datos-importar" data-autofocus>Mejor fusionar</a>
+      <a class="btn btn-danger-outline" href="#datos">Sí, reemplazar</a>
+    </div>
+  </div>
+</main>
+
+<main data-screen="voz-prueba" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#voz" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Probar Moonshine</h1>
+  </header>
+  <div class="form">
+    <p class="help">Toca el micrófono, di una frase como «dos huevos con arepa y café» y vuelve a tocar para terminar.</p>
+    <div class="test-result" role="status">
+      <p class="label">Entendió</p>
+      <p class="test-text">Me comí dos huevos revueltos con una arepa y un café con leche.</p>
+      <dl class="test-stats">
+        <div><dt>Audio</dt><dd>4,1 s</dd></div>
+        <div><dt>Cargar modelo</dt><dd>1,8 s</dd></div>
+        <div><dt>Transcribir</dt><dd>2,3 s</dd></div>
+      </dl>
+    </div>
+  </div>
+  <nav class="dock"><button class="btn btn-primary"><svg aria-hidden="true" focusable="false"><use href="#i-mic"/></svg>Grabar otra prueba</button></nav>
+</main>
+
+<main data-screen="voz-borrar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#voz" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Dictado de voz</h1>
+  </header>
+  <div class="dialog-backdrop" role="presentation"></div>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="vb-t" aria-describedby="vb-d">
+    <h2 id="vb-t">¿Borrar Moonshine?</h2>
+    <p id="vb-d">Se liberan 64 MB. Si quieres dictar de nuevo tendrás que descargarlo otra vez.</p>
+    <div class="dialog-actions">
+      <a class="btn btn-primary" href="#voz" data-autofocus>Conservar el modelo</a>
+      <a class="btn btn-danger-outline" href="#voz">Sí, borrar</a>
+    </div>
+  </div>
+</main>
+
+<main data-screen="voz-cancelar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#voz" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Dictado de voz</h1>
+  </header>
+  <div class="dialog-backdrop" role="presentation"></div>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="vc-t" aria-describedby="vc-d">
+    <h2 id="vc-t">¿Cancelar la descarga?</h2>
+    <p id="vc-d">Ya bajaste 268 MB de Whisper small. Si cancelas, esa descarga se pierde.</p>
+    <div class="dialog-actions">
+      <a class="btn btn-primary" href="#voz" data-autofocus>Seguir descargando</a>
+      <a class="btn btn-danger-outline" href="#voz">Sí, cancelar</a>
+    </div>
+  </div>
+</main>
+
+<script>
+/* prototype behaviour only — the Leptos UI owns the real logic */
+const fmt = n => new Intl.NumberFormat('es-CO').format(Math.round(n)).replace('-', '−');
+const goal = 2000, eaten = 865;
+const draft = [
+  { name: 'Arroz con pollo', g: 300, kcal: 450, p: 27, c: 54, f: 12 },
+  { name: 'Tajadas de maduro', g: 80, kcal: 190, p: 1, c: 38, f: 5 },
+  { name: 'Ensalada de repollo', g: 60, kcal: 25, p: 1, c: 5, f: 0 },
+].map(i => ({ ...i, g0: i.g }));
+
+function renderItems() {
+  const host = document.querySelector('[data-bind="items"]');
+  host.innerHTML = draft.map((i, n) => {
+    const k = i.kcal * i.g / i.g0, changed = i.g !== i.g0;
+    return `<div class="item${changed ? ' changed' : ''}">
+      <div><div class="name">${i.name}</div><div class="macro">P ${fmt(i.p*i.g/i.g0)} · C ${fmt(i.c*i.g/i.g0)} · G ${fmt(i.f*i.g/i.g0)} g</div></div>
+      <label class="grams"><span class="visually-hidden">Gramos de ${i.name}</span><input inputmode="numeric" value="${i.g}" data-i="${n}"><span>g</span></label>
+      <div class="kcal">${fmt(k)}</div></div>`;
+  }).join('');
+  const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0);
+  document.querySelector('[data-bind="debit"]').textContent = '−' + fmt(debit);
+  document.querySelector('[data-bind="after"]').textContent = fmt(goal - eaten - debit);
+  document.querySelector('[data-bind="hint"]').textContent = draft.some(i => i.g !== i.g0)
+    ? 'Los valores en naranja son tus correcciones; se aplican al guardar.' : 'Estimación de Gemini. Puedes corregirla.';
+}
+document.addEventListener('change', e => {
+  const n = e.target.dataset.i; if (n === undefined) return;
+  draft[n].g = Math.max(0, parseInt(e.target.value, 10) || 0); renderItems();
+});
+
+function show() {
+  const id = (location.hash || '#hoy').slice(1);
+  document.querySelectorAll('[data-screen]').forEach(s => s.classList.toggle('active', s.dataset.screen === id));
+  if (id === 'revisar') renderItems();
+  if (id === 'analizando' && !location.search.includes('static')) setTimeout(() => { if (location.hash === '#analizando') location.hash = 'revisar'; }, 2200);
+  if (id === 'analizando-texto' && !location.search.includes('static')) setTimeout(() => { if (location.hash === '#analizando-texto') location.hash = 'revisar-texto'; }, 2200);
+  window.scrollTo(0, 0);
+}
+addEventListener('hashchange', show); show();
+/* rutina: tabs por día + cambios sin aplicar */
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tab]'); if (!t) return;
+  const scope = t.closest('main');
+  scope.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b === t));
+  scope.querySelectorAll('[data-day]').forEach(s => s.hidden = s.dataset.day !== t.dataset.tab);
+  window.scrollTo(0, 0);
+});
+const rutina = document.querySelector('[data-screen="rutina"]');
+const baseline = { 'r-equipment': 'Gimnasio completo', 'r-limits': '' };
+const segBase = { 'r-days': '4', 'r-duration': '60 min', 'r-level': 'Principiante' };
+function routinePending() {
+  const sel = f => rutina.querySelector(`[data-field="${f}"] .on`)?.textContent;
+  const diff = Object.entries(baseline).some(([id, v]) => document.getElementById(id).value !== v)
+    || Object.entries(segBase).some(([f, v]) => sel(f) !== v);
+  rutina.querySelector('[data-bind="pending"]').hidden = !diff;
+}
+rutina.addEventListener('change', routinePending); rutina.addEventListener('input', routinePending);
+rutina.addEventListener('click', e => { const c = e.target.closest('.setchips button'); if (!c) return; const on = c.getAttribute('aria-pressed') !== 'true'; c.setAttribute('aria-pressed', on); c.classList.toggle('done', on); });
+rutina.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => { b.parentElement.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); routinePending(); }));
+
+
+document.addEventListener('click', e => {
+  const seg = e.target.closest('.seg button');
+  if (seg) { seg.parentElement.querySelectorAll('button').forEach(x => x.classList.remove('on')); seg.classList.add('on'); }
+  const a = e.target.closest('[data-action]'); if (!a) return;
+  if (a.dataset.action === 'reveal') { const k = document.getElementById('key'); k.type = k.type === 'password' ? 'text' : 'password'; a.textContent = k.type === 'password' ? 'Mostrar' : 'Ocultar'; }
+  if (a.dataset.action === 'plan-save') location.hash = 'hoy';
+  if (a.dataset.action === 'measure-save') location.hash = 'progreso';
+  if (a.dataset.action === 'text-analyze') location.hash = 'analizando-texto';
+  if (a.dataset.action === 'check-update') { a.textContent = 'Estás al día'; }
+  if (a.dataset.action === 'dismiss-update' || a.dataset.action === 'do-update') location.hash = 'hoy';
+  if (a.dataset.action === 'routine-generate') { a.textContent = 'Creando rutina…'; setTimeout(() => location.hash = 'rutina-borrador', 900); }
+  if (a.dataset.action === 'save') {
+    const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0), left = goal - eaten - debit;
+    const li = document.createElement('li');
+    li.innerHTML = `<a class="line landing" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">19:30</div><div class="foods">${draft.map(i => i.name).join(', ')}</div></div><div class="amounts"><div class="debit">−${fmt(debit)}</div><div class="after">${fmt(left)} <small>quedan</small></div></div></a>`;
+    const ledger = document.querySelector('[data-bind="ledger"]');
+    ledger.querySelector('li:last-child small').textContent = 'quedaban';
+    ledger.append(li);
+    document.querySelector('[data-bind="balance"]').textContent = fmt(left);
+    document.querySelector('[data-bind="eaten"]').textContent = fmt(eaten + debit);
+    document.querySelector('[data-bind="foot"]').textContent = 'La próxima comida saldrá de ' + fmt(left);
+    location.hash = 'hoy';
+  }
+  if (a.dataset.action === 'delete') location.hash = 'hoy';
+  if (a.dataset.action === 'settings-save') location.hash = 'hoy';
+});
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-xnav]'); if (!b) return;
+  const day = b.closest('.routine-day'); const tr = day.querySelector('.xtrack');
+  tr.scrollBy({left: tr.clientWidth * Number(b.dataset.xnav), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+});
+document.querySelectorAll('.xtrack').forEach(tr => tr.addEventListener('scroll', () => {
+  const day = tr.closest('.routine-day'); const i = Math.round(tr.scrollLeft / tr.clientWidth); const total = tr.children.length;
+  day.querySelectorAll('.xdots span').forEach((d, k) => d.classList.toggle('on', k === i));
+  const cur = day.querySelector('[data-xcur]'); if (cur) cur.textContent = Math.min(i + 1, total - 1);
+  day.querySelector('[data-xnav="-1"]').disabled = i === 0; day.querySelector('[data-xnav="1"]').disabled = i >= total - 1;
+}, {passive: true}));
+</script>
+</body>
+</html>

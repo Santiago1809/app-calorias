@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><!-- synthetic stand-in for a user photo -->
+<rect width="400" height="300" fill="#2a2420"/>
+<circle cx="185" cy="150" r="132" fill="#e6e1d8"/><circle cx="185" cy="150" r="108" fill="#f3efe7"/>
+<path d="M110 120c10-40 70-52 92-18 14 22-6 52-46 54-30 2-52-12-46-36z" fill="#fbf9f4"/>
+<g fill="#ece6d8"><circle cx="130" cy="118" r="4"/><circle cx="150" cy="108" r="4"/><circle cx="170" cy="126" r="4"/><circle cx="142" cy="138" r="4"/><circle cx="185" cy="112" r="4"/></g>
+<path d="M205 150c30-26 82-14 86 18 3 26-40 42-70 30-22-8-30-32-16-48z" fill="#b9743a"/>
+<path d="M222 160l52-6M226 176l50-8" stroke="#8a4f22" stroke-width="5" stroke-linecap="round"/>
+<g fill="#5e9e3a"><ellipse cx="150" cy="208" rx="30" ry="14" transform="rotate(-20 150 208)"/><ellipse cx="185" cy="222" rx="26" ry="12" transform="rotate(15 185 222)"/></g>
+<g fill="#d6453c"><circle cx="165" cy="200" r="9"/><circle cx="205" cy="212" r="8"/></g>
+<rect x="318" y="40" width="58" height="96" rx="10" fill="#6b1f3a"/><rect x="318" y="40" width="58" height="22" rx="10" fill="#8c2d4e"/>
+</svg>

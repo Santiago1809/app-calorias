@@ -1,0 +1,4112 @@
+#!/usr/bin/env node
+// Accessibility checker for sôma's built UI (ui/dist), headless Chromium, no network.
+// Usage: node scripts/a11y-check.mjs
+// Optional env:
+//   A11Y_SHOTS_DIR=/tmp/...   capture 360x800 screenshots of visited screens
+//   A11Y_SHOT_ONLY=Hoy,...    only save screenshots for those screen names
+//   A11Y_ROOT_FONT=200%       apply html { font-size: 200% } before checking
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DIST = path.join(ROOT, 'ui', 'dist');
+if (!existsSync(path.join(DIST, 'index.html'))) {
+  console.error('Falta ui/dist/index.html: ejecuta antes `cd ui && trunk build --release`.');
+  process.exit(2);
+}
+
+const shotsDir = process.env.A11Y_SHOTS_DIR || '';
+const shotOnly = process.env.A11Y_SHOT_ONLY
+  ? new Set(process.env.A11Y_SHOT_ONLY.split(',').map((s) => s.trim()).filter(Boolean))
+  : null;
+const rootFont = process.env.A11Y_ROOT_FONT || '';
+if (shotsDir) mkdirSync(shotsDir, { recursive: true });
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json',
+};
+
+function startServer() {
+  const server = createServer((req, res) => {
+    try {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      let rel = decodeURIComponent(url.pathname);
+      if (rel === '/' || rel === '') rel = '/index.html';
+      const file = path.normalize(path.join(DIST, rel));
+      if (!file.startsWith(DIST) || !existsSync(file)) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      const ext = path.extname(file);
+      res.writeHead(200, { 'content-type': MIME[ext] || 'application/octet-stream' });
+      res.end(readFileSync(file));
+    } catch (err) {
+      res.writeHead(500);
+      res.end(String(err));
+    }
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({ server, port });
+    });
+  });
+}
+
+function mockScript() {
+  (function () {
+    const params = new URLSearchParams(location.search);
+    const scenario = params.get('scenario') || 'default';
+    const deletedKeyProviders = new Set();
+    const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const pad = (n) => String(n).padStart(2, '0');
+    const d = new Date();
+    const todayYmd = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    const now = Math.floor(Date.now() / 1000);
+    const ymdOffset = (offset) => {
+      const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset);
+      return x.getFullYear() + '-' + pad(x.getMonth() + 1) + '-' + pad(x.getDate());
+    };
+    const historyReportFor = (range) => {
+      const daysCount =
+        range === '7' ? 7 : range === '30' ? 30 : range === '90' ? 90 : range === 'all' || range === 'todo' ? 20 : 14;
+      const empty = scenario === 'hist-empty';
+      const days = [];
+      let daysInGoal = 0;
+      let daysOver = 0;
+      let loggedSum = 0;
+      let loggedCount = 0;
+      for (let idx = 0; idx < daysCount; idx++) {
+        const offset = idx - (daysCount - 1);
+        const date = ymdOffset(offset);
+        const noLog = empty || idx % 5 === 2;
+        const goal = 2000;
+        if (noLog) {
+          days.push({ date, kcal: null, goal_kcal: goal, status: { kind: 'no_log' } });
+          continue;
+        }
+        const kcal = 1700 + ((idx * 137) % 800);
+        const over = kcal > goal;
+        if (over) {
+          daysOver += 1;
+          days.push({ date, kcal, goal_kcal: goal, status: { kind: 'over', excess_kcal: kcal - goal } });
+        } else {
+          daysInGoal += 1;
+          days.push({ date, kcal, goal_kcal: goal, status: { kind: 'in_goal' } });
+        }
+        loggedSum += kcal;
+        loggedCount += 1;
+      }
+      let streak = 0;
+      for (let i = days.length - 1; i >= 0; i--) {
+        if (days[i].status.kind !== 'in_goal') break;
+        streak += 1;
+      }
+      return {
+        range: range === 'todo' ? 'all' : range || '14',
+        days,
+        days_in_goal: daysInGoal,
+        days_over: daysOver,
+        average_kcal: loggedCount > 0 ? loggedSum / loggedCount : null,
+        streak_days: streak,
+      };
+    };
+    const smallPhoto =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=';
+    let largePhotoCache = '';
+    const largeJpegPhoto = () => {
+      if (largePhotoCache) return largePhotoCache;
+      const canvas = document.createElement('canvas');
+      canvas.width = 1200;
+      canvas.height = 900;
+      const g = canvas.getContext('2d');
+      const grad = g.createLinearGradient(0, 0, 1200, 900);
+      grad.addColorStop(0, '#334155');
+      grad.addColorStop(1, '#f97316');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 1200, 900);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 120px sans-serif';
+      g.fillText('REF', 470, 490);
+      largePhotoCache = canvas.toDataURL('image/jpeg', 0.85);
+      return largePhotoCache;
+    };
+    const nut = (kcal, protein_g, carbs_g, fat_g) => ({ kcal, protein_g, carbs_g, fat_g });
+    let latestSafety = null;
+    const realMediaDevices = navigator.mediaDevices;
+    const realGetUserMedia =
+      realMediaDevices && realMediaDevices.getUserMedia
+        ? realMediaDevices.getUserMedia.bind(realMediaDevices)
+        : null;
+    window.__dictationCalls = { transcribe: 0, cancel: 0, lastRate: null, lastPcmLen: 0 };
+
+    const baseVoiceModel = (extra) => ({
+      id: 'moonshine-base-es-q',
+      name: 'Moonshine base (español)',
+      description: 'Recomendado. Solo español y cuantizado (~50 MB): rápido y con muy buena exactitud en las pruebas medidas.',
+      language: 'es',
+      size_bytes: 50846902,
+      engine_type: 'moonshine',
+      recommended: true,
+      experimental: false,
+      state: 'not_installed',
+      progress: null,
+      selected: false,
+      ...extra,
+    });
+    let voiceModels = [];
+    if (scenario.startsWith('dictation-')) {
+      voiceModels = [baseVoiceModel({ state: 'installed', selected: true })];
+    } else if (scenario === 'voz-list') {
+      voiceModels = [
+        {
+          id: 'moonshine',
+          name: 'Moonshine español',
+          description: 'Rápido y muy preciso en español. 51 MB.',
+          language: 'es',
+          size_bytes: 51_000_000,
+          engine_type: 'moonshine',
+          recommended: true,
+          experimental: false,
+          state: 'installed',
+          progress: null,
+          selected: true,
+        },
+        {
+          id: 'whisper',
+          name: 'Whisper small',
+          description: 'Más pesado y lento. Útil si prefieres Whisper. 640 MB.',
+          language: 'es',
+          size_bytes: 639_000_000,
+          engine_type: 'whisper',
+          recommended: false,
+          experimental: false,
+          state: 'downloading',
+          progress: 42,
+          selected: false,
+        },
+        {
+          id: 'tiny',
+          name: 'Whisper tiny',
+          description: 'Ligero y rápido, menos preciso.',
+          language: 'es',
+          size_bytes: 75_000_000,
+          engine_type: 'whisper',
+          recommended: false,
+          experimental: false,
+          state: 'installed',
+          progress: null,
+          selected: false,
+        },
+        {
+          id: 'parakeet',
+          name: 'Parakeet v3',
+          description: 'Muy preciso pero muy pesado: puede no caber en la memoria de tu teléfono. 488 MB.',
+          language: 'es',
+          size_bytes: 488_000_000,
+          engine_type: 'transducer',
+          recommended: false,
+          experimental: true,
+          state: 'not_installed',
+          progress: null,
+          selected: false,
+        },
+      ];
+    } else if (scenario.startsWith('voz-')) {
+      voiceModels = [
+        {
+          id: 'moonshine',
+          name: 'Moonshine español',
+          description: 'Rápido y muy preciso en español. 51 MB.',
+          language: 'es',
+          size_bytes: 51_000_000,
+          engine_type: 'moonshine',
+          recommended: true,
+          experimental: false,
+          state: 'installed',
+          progress: null,
+          selected: true,
+        },
+      ];
+    }
+
+    const longName = (
+      'Chocolate negro 85 % cacao con almendras enteras y trozos de avellana ' +
+      'origen Ecuador edición especial familiar 250 g ' +
+      'sin gluten sin lactosa sin azúcares añadidos'
+    ).slice(0, 200);
+
+    const defaultMeals = [
+      {
+        id: 1,
+        eaten_at_unix: now - 4 * 3600,
+        photo: smallPhoto,
+        items: [
+          { name: 'Arroz con pollo', grams: 300, unit: 'g', nutrients: nut(455, 35, 45, 12) },
+        ],
+        totals: nut(455, 35, 45, 12),
+      },
+      {
+        id: 2,
+        eaten_at_unix: now - 3600,
+        photo: null,
+        items: [
+          {
+            name: 'Batido de frutos rojos con yogur griego, sin azúcar, en un vaso de 250 mililitros',
+            grams: 250,
+            unit: 'ml',
+            nutrients: nut(410, 20, 45, 18),
+          },
+        ],
+        totals: nut(410, 20, 45, 18),
+      },
+    ];
+
+    function todayFor() {
+      const base = {
+        goal_kcal: 2000,
+        consumed: nut(865, 55, 90, 30),
+        remaining_kcal: 1135,
+        has_api_key: true,
+        has_plan: true,
+        meals: defaultMeals,
+      };
+      if (scenario === 'vacio') {
+        return {
+          ...base,
+          consumed: nut(0, 0, 0, 0),
+          remaining_kcal: 2000,
+          meals: [],
+        };
+      }
+      if (scenario === 'primera') return { ...base, has_api_key: false };
+      if (scenario === 'sin-plan') return { ...base, has_plan: false };
+      if (scenario === 'excedido') {
+        return {
+          ...base,
+          consumed: nut(2500, 130, 280, 90),
+          remaining_kcal: -500,
+        };
+      }
+      if (scenario === 'rutina-nokey') {
+        return { ...base, has_api_key: false };
+      }
+      if (scenario === 'detail-ml') {
+        return {
+          ...base,
+          meals: [
+            {
+              id: 7,
+              eaten_at_unix: now - 3600,
+              photo: smallPhoto,
+              items: [
+                { name: 'Agua', grams: 250, unit: 'ml', nutrients: nut(0, 0, 0, 0) },
+                { name: 'Arroz', grams: 300, unit: 'g', nutrients: nut(390, 7, 85, 1) },
+              ],
+              totals: nut(390, 7, 85, 1),
+            },
+          ],
+        };
+      }
+      return base;
+    }
+
+    const measurements = [
+      { date: '2026-12-01', weight_kg: 84, waist_cm: 94, neck_cm: 38, hip_cm: null },
+      { date: '2026-12-10', weight_kg: 83.2, waist_cm: 93, neck_cm: 38, hip_cm: null },
+      { date: '2026-12-17', weight_kg: 82.5, waist_cm: 92, neck_cm: 38, hip_cm: null },
+    ];
+    const overview = {
+      profile: {
+        sex: 'male',
+        birth_date: '1990-05-15',
+        height_cm: 175,
+        activity_level: 'moderate',
+        goal: 'lose',
+        pace_kg_per_week: 0.5,
+        target_weight_kg: 75,
+      },
+      latest_measurement: measurements[2],
+      measurements,
+      progress: {
+        first_measurement: measurements[0],
+        latest_measurement: measurements[2],
+        weight_change_kg: -1.5,
+        waist_change_cm: -2,
+        average_weekly_weight_change_kg: -0.35,
+        days_between: 16,
+        measurements_count: 3,
+      },
+      plan: {
+        goal: 'lose',
+        target_kcal: 1900,
+        bmr_kcal: 1750,
+        activity_factor: 1.55,
+        tdee_kcal: 2712.5,
+        tdee_formula: 2712.5,
+        tdee_observed: 2620,
+        adaptive_confidence: 0.72,
+        adaptive_days: 28,
+        applied_daily_adjustment_kcal: 550,
+        adjusted: false,
+        cap_applied: false,
+        floor_applied: false,
+        safety_floor_kcal: 1500,
+        weeks_to_target: 15,
+        bmi: 26.9,
+        bmi_category: 'overweight',
+        waist_to_height_ratio: 0.5257,
+        waist_to_height_category: 'elevated',
+        body_fat_percent: 22.4,
+      },
+      fallback_goal_kcal: 2000,
+    };
+    if (scenario === 'sin-plan') {
+      overview.profile = null;
+      overview.plan = null;
+      overview.latest_measurement = null;
+      overview.measurements = [];
+      overview.progress = null;
+    }
+    if (scenario === 'adaptive-off') {
+      overview.plan.tdee_kcal = overview.plan.tdee_formula;
+      overview.plan.tdee_observed = null;
+      overview.plan.adaptive_confidence = 0;
+      overview.plan.adaptive_days = 0;
+    }
+
+    const prefs = {
+      days_per_week: scenario === 'rutina-mobile-ancha' ? 6 : 4,
+      level: 'intermediate',
+      session_minutes: 60,
+      equipment: 'full_gym',
+      limitations: null,
+    };
+
+    function routineFor(name) {
+      if (scenario === 'rutina-mobile-ancha') {
+        const baseNames = [
+          'Press de banca con barra y pausa de dos segundos en el pecho',
+          'Remo con barra agarre prono y tirón hasta el abdomen',
+          'Sentadilla búlgara con mancuernas y torso ligeramente inclinado',
+          'Peso muerto rumano con barra y extensión completa de cadera',
+          'Press militar de pie con mancuernas y core activado',
+          'Plancha lateral con elevación de cadera y pies apoyados',
+        ];
+        const days = Array.from({ length: 6 }, (_, dayIndex) => ({
+          label: `Día ${dayIndex + 1} · Sesión larga de fuerza y movilidad`,
+          focus: dayIndex % 2 === 0 ? 'Tren superior y espalda' : 'Tren inferior y core',
+          warmup: '5 minutos de bicicleta y movilidad de hombros',
+          exercises: baseNames.map((baseName, exerciseIndex) => ({
+            name: `${baseName} (día ${dayIndex + 1}, bloque ${exerciseIndex + 1})`,
+            sets: 3,
+            reps: '10-12',
+            kind: 'strength',
+            reference_id: `ancho-${dayIndex}-${exerciseIndex}`,
+            rest_seconds: 90,
+            notes: 'Sube 2,5 kg cuando completes todas las series con técnica limpia.',
+          })),
+        }));
+        return {
+          routine: {
+            name,
+            summary: 'Seis días para perder grasa manteniendo fuerza con sesiones completas.',
+            goal: 'lose',
+            days_per_week: 6,
+            days,
+            progression: 'Añade 2,5 kg cuando completes 4 series de 10 repeticiones.',
+            notes: 'Descansa 60 segundos entre series.',
+          },
+          preferences: prefs,
+          generated_at: '2026-12-18',
+        };
+      }
+      const noRefs = scenario === 'rutina-sin-refs' || scenario === 'rutina-resolve-fail';
+      const withRef = (id) => (noRefs ? {} : { reference_id: id });
+      return {
+        routine: {
+          name,
+          summary: 'Cuatro días para perder grasa manteniendo fuerza.',
+          goal: 'lose',
+          days_per_week: 4,
+          days: [
+            {
+              label: 'Día 1 · Tren superior',
+              focus: 'Empuje',
+              warmup: '5 minutos de bicicleta y movilidad de hombros',
+              exercises:
+                scenario === 'rutina-sin-peso'
+                  ? [
+                      {
+                        name: 'Bicicleta estática',
+                        sets: 1,
+                        reps: '45',
+                        kind: 'cardio',
+                        ...withRef('bicicleta-estatica'),
+                        rest_seconds: 0,
+                        notes: null,
+                      },
+                      {
+                        name: 'Caminadora',
+                        sets: 1,
+                        reps: '15 min',
+                        kind: 'cardio',
+                        ...withRef('caminadora'),
+                        rest_seconds: 0,
+                        notes: null,
+                      },
+                      {
+                        name: 'Estiramiento de isquiotibiales',
+                        sets: 1,
+                        reps: '30 s',
+                        kind: 'mobility',
+                        ...withRef('estiramiento-isquiotibiales'),
+                        rest_seconds: 0,
+                        notes: null,
+                      },
+                      {
+                        name: 'Puente de glúteos',
+                        sets: 3,
+                        reps: '12',
+                        kind: 'bodyweight',
+                        ...withRef('puente-gluteos'),
+                        rest_seconds: 60,
+                        notes: null,
+                      },
+                      {
+                        name: 'Press banca',
+                        sets: 4,
+                        reps: '10',
+                        kind: 'strength',
+                        ...withRef('press-banca'),
+                        rest_seconds: 60,
+                        notes: 'Sube 2,5 kg cuando completes todas las series.',
+                      },
+                    ]
+                  : [
+                      {
+                        name: 'Press banca',
+                        sets: 4,
+                        reps: '10',
+                        ...withRef('press-banca'),
+                        rest_seconds: 60,
+                        notes: 'Sube 2,5 kg cuando completes todas las series.',
+                      },
+                      {
+                        name: 'Press militar',
+                        sets: 3,
+                        reps: '8-10',
+                        ...withRef('press-militar'),
+                        rest_seconds: 75,
+                        notes: null,
+                      },
+                      {
+                        name: 'Plancha',
+                        sets: 1,
+                        reps: '30 segundos',
+                        ...withRef('plancha'),
+                        rest_seconds: 45,
+                        notes: 'Mantén la espalda recta.',
+                      },
+                    ],
+            },
+            {
+              label: 'Día 2 · Tren inferior',
+              focus: 'Piernas',
+              warmup: '8 minutos de caminata rápida',
+              exercises: [
+                {
+                  name: 'Sentadilla',
+                  sets: 4,
+                  reps: '10',
+                  ...withRef('sentadilla'),
+                  rest_seconds: 90,
+                  notes: null,
+                },
+              ],
+            },
+            {
+              label: 'Día 3 · Tren superior',
+              focus: 'Tirón',
+              warmup: '10 círculos de brazos',
+              exercises: [
+                { name: 'Remo con barra', sets: 4, reps: '10', ...withRef('remo-barra'), rest_seconds: 75, notes: null },
+              ],
+            },
+            {
+              label: 'Día 4 · Cuerpo completo',
+              focus: 'Mixto',
+              warmup: '5 minutos de salto de cuerda',
+              exercises: [{ name: 'Peso muerto', sets: 3, reps: '8', ...withRef('peso-muerto'), rest_seconds: 120, notes: null }],
+            },
+          ],
+          progression: 'Añade 2,5 kg cuando completes 4 series de 10 repeticiones.',
+          notes: 'Descansa 60 segundos entre series.',
+        },
+        preferences: prefs,
+        generated_at: '2026-12-18',
+      };
+    }
+
+    function routineState() {
+      const empty = scenario === 'rutina-empty';
+      const noKey = scenario === 'rutina-nokey';
+      const noPlan = scenario === 'rutina-noplan';
+      return {
+        record: empty ? null : routineFor('Full body en casa'),
+        preferences: prefs,
+        corrupt_message: null,
+        has_api_key: !noKey,
+        can_generate: !noKey && !noPlan,
+      };
+    }
+
+    function routineLog() {
+      return {
+        date: todayYmd,
+        logs: [
+          { date: todayYmd, day_index: 0, exercise_name: 'Press banca', kg: 40, sets_mask: 3 },
+        ],
+        last_loads: [
+          {
+            day_index: 0,
+            exercise_name: 'Press banca',
+            normalized_name: 'press banca',
+            last: { kg: 40, date: '2026-12-15' },
+          },
+        ],
+      };
+    }
+
+    function productFor() {
+      const base = {
+        barcode: '7702004003508',
+        per_100g: nut(455, 8, 42, 28),
+        serving_g: 30,
+        package_g: 100,
+        unit: 'g',
+        image_data_url: smallPhoto,
+      };
+      if (scenario === 'product-long') {
+        return {
+          status: 'found',
+          product: { ...base, name: longName, brand: 'Marca Larga' },
+          from_cache: false,
+          stale: false,
+          source: 'openfoodfacts',
+        };
+      }
+      if (scenario === 'product-plain') {
+        return {
+          status: 'found',
+          product: {
+            ...base,
+            name: 'Avena en hojuelas',
+            brand: 'Granja',
+            image_data_url: null,
+            per_100g: nut(389, 13.2, 66.3, 6.9),
+          },
+          from_cache: true,
+          stale: false,
+          source: 'openfoodfacts',
+        };
+      }
+      if (scenario === 'product-liquid') {
+        return {
+          status: 'found',
+          product: {
+            ...base,
+            name: 'Jugo de naranja',
+            brand: 'Frutas',
+            per_100g: nut(45, 0.7, 10.4, 0.2),
+            serving_g: 250,
+            package_g: 1000,
+            unit: 'ml',
+            image_data_url: null,
+          },
+          from_cache: false,
+          stale: false,
+          source: 'openfoodfacts',
+        };
+      }
+      if (scenario === 'product-missing' || scenario === 'label-slow') {
+        return {
+          status: 'not_found',
+          product: null,
+          from_cache: false,
+          stale: false,
+          source: 'openfoodfacts',
+        };
+      }
+      if (scenario === 'product-custom') {
+        return {
+          status: 'found',
+          product: { ...base, name: 'Chocolate', brand: 'Marca' },
+          from_cache: false,
+          stale: false,
+          source: 'custom',
+        };
+      }
+      if (scenario === 'product-without') {
+        return {
+          status: 'without_nutrition',
+          product: {
+            barcode: '7702004003508',
+            name: 'Cerveza colombiana',
+            brand: 'Aguila',
+            per_100g: null,
+            serving_g: null,
+            package_g: null,
+            unit: 'g',
+            image_data_url: null,
+          },
+          from_cache: false,
+          stale: false,
+          source: 'openfoodfacts',
+        };
+      }
+      return {
+        status: 'found',
+        product: { ...base, name: 'Chocolate', brand: 'Marca' },
+        from_cache: false,
+        stale: false,
+        source: 'openfoodfacts',
+      };
+    }
+
+    async function invoke(cmd, args) {
+      const p = args && args.payload ? args.payload : {};
+      switch (cmd) {
+        case 'load_today':
+          return todayFor();
+        case 'load_settings': {
+          const openaiActive = scenario === 'provider-openai';
+          const fallback = scenario === 'model-fallback';
+          const gemini = {
+            provider: 'gemini',
+            label: 'Gemini',
+            has_api_key: !deletedKeyProviders.has('gemini'),
+            model: fallback ? 'gemini-3.5-flash-lite' : 'gemini-3.5-flash-lite',
+            models: [
+              { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
+              { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
+              { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro' },
+            ],
+            model_notice: fallback
+              ? 'El modelo guardado ya no está disponible. Se usó el modelo predeterminado.'
+              : null,
+            web_research_supported: true,
+          };
+          const openai = {
+            provider: 'openai',
+            label: 'OpenAI',
+            has_api_key: openaiActive && !deletedKeyProviders.has('openai'),
+            model: 'gpt-6-luna',
+            models: [
+              { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
+              { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+              { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+            ],
+            model_notice: null,
+            web_research_supported: false,
+          };
+          const anthropic = {
+            provider: 'anthropic',
+            label: 'Anthropic',
+            has_api_key: !deletedKeyProviders.has('anthropic') && scenario === 'provider-anthropic',
+            model: 'claude-sonnet-5-5',
+            models: [
+              { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+              { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+              { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+            ],
+            model_notice: null,
+            web_research_supported: false,
+          };
+          const current = openaiActive ? openai : gemini;
+          return {
+            provider: current.provider,
+            has_api_key: current.has_api_key,
+            model: current.model,
+            models: current.models,
+            model_notice: current.model_notice,
+            adaptive: scenario !== 'adaptive-off',
+            web_research: scenario !== 'research-off',
+            web_research_supported: current.web_research_supported,
+            providers: [gemini, openai, anthropic],
+          };
+        }
+        case 'save_settings':
+          return null;
+        case 'delete_ai_key': {
+          window.__deletedAiKeys = window.__deletedAiKeys || [];
+          window.__deletedAiKeys.push(p.provider);
+          deletedKeyProviders.add(p.provider);
+          return null;
+        }
+        case 'refresh_ai_models': {
+          if (scenario === 'models-refresh-error') {
+            throw 'HTTP 401: El proveedor rechazó la clave.';
+          }
+          if (p.provider === 'openai') {
+            return {
+              provider: 'openai',
+              models: [
+                { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+                { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+              ],
+              model: scenario === 'model-fallback' ? 'gpt-6-luna' : 'gpt-6.1-terra',
+              model_notice: scenario === 'model-fallback'
+                ? 'El modelo guardado ya no está disponible. Se usó el modelo predeterminado.'
+                : null,
+            };
+          }
+          return {
+            provider: p.provider || 'gemini',
+            models: [
+              { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
+              { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
+            ],
+            model: 'gemini-3.5-flash-lite',
+            model_notice: null,
+          };
+        }
+        case 'load_plan_overview':
+        case 'save_plan':
+        case 'save_measurement':
+          return overview;
+        case 'load_history':
+          return historyReportFor(p.range);
+        case 'load_weight_series': {
+          const range = p.range || '30';
+          const list = range === '30' ? measurements.slice(1) : measurements;
+          return {
+            range,
+            measurements: list,
+            progress: list.length
+              ? {
+                  first_measurement: list[0],
+                  latest_measurement: list[list.length - 1],
+                  weight_change_kg: list[list.length - 1].weight_kg - list[0].weight_kg,
+                  waist_change_cm: -2,
+                  average_weekly_weight_change_kg: -0.35,
+                  days_between: 16,
+                  measurements_count: list.length,
+                }
+              : null,
+          };
+        }
+        case 'app_version':
+          return '0.4.2';
+        case 'check_update':
+          if (scenario === 'update' || scenario === 'update-slow') {
+            return {
+              current_version: '0.4.2',
+              latest_version: '0.4.3',
+              available: true,
+              notes: 'Mejoras de accesibilidad y del widget.',
+              size_bytes: 12345678,
+              apk_url: 'https://example.invalid/soma-0.4.3.apk',
+            };
+          }
+          return {
+            current_version: '0.4.2',
+            latest_version: '0.4.2',
+            available: false,
+            notes: null,
+            size_bytes: null,
+            apk_url: '',
+          };
+        case 'load_routine':
+          return routineState();
+        case 'load_routine_log':
+          return routineLog();
+        case 'generate_routine':
+          await delay(scenario === 'routine-slow' ? 1600 : 250);
+          return routineFor('Rutina nueva de prueba');
+        case 'save_routine':
+          return p.record;
+        case 'resolve_routine_references':
+          window.__resolveRoutineCalls = (window.__resolveRoutineCalls || 0) + 1;
+          if (scenario === 'rutina-resolve-fail') {
+            throw { kind: 'network', message: 'Sin conexión' };
+          }
+          await delay(40);
+          {
+            const state = routineState();
+            const record = state.record;
+            if (record) {
+              let index = 0;
+              for (const day of record.routine.days) {
+                for (const exercise of day.exercises) {
+                  if (!exercise.reference_id) exercise.reference_id = 'resolved-' + ++index;
+                }
+              }
+            }
+            return record;
+          }
+        case 'exercise_image':
+          window.__exerciseImageCalls = window.__exerciseImageCalls || [];
+          window.__exerciseImageCalls.push({ reference_id: p.reference_id, frame: p.frame });
+          if (scenario === 'rutina-imagenes-offline') {
+            throw { kind: 'network', message: 'Sin conexión' };
+          }
+          await delay(15);
+          return {
+            reference_id: p.reference_id,
+            frame: p.frame,
+            data_url: scenario === 'rutina-mobile-ancha' ? largeJpegPhoto() : smallPhoto,
+          };
+        case 'save_exercise_log':
+          return {
+            date: p.date,
+            day_index: p.day_index,
+            exercise_name: p.exercise_name,
+            kg: p.kg,
+            sets_mask: p.sets_mask,
+          };
+        case 'analyze_text':
+        case 'analyze_photo':
+          if (scenario === 'analyze-network') throw { kind: 'network', message: 'Sin conexión' };
+          if (scenario === 'analyze-api') {
+            throw { kind: 'api', message: 'API key not valid. Please pass a valid API key.' };
+          }
+          if (scenario === 'analyze-bad') {
+            throw { kind: 'badResponse', message: 'Respuesta sin alimentos' };
+          }
+          await delay(scenario === 'analyze-slow' ? 2000 : 700);
+          const sourced = (item, source) =>
+            scenario === 'research-off' ? item : { ...item, source };
+          if (scenario === 'analyze-mixed') {
+            return [
+              sourced(
+                { name: 'Agua', grams: 250, unit: 'ml', nutrients: nut(0, 0, 0, 0) },
+                { kind: 'researched', title: 'Tabla del agua', url: 'https://example.org/agua' },
+              ),
+              sourced(
+                { name: 'Arroz', grams: 300, unit: 'g', nutrients: nut(390, 7, 85, 1) },
+                { kind: 'estimated' },
+              ),
+            ];
+          }
+          return [
+            sourced(
+              { name: 'Arroz con pollo', grams: 300, unit: 'g', nutrients: nut(455, 35, 45, 12) },
+              { kind: 'researched', title: 'Tabla nutricional', url: 'https://example.org/arroz' },
+            ),
+            sourced(
+              { name: 'Ensalada', grams: 120, unit: 'g', nutrients: nut(80, 2, 8, 5) },
+              { kind: 'estimated' },
+            ),
+          ];
+        case 'lookup_barcode':
+          await delay(scenario === 'lookup-slow' ? 2000 : 350);
+          if (scenario === 'lookup-error') throw 'No hay conexión con Open Food Facts.';
+          return productFor();
+        case 'decode_barcode_image':
+          throw { kind: 'noBarcode', message: 'No se detectó un código' };
+        case 'read_nutrition_label':
+          await delay(scenario === 'label-slow' ? 2000 : 600);
+          if (scenario === 'label-error') {
+            throw { kind: 'network', message: 'Sin conexión' };
+          }
+          return {
+            name: 'Producto de etiqueta',
+            per_100g: nut(250, 10, 30, 8),
+            serving_g: 30,
+            unit: 'g',
+          };
+        case 'save_meal':
+          return 99;
+        case 'delete_meal':
+          return null;
+        case 'save_photo':
+          window.__photoCalls = window.__photoCalls || { save: 0, share: 0 };
+          window.__photoCalls.save += 1;
+          if (scenario === 'photo-save-error') throw 'No pude guardar la foto en la galería.';
+          return null;
+        case 'share_photo':
+          window.__photoCalls = window.__photoCalls || { save: 0, share: 0 };
+          window.__photoCalls.share += 1;
+          if (scenario === 'photo-share-error') throw 'No pude compartir la foto.';
+          return null;
+        case 'save_custom_product': {
+          const per = p.per_100g || {};
+          return {
+            status: 'found',
+            product: {
+              barcode: p.barcode,
+              name: p.name,
+              brand: p.brand || null,
+              per_100g: {
+                kcal: per.kcal || 0,
+                protein_g: per.protein_g || 0,
+                carbs_g: per.carbs_g || 0,
+                fat_g: per.fat_g || 0,
+              },
+              serving_g: p.serving_g || null,
+              package_g: null,
+              unit: p.unit || 'g',
+              image_data_url: null,
+            },
+            from_cache: false,
+            stale: false,
+            source: 'custom',
+          };
+        }
+        case 'delete_custom_product':
+          return null;
+        case 'stt_models_list':
+          return voiceModels.map((m) => ({ ...m }));
+        case 'stt_model_download': {
+          const model = voiceModels.find((m) => m.id === p.id);
+          if (!model) throw 'El modelo de voz elegido no existe.';
+          if (model.state === 'installed') return null;
+          if (voiceModels.some((m) => m.state === 'downloading' && m.id !== model.id)) {
+            throw 'Ya hay una descarga en curso.';
+          }
+          model.state = 'downloading';
+          model.progress = 0;
+          for (const pct of [10, 42, 70, 100]) {
+            await delay(150);
+            model.progress = pct;
+            if (window.__emitTauri) {
+              window.__emitTauri('stt-model-progress', {
+                id: model.id,
+                downloaded: Math.round((model.size_bytes * pct) / 100),
+                total: model.size_bytes,
+                pct,
+              });
+            }
+          }
+          model.state = 'installed';
+          model.progress = null;
+          return null;
+        }
+        case 'stt_model_cancel_download': {
+          const model = voiceModels.find((m) => m.id === p.id);
+          if (model && model.state === 'downloading') {
+            model.state = 'not_installed';
+            model.progress = null;
+          }
+          return null;
+        }
+        case 'stt_model_delete': {
+          const index = voiceModels.findIndex((m) => m.id === p.id);
+          if (index >= 0) voiceModels.splice(index, 1);
+          return null;
+        }
+        case 'stt_model_select': {
+          for (const model of voiceModels) model.selected = model.id === p.id;
+          return null;
+        }
+        case 'stt_model_test': {
+          window.__sttTestCalls = (window.__sttTestCalls || 0) + 1;
+          await delay(200);
+          if (scenario === 'voz-error') throw 'No se escuchó nada.';
+          return {
+            text: 'Me comí dos huevos revueltos con una arepa y un café con leche.',
+            load_ms: 1800,
+            decode_ms: 2300,
+            audio_ms: 4100,
+          };
+        }
+        case 'transcribe_audio': {
+          window.__dictationCalls.transcribe += 1;
+          window.__dictationCalls.lastRate = p.sample_rate;
+          window.__dictationCalls.lastPcmLen = (p.pcm_base64 || '').length;
+          if (scenario === 'dictation-platform') {
+            throw 'El dictado local solo está disponible en Android.';
+          }
+          if (scenario === 'dictation-silence') {
+            await delay(150);
+            throw 'No se escuchó nada.';
+          }
+          if (scenario === 'dictation-too-short') {
+            await delay(150);
+            throw 'El audio es demasiado corto: dicta al menos 0,3 segundos.';
+          }
+          if (scenario === 'dictation-slow') {
+            await delay(3200);
+          } else {
+            await delay(400);
+          }
+          if (scenario === 'dictation-punct') {
+            return { text: '...', duration_ms: 500 };
+          }
+          if (scenario === 'dictation-empty') {
+            return { text: '', duration_ms: 500 };
+          }
+          return { text: 'Arroz con pollo', duration_ms: 2200 };
+        }
+        case 'cancel_transcription':
+          window.__dictationCalls.cancel += 1;
+          return null;
+        case 'download_update':
+          if (scenario === 'update-slow') await delay(2000);
+          return '/tmp/soma.apk';
+        case 'install_update':
+          return { needs_permission: false };
+        case 'open_update_url':
+          return null;
+        case 'load_backup_summary':
+          return {
+            meals: 214,
+            measurements: 12,
+            routines: 2,
+            custom_products: 3,
+            exercise_logs: 5,
+            goals: 4,
+            photos: 38,
+            photo_bytes: 24_000_000,
+            first_date: '2026-11-18',
+            last_date: '2026-12-21',
+            latest_safety: latestSafety,
+          };
+        case 'export_backup':
+        case 'share_backup':
+          await delay(120);
+          return { cancelled: false, skipped_photos: 2, skipped_rows: 0 };
+        case 'pick_backup_file':
+          await delay(60);
+          return { cancelled: false, path: '/tmp/soma-docs/import-1.soma' };
+        case 'preview_backup_file':
+          await delay(80);
+          return {
+            encrypted: !!p.password,
+            app_version: '0.4.10',
+            date: '2026-12-21',
+            schema_version: 1,
+            counts: {
+              meals: 61,
+              measurements: 4,
+              routines: 1,
+              custom_products: 0,
+              exercise_logs: 2,
+              goals: 1,
+              photos: 12,
+            },
+            first_date: '2026-11-18',
+            last_date: '2026-12-21',
+          };
+        case 'import_backup_file':
+          await delay(120);
+          if (p.mode === 'replace') {
+            latestSafety = 'soma-seguridad-1700000001.soma';
+            return {
+              replaced: true,
+              added_meals: 214,
+              skipped_meals: 0,
+              added_measurements: 12,
+              added_goals: 4,
+              added_custom_products: 3,
+              added_exercise_logs: 5,
+              photos_written: 38,
+              safety_name: latestSafety,
+            };
+          }
+          return {
+            replaced: false,
+            added_meals: 61,
+            skipped_meals: 153,
+            added_measurements: 4,
+            added_goals: 1,
+            added_custom_products: 0,
+            added_exercise_logs: 2,
+            photos_written: 12,
+            safety_name: null,
+          };
+        case 'restore_safety_backup':
+          await delay(80);
+          latestSafety = 'soma-seguridad-1700000002.soma';
+          return {
+            replaced: true,
+            added_meals: 214,
+            skipped_meals: 0,
+            added_measurements: 12,
+            added_goals: 4,
+            added_custom_products: 3,
+            added_exercise_logs: 5,
+            photos_written: 38,
+            safety_name: latestSafety,
+          };
+        case 'cleanup_backup_file':
+          return null;
+        default:
+          return null;
+      }
+    }
+
+    try {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {
+          getUserMedia: (constraints) => {
+            if (
+              (scenario.startsWith('dictation-') || scenario.startsWith('voz-prueba')) &&
+              scenario !== 'dictation-denied' &&
+              scenario !== 'voz-denied' &&
+              realGetUserMedia &&
+              constraints &&
+              constraints.audio
+            ) {
+              return realGetUserMedia(constraints);
+            }
+            return Promise.reject({ name: 'NotAllowedError', message: 'Permiso denegado' });
+          },
+        },
+      });
+    } catch (_) {}
+
+    const tauriListeners = {};
+    window.__emitTauri = (name, payload) => {
+      for (const cb of Array.from(tauriListeners[name] || [])) {
+        try {
+          cb({ event: name, id: 1, payload });
+        } catch (_) {}
+      }
+    };
+    window.__TAURI__ = {
+      core: { invoke },
+      event: {
+        listen: (name, cb) => {
+          if (!tauriListeners[name]) tauriListeners[name] = new Set();
+          tauriListeners[name].add(cb);
+          return Promise.resolve(() => tauriListeners[name].delete(cb));
+        },
+      },
+    };
+  })();
+}
+
+class CDP {
+  constructor(url) {
+    this.ws = new WebSocket(url);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      }
+    });
+  }
+  open() {
+    return new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', reject, { once: true });
+    });
+  }
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  close() {
+    this.ws.close();
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function checkBrowser() {
+  const issues = [];
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const main = document.querySelector('main');
+  if (!main) return { issues: ['no hay <main>'], title: document.title, h1: '' };
+
+  const accName = (el) => {
+    const aria = norm(el.getAttribute('aria-label'));
+    if (aria) return aria;
+    const labelledby = el.getAttribute('aria-labelledby');
+    if (labelledby) {
+      const text = norm(
+        labelledby
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent || '')
+          .join(' '),
+      );
+      if (text) return text;
+    }
+    if (el.labels && el.labels.length) {
+      const text = norm(Array.from(el.labels).map((l) => l.textContent || '').join(' '));
+      if (text) return text;
+    }
+    if (el.tagName === 'BUTTON' || el.tagName === 'A') {
+      const text = norm(el.innerText || el.textContent);
+      if (text) return text;
+    }
+    if (el.tagName === 'IMG') {
+      const alt = norm(el.getAttribute('alt'));
+      if (alt) return alt;
+    }
+    const title = norm(el.getAttribute('title'));
+    if (title) return title;
+    return '';
+  };
+
+  const interactive = main.querySelectorAll(
+    'button,a[href],input:not([type="hidden"]),select,textarea,[role="tab"],[role="radio"],[role="checkbox"]',
+  );
+  for (const el of interactive) {
+    if (el.closest('[aria-hidden="true"]')) continue;
+    const name = accName(el);
+    if (!name) {
+      issues.push(`elemento interactivo sin nombre: <${el.tagName.toLowerCase()}> ${el.outerHTML.slice(0, 120)}`);
+    }
+  }
+
+  const fields = main.querySelectorAll(
+    'input:not([type="hidden"]),select,textarea',
+  );
+  for (const el of fields) {
+    if (el.closest('[aria-hidden="true"]')) continue;
+    const hasLabel =
+      (el.labels && el.labels.length > 0) ||
+      norm(el.getAttribute('aria-label')) ||
+      norm(
+        (el.getAttribute('aria-labelledby') || '')
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent || '')
+          .join(' '),
+      );
+    if (!hasLabel) {
+      issues.push(`campo sin etiqueta: <${el.tagName.toLowerCase()} id="${el.id}">`);
+    }
+  }
+
+  const h1s = main.querySelectorAll('h1');
+  if (h1s.length !== 1) {
+    issues.push(`h1 en main = ${h1s.length} (debe ser 1)`);
+  }
+  for (const h of h1s) {
+    if (h.getAttribute('tabindex') !== '-1') {
+      issues.push('el h1 no tiene tabindex="-1"');
+    }
+  }
+
+  for (const svg of document.querySelectorAll('svg')) {
+    if (svg.closest('[aria-hidden="true"]')) continue;
+    if (svg.getAttribute('aria-hidden') !== 'true') {
+      issues.push(`svg sin aria-hidden="true": ${svg.outerHTML.slice(0, 90)}`);
+    }
+    if (svg.getAttribute('focusable') !== 'false') {
+      issues.push(`svg sin focusable="false": ${svg.outerHTML.slice(0, 90)}`);
+    }
+  }
+
+  const tabs = document.querySelectorAll('[role="tab"]');
+  for (const tab of tabs) {
+    const selected = tab.getAttribute('aria-selected');
+    if (selected !== 'true' && selected !== 'false') {
+      issues.push('pestaña sin aria-selected válido');
+    }
+  }
+  if (tabs.length && !document.querySelector('[role="tablist"]')) {
+    issues.push('pestañas sin role="tablist"');
+  }
+  if (tabs.length && !document.querySelector('[role="tabpanel"]')) {
+    issues.push('pestañas sin role="tabpanel"');
+  }
+  for (const radio of document.querySelectorAll('[role="radio"]')) {
+    const checked = radio.getAttribute('aria-checked');
+    if (checked !== 'true' && checked !== 'false') {
+      issues.push('radio sin aria-checked válido');
+    }
+  }
+
+  const seen = new Map();
+  for (const el of document.querySelectorAll('[id]')) {
+    const id = el.id;
+    if (seen.has(id)) issues.push(`id duplicado: ${id}`);
+    else seen.set(id, el);
+  }
+
+  if (!document.querySelector('[aria-live]')) {
+    issues.push('no hay región aria-live');
+  }
+  const live = document.querySelector('#live-region');
+  if (!live || !live.getAttribute('aria-live')) {
+    issues.push('falta #live-region con aria-live');
+  }
+
+  for (const img of document.querySelectorAll('img')) {
+    if (!img.hasAttribute('alt')) issues.push(`img sin alt: ${img.outerHTML.slice(0, 80)}`);
+  }
+
+  for (const ctrl of main.querySelectorAll('[aria-describedby]')) {
+    for (const id of ctrl.getAttribute('aria-describedby').split(/\s+/).filter(Boolean)) {
+      if (!document.getElementById(id)) {
+        // Referencias a errores condicionales son aceptables si el campo es válido.
+        if (ctrl.getAttribute('aria-invalid') === 'true') {
+          issues.push(`aria-describedby apunta a id inexistente: ${id}`);
+        }
+      }
+    }
+  }
+
+  const active = document.activeElement;
+  const dialog = document.querySelector('[role="alertdialog"], .dialog');
+  const viewer = main.hasAttribute('data-viewer');
+  if (dialog) {
+    if (dialog.getAttribute('role') !== 'alertdialog') {
+      issues.push('el diálogo no tiene role="alertdialog"');
+    }
+    if (dialog.getAttribute('aria-modal') !== 'true') {
+      issues.push('el diálogo no tiene aria-modal="true"');
+    }
+    const labelledby = (dialog.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    if (!labelledby.length || labelledby.some((id) => !document.getElementById(id))) {
+      issues.push('el diálogo no tiene aria-labelledby válido');
+    }
+    const describedby = (dialog.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    if (!describedby.length || describedby.some((id) => !document.getElementById(id))) {
+      issues.push('el diálogo no tiene aria-describedby válido');
+    }
+    const dialogButtons = Array.from(dialog.querySelectorAll('button,a[href]'));
+    if (dialogButtons.length < 2) {
+      issues.push('el diálogo necesita dos botones');
+    } else {
+      if (!dialogButtons[0].classList.contains('btn-primary')) {
+        issues.push('la opción segura del diálogo debe ir primero y ser principal');
+      }
+      if (!dialogButtons[1].classList.contains('btn-danger-outline')) {
+        issues.push('la opción destructiva del diálogo debe ir después con btn-danger-outline');
+      }
+    }
+    if (!active || !dialog.contains(active)) {
+      issues.push(`el foco no entra al diálogo: ${active ? active.tagName + '.' + active.className : 'null'}`);
+    }
+    const siblings = Array.from(dialog.parentElement?.children || []).filter(
+      (child) =>
+        child !== dialog &&
+        !child.classList.contains('dialog-backdrop') &&
+        child.id !== 'live-region',
+    );
+    for (const child of siblings) {
+      if (child.getAttribute('aria-hidden') !== 'true' && !child.hasAttribute('inert')) {
+        issues.push(`fondo del diálogo no es inerte: <${child.tagName.toLowerCase()} class="${child.className}">`);
+        break;
+      }
+    }
+  } else if (viewer) {
+    if (!active || !main.contains(active)) {
+      issues.push(`foco del visor fuera de main: ${active ? active.tagName + '.' + active.className : 'null'}`);
+    }
+  } else if (!active || active.tagName !== 'H1') {
+    issues.push(`foco no está en h1: ${active ? active.tagName + '.' + active.className : 'null'}`);
+  } else if (!main.contains(active)) {
+    issues.push('h1 enfocado fuera de main');
+  }
+
+  const doc = document.documentElement;
+  if (doc.scrollWidth > window.innerWidth + 1) {
+    issues.push(`desborde horizontal: scrollWidth=${doc.scrollWidth} innerWidth=${window.innerWidth}`);
+  }
+  const dock = main.querySelector(':scope > .dock');
+  if (dock) {
+    window.scrollTo(0, doc.scrollHeight);
+    const dockRect = dock.getBoundingClientRect();
+    let maxBottom = -Infinity;
+    for (const child of main.children) {
+      if (child === dock) continue;
+      if (child.matches('[role="alertdialog"], .dialog, .dialog-backdrop')) continue;
+      const r = child.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.bottom > maxBottom) maxBottom = r.bottom;
+    }
+    if (maxBottom > dockRect.top + 1) {
+      issues.push(
+        `contenido final tapado por la barra fija: bottom=${Math.round(maxBottom)} dockTop=${Math.round(dockRect.top)}`,
+      );
+    }
+    window.scrollTo(0, 0);
+  }
+
+  return {
+    issues,
+    title: document.title,
+    h1: norm(h1s[0]?.textContent),
+    active: active ? active.tagName : '',
+  };
+}
+
+const CHECK_FN = `(${checkBrowser.toString()})()`;
+
+async function main() {
+  const { server, port } = await startServer();
+  const userDataDir = mkdtempSync(path.join(tmpdir(), 'soma-a11y-'));
+  const chrome = spawn(
+    process.env.CHROME_BIN || 'chromium',
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--hide-scrollbars',
+      '--remote-debugging-port=0',
+      '--user-data-dir=' + userDataDir,
+      '--window-size=360,800',
+      '--autoplay-policy=no-user-gesture-required',
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  let stderr = '';
+  chrome.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+
+  let wsBrowser = '';
+  for (let i = 0; i < 200; i++) {
+    const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+    if (m) {
+      wsBrowser = m[1];
+      break;
+    }
+    await sleep(50);
+  }
+  if (!wsBrowser) {
+    console.error('No pude iniciar Chromium headless.\n' + stderr);
+    chrome.kill();
+    server.close();
+    process.exit(2);
+  }
+  const debugPort = new URL(wsBrowser).port;
+  let target = null;
+  for (let i = 0; i < 100 && !target; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+      target = list.find((t) => t.type === 'page');
+    } catch (_) {}
+    if (!target) await sleep(50);
+  }
+  if (!target) {
+    console.error('No pude obtener la pestaña de Chromium.');
+    chrome.kill();
+    server.close();
+    process.exit(2);
+  }
+
+  const cdp = new CDP(target.webSocketDebuggerUrl);
+  await cdp.open();
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 360,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: true,
+  });
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(${mockScript.toString()})();`,
+  });
+
+  const evaluate = async (expression) => {
+    const res = await cdp.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(
+        res.exceptionDetails.exception?.description ||
+          res.exceptionDetails.text ||
+          JSON.stringify(res.exceptionDetails),
+      );
+    }
+    return res.result ? res.result.value : undefined;
+  };
+
+  const waitFor = async (expression, timeout = 6000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      try {
+        if (await evaluate(expression)) return true;
+      } catch (_) {}
+      await sleep(50);
+    }
+    return false;
+  };
+
+  const failures = [];
+  const visited = [];
+
+  const load = async (scenario) => {
+    const url = `http://127.0.0.1:${port}/index.html?scenario=${encodeURIComponent(scenario)}`;
+    await cdp.send('Page.navigate', { url });
+    const ok = await waitFor(
+      `document.readyState === 'complete' && !!document.querySelector('main h1') && !document.querySelector('main h1').textContent.includes('Cargando')`,
+      8000,
+    );
+    if (!ok) throw new Error(`La app no cargó en escenario ${scenario}`);
+    if (rootFont) {
+      await evaluate(
+        `(() => { document.documentElement.style.fontSize = ${JSON.stringify(rootFont)}; return true; })()`,
+      );
+      await sleep(80);
+    }
+    await sleep(120);
+  };
+
+  const waitH1 = async (text, timeout = 6000) => {
+    const ok = await waitFor(
+      `(() => { const h = document.querySelector('main h1'); return !!h && h.textContent.includes(${JSON.stringify(text)}); })()`,
+      timeout,
+    );
+    if (!ok) {
+      const got = await evaluate(
+        `document.querySelector('main h1')?.textContent || '(sin h1)'`,
+      );
+      throw new Error(`Esperaba h1 que contenga ${JSON.stringify(text)} y encontré ${JSON.stringify(got)}`);
+    }
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2500);
+    await sleep(80);
+  };
+
+  const waitDocTitle = async (text, timeout = 6000) => {
+    const ok = await waitFor(
+      `document.title.includes(${JSON.stringify(text)}) && !!document.querySelector('main h1')`,
+      timeout,
+    );
+    if (!ok) throw new Error(`Esperaba document.title con ${JSON.stringify(text)}`);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2500);
+    await sleep(80);
+  };
+
+  const clickText = async (text) => {
+    const ok = await evaluate(
+      `(() => {
+        const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+        const els = Array.from(document.querySelectorAll('button, a[href]'));
+        const el = els.find((e) => !e.closest('[aria-hidden="true"]') && (norm(e.getAttribute('aria-label')) === ${JSON.stringify(text)} || norm(e.innerText) === ${JSON.stringify(text)} || norm(e.textContent) === ${JSON.stringify(text)}));
+        if (!el) return false;
+        el.click();
+        return true;
+      })()`,
+    );
+    if (!ok) throw new Error(`No encontré botón/enlace con texto ${JSON.stringify(text)}`);
+  };
+
+  const clickSelector = async (selector) => {
+    const ok = await evaluate(
+      `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return false; el.click(); return true; })()`,
+    );
+    if (!ok) throw new Error(`No encontré selector ${selector}`);
+  };
+
+  const fill = async (selector, value) => {
+    const ok = await evaluate(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        setter.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    if (!ok) throw new Error(`No encontré campo ${selector}`);
+    await sleep(50);
+  };
+
+  const setFile = async (selector) => {
+    const b64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=';
+    const ok = await evaluate(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        const bytes = Uint8Array.from(atob(${JSON.stringify(b64)}), (c) => c.charCodeAt(0));
+        const file = new File([bytes], 'etiqueta.png', { type: 'image/png' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        el.files = dt.files;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    if (!ok) throw new Error(`No encontré input de archivo ${selector}`);
+  };
+
+  const screenshots = [];
+  const check = async (name) => {
+    const res = await evaluate(CHECK_FN);
+    const issues = res.issues || [];
+    visited.push(name);
+    if (issues.length === 0) {
+      console.log(`OK   ${name}  [${res.title}]  h1="${res.h1.slice(0, 60)}"`);
+    } else {
+      console.log(`FAIL ${name}  [${res.title}]  h1="${res.h1.slice(0, 60)}"`);
+      for (const issue of issues) console.log(`     - ${issue}`);
+      failures.push({ name, issues });
+    }
+    if (shotsDir && (!shotOnly || shotOnly.has(name))) {
+      await evaluate(`window.scrollTo(0, 0); true`);
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      const file = path.join(shotsDir, name.replace(/[^a-zA-Z0-9_-]+/g, '_') + '.png');
+      writeFileSync(file, Buffer.from(shot.data, 'base64'));
+      screenshots.push(file);
+    }
+  };
+
+  const openTodayBarcode = async () => {
+    await clickSelector('button[aria-label="Escanear código de barras"]');
+    await waitH1('Escanear código');
+  };
+  const goManualCodeAndSearch = async (code) => {
+    await clickText('Número');
+    await waitH1('Número del código');
+    await fill('#bc', code);
+    await clickText('Buscar producto');
+  };
+  const openSettings = async () => {
+    await clickSelector('button[aria-label="Ajustes"]');
+    await waitH1('Ajustes');
+  };
+  const goBackHoy = async () => {
+    await clickText('Volver a Hoy');
+    await waitH1('Hoy');
+  };
+  const expectDialog = async (name, title, safeLabel, dangerLabel) => {
+    await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2500);
+    await waitFor(
+      `document.activeElement && document.activeElement.closest('[role="alertdialog"]') !== null`,
+      2000,
+    );
+    const copy = await evaluate(
+      `(() => {
+        const d = document.querySelector('[role="alertdialog"]');
+        if (!d) return null;
+        return {
+          text: d.textContent.replace(/\\s+/g, ' ').trim(),
+          buttons: Array.from(d.querySelectorAll('button,a[href]')).map((b) => b.textContent.trim()),
+        };
+      })()`,
+    );
+    if (
+      !copy ||
+      !copy.text.includes(title) ||
+      !copy.buttons ||
+      copy.buttons[0] !== safeLabel ||
+      copy.buttons[1] !== dangerLabel
+    ) {
+      throw new Error(`${name}: diálogo inesperado ${JSON.stringify(copy)}`);
+    }
+    await sleep(60);
+    await check(name);
+    return copy;
+  };
+  const browserBack = async () => {
+    await evaluate('history.back(); true');
+    await sleep(180);
+  };
+
+  try {
+    // ---------- Hoy, Detalle, Ajustes, Mi plan, Progreso, Rutina ----------
+    await load('default');
+    await waitH1('Hoy');
+    await check('Hoy');
+    const rowLabel = await evaluate(
+      `document.querySelector('.line')?.getAttribute('aria-label') || ''`,
+    );
+    if (!/resta \d+ kilocalor/i.test(rowLabel) || !/(quedan|quedaban) [\d.]+ kilocalor/i.test(rowLabel)) {
+      failures.push({ name: 'Hoy fila hablada', issues: [`aria-label inesperado: ${rowLabel}`] });
+      console.log(`FAIL Hoy fila hablada\n     - aria-label inesperado: ${rowLabel}`);
+    } else {
+      console.log(`OK   Hoy fila hablada  "${rowLabel}"`);
+    }
+
+    await clickSelector('.line');
+    await waitDocTitle('Detalle de la comida');
+    await check('Detalle');
+
+    await clickText('Volver');
+    await waitH1('Hoy');
+
+    await openSettings();
+    await check('Ajustes');
+    const adaptiveOn = await evaluate(
+      `document.querySelector('button[role="switch"][aria-labelledby="adaptive-sw-l"]')?.getAttribute('aria-checked')`,
+    );
+    if (adaptiveOn !== 'true') {
+      failures.push({ name: 'Ajuste adaptativo por defecto', issues: [`aria-checked=${adaptiveOn}`] });
+      console.log(`FAIL Ajuste adaptativo por defecto\n     - aria-checked=${adaptiveOn}`);
+    } else {
+      console.log('OK   Ajuste adaptativo por defecto  activado');
+    }
+    const webResearchOn = await evaluate(
+      `document.querySelector('button[role="switch"][aria-labelledby="web-research-sw-l"]')?.getAttribute('aria-checked')`,
+    );
+    if (webResearchOn !== 'true') {
+      failures.push({ name: 'Investigar en la web por defecto', issues: [`aria-checked=${webResearchOn}`] });
+      console.log(`FAIL Investigar en la web por defecto\n     - aria-checked=${webResearchOn}`);
+    } else {
+      console.log('OK   Investigar en la web por defecto  activado');
+    }
+    await clickSelector('button[role="switch"][aria-labelledby="web-research-sw-l"]');
+    await sleep(80);
+    const webResearchToggled = await evaluate(
+      `document.querySelector('button[role="switch"][aria-labelledby="web-research-sw-l"]')?.getAttribute('aria-checked')`,
+    );
+    if (webResearchToggled !== 'false') {
+      failures.push({ name: 'Interruptor Investigar en la web', issues: [`aria-checked=${webResearchToggled}`] });
+      console.log(`FAIL Interruptor Investigar en la web\n     - aria-checked=${webResearchToggled}`);
+    } else {
+      console.log('OK   Interruptor Investigar en la web  cambia a desactivado');
+    }
+    await clickSelector('button[role="switch"][aria-labelledby="web-research-sw-l"]');
+    await sleep(80);
+
+    // S31: selects de proveedor y modelo, clave guardada sin valor claro, nota de búsqueda web.
+    const aiSettings = await evaluate(
+      `(() => {
+        const provider = document.querySelector('#provider');
+        const model = document.querySelector('#model');
+        const key = document.querySelector('#key');
+        const keyLabel = document.querySelector('label[for="key"]');
+        const providerLabel = document.querySelector('label[for="provider"]');
+        const modelLabel = document.querySelector('label[for="model"]');
+        const saved = document.querySelector('#key-saved');
+        return {
+          providerTag: provider?.tagName,
+          modelTag: model?.tagName,
+          providerValue: provider?.value,
+          providerOptions: Array.from(provider?.options || []).map((o) => o.textContent.trim()),
+          modelValue: model?.value,
+          modelOptions: Array.from(model?.options || []).map((o) => o.value),
+          keyValue: key?.value,
+          keyPlaceholder: key?.placeholder,
+          providerLabel: providerLabel?.textContent.trim(),
+          modelLabel: modelLabel?.textContent.trim(),
+          keyLabel: keyLabel?.textContent.trim(),
+          savedText: saved?.textContent.trim() || '',
+          note: !!document.querySelector('#web-research-note'),
+          updateButton: Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.trim() === 'Actualizar lista'),
+        };
+      })()`,
+    );
+    const aiIssues = [];
+    if (aiSettings.providerTag !== 'SELECT' || aiSettings.modelTag !== 'SELECT') aiIssues.push('proveedor/modelo no son select');
+    if (aiSettings.providerValue !== 'gemini' || !aiSettings.providerOptions.includes('OpenAI') || !aiSettings.providerOptions.includes('Anthropic')) aiIssues.push(`opciones de proveedor: ${JSON.stringify(aiSettings.providerOptions)}`);
+    if (aiSettings.modelValue !== 'gemini-3.5-flash-lite' || !aiSettings.modelOptions.includes('gemini-3.5-flash')) aiIssues.push(`opciones de modelo: ${JSON.stringify(aiSettings.modelOptions)}`);
+    if (aiSettings.keyValue !== '' || aiSettings.keyPlaceholder !== 'Clave guardada' || !aiSettings.savedText.includes('Clave guardada')) aiIssues.push(`estado clave guardada: ${JSON.stringify(aiSettings)}`);
+    if (aiSettings.providerLabel !== 'Proveedor de IA' || aiSettings.modelLabel !== 'Modelo' || aiSettings.keyLabel !== 'Clave de Gemini') aiIssues.push(`etiquetas: ${JSON.stringify(aiSettings)}`);
+    if (aiSettings.note) aiIssues.push('nota de búsqueda web visible con Gemini');
+    if (!aiSettings.updateButton) aiIssues.push('falta botón Actualizar lista');
+    if (aiIssues.length) {
+      failures.push({ name: 'Ajustes proveedor y modelo', issues: aiIssues });
+      console.log(`FAIL Ajustes proveedor y modelo\n     - ${aiIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Ajustes proveedor y modelo  selects con etiquetas, clave guardada y botón de lista');
+    }
+
+    // Cambiar proveedor con teclado/change: OpenAI muestra nota y sin clave guardada.
+    await evaluate(
+      `(() => {
+        const select = document.querySelector('#provider');
+        select.focus();
+        select.value = 'openai';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await sleep(100);
+    const openaiView = await evaluate(
+      `(() => {
+        const key = document.querySelector('#key');
+        const label = document.querySelector('label[for="key"]')?.textContent.trim();
+        const model = document.querySelector('#model');
+        const note = document.querySelector('#web-research-note');
+        return {
+          keyLabel: label,
+          placeholder: key?.placeholder || '',
+          saved: !!document.querySelector('#key-saved'),
+          modelValue: model?.value,
+          modelOptions: Array.from(model?.options || []).map((o) => o.value),
+          note: note?.textContent.trim() || '',
+        };
+      })()`,
+    );
+    const openaiIssues = [];
+    if (openaiView.keyLabel !== 'Clave de OpenAI') openaiIssues.push(`label=${openaiView.keyLabel}`);
+    if (openaiView.placeholder !== '' || openaiView.saved) openaiIssues.push('mostró clave guardada de OpenAI sin tener clave');
+    if (openaiView.modelValue !== 'gpt-6-luna' || !openaiView.modelOptions.includes('gpt-6.1-terra')) openaiIssues.push(`modelo=${JSON.stringify(openaiView)}`);
+    if (!openaiView.note.includes('«Estimado»')) openaiIssues.push(`nota búsqueda web: ${openaiView.note}`);
+    if (openaiIssues.length) {
+      failures.push({ name: 'Ajustes proveedor OpenAI', issues: openaiIssues });
+      console.log(`FAIL Ajustes proveedor OpenAI\n     - ${openaiIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Ajustes proveedor OpenAI  nota de «Estimado» y clave independiente');
+    }
+
+    // Volver a Gemini conserva la clave guardada de Gemini.
+    await evaluate(
+      `(() => {
+        const select = document.querySelector('#provider');
+        select.value = 'gemini';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    await sleep(100);
+    const geminiAgain = await evaluate(
+      `(() => ({ placeholder: document.querySelector('#key')?.placeholder || '', saved: !!document.querySelector('#key-saved'), note: !!document.querySelector('#web-research-note') }))()`,
+    );
+    if (geminiAgain.placeholder !== 'Clave guardada' || !geminiAgain.saved || geminiAgain.note) {
+      failures.push({ name: 'Ajustes volver a Gemini', issues: [JSON.stringify(geminiAgain)] });
+      console.log(`FAIL Ajustes volver a Gemini\n     - ${JSON.stringify(geminiAgain)}`);
+    } else {
+      console.log('OK   Ajustes volver a Gemini  clave guardada intacta');
+    }
+
+    // Actualizar lista con el botón: refresca las opciones del select de modelo.
+    await clickText('Actualizar lista');
+    await sleep(200);
+    const refreshedModels = await evaluate(`Array.from(document.querySelector('#model')?.options || []).map((o) => o.value)`);
+    if (!refreshedModels.includes('gemini-3.5-flash-lite') || refreshedModels.length < 2) {
+      failures.push({ name: 'Ajustes actualizar lista', issues: [JSON.stringify(refreshedModels)] });
+      console.log(`FAIL Ajustes actualizar lista\n     - ${JSON.stringify(refreshedModels)}`);
+    } else {
+      console.log('OK   Ajustes actualizar lista  opciones del modelo actualizadas');
+    }
+
+    // Aviso cuando el modelo guardado desaparece de la lista.
+    await load('model-fallback');
+    await waitH1('Hoy');
+    await openSettings();
+    const fallbackNotice = await evaluate(`document.querySelector('#model-help')?.textContent || ''`);
+    if (!fallbackNotice.includes('ya no está disponible')) {
+      failures.push({ name: 'Ajustes aviso modelo desaparecido', issues: [fallbackNotice] });
+      console.log(`FAIL Ajustes aviso modelo desaparecido\n     - ${fallbackNotice}`);
+    } else {
+      console.log('OK   Ajustes aviso modelo desaparecido  vuelve al predeterminado con aviso');
+    }
+    await clickSelector('button[aria-label="Volver"]');
+    await waitH1('Hoy');
+
+    // S31: quitar clave con confirmación S17 (opción segura primero, foco inicial, Escape seguro).
+    await load('default');
+    await waitH1('Hoy');
+    await openSettings();
+    await waitH1('Ajustes');
+    await clickText('Quitar clave');
+    await expectDialog(
+      'Ajustes confirmar quitar clave',
+      '¿Quitar la clave de Gemini?',
+      'Conservar',
+      'Quitar',
+    );
+    await evaluate(
+      `(() => { document.querySelector('[role="alertdialog"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true; })()`,
+    );
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+    await sleep(80);
+    const keyStillSaved = await evaluate(
+      `({ saved: !!document.querySelector('#key-saved'), placeholder: document.querySelector('#key')?.placeholder || '', remove: Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.trim() === 'Quitar clave') })`,
+    );
+    if (!keyStillSaved.saved || keyStillSaved.placeholder !== 'Clave guardada' || !keyStillSaved.remove) {
+      failures.push({ name: 'Ajustes conservar clave', issues: [JSON.stringify(keyStillSaved)] });
+      console.log(`FAIL Ajustes conservar clave\n     - ${JSON.stringify(keyStillSaved)}`);
+    } else {
+      console.log('OK   Ajustes conservar clave  Escape conserva la clave guardada');
+    }
+    await clickText('Quitar clave');
+    await expectDialog(
+      'Ajustes confirmar quitar clave 2',
+      '¿Quitar la clave de Gemini?',
+      'Conservar',
+      'Quitar',
+    );
+    await clickText('Quitar');
+    await waitFor(`!document.querySelector('#key-saved') && !Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.trim() === 'Quitar clave')`, 2500);
+    const afterDeleteKey = await evaluate(
+      `({ deleted: window.__deletedAiKeys || [], placeholder: document.querySelector('#key')?.placeholder || '', saved: !!document.querySelector('#key-saved') })`,
+    );
+    if (!afterDeleteKey.deleted.includes('gemini') || afterDeleteKey.saved || afterDeleteKey.placeholder === 'Clave guardada') {
+      failures.push({ name: 'Ajustes quitar clave', issues: [JSON.stringify(afterDeleteKey)] });
+      console.log(`FAIL Ajustes quitar clave\n     - ${JSON.stringify(afterDeleteKey)}`);
+    } else {
+      console.log('OK   Ajustes quitar clave  botón desaparece y clave de Gemini eliminada');
+    }
+
+    await load('default');
+    await waitH1('Hoy');
+    await openSettings();
+    await waitH1('Ajustes');
+    await clickText('Editar mi plan');
+    await waitH1('Mi plan');
+    await check('Mi plan');
+    const observedText = await evaluate(`document.querySelector('main')?.textContent || ''`);
+    if (!observedText.includes('Gasto observado') || !observedText.includes('Basado en tus últimos 28 días')) {
+      failures.push({ name: 'Mi plan gasto observado', issues: ['falta «Gasto observado» o «Basado en tus últimos 28 días»'] });
+      console.log('FAIL Mi plan gasto observado\n     - falta la línea o el texto de base');
+    } else {
+      console.log('OK   Mi plan gasto observado  Gasto observado + Basado en tus últimos 28 días');
+    }
+    await clickText('Volver a Ajustes');
+    await waitH1('Ajustes');
+    await clickText('Ver progreso');
+    await waitH1('Progreso');
+    await check('Progreso');
+    await clickText('Volver a Ajustes');
+    await waitH1('Ajustes');
+    await clickText('Volver');
+    await waitH1('Hoy');
+
+    // ---------- Tus datos (S34): exportar/importar, contraseña, reemplazo y copia de seguridad ----------
+    await load('default');
+    await waitH1('Hoy');
+    await openSettings();
+    await waitH1('Ajustes');
+    await evaluate(
+      `(() => { const b = Array.from(document.querySelectorAll('button.nav-row')).find((x) => x.textContent.includes('Tus datos')); if (!b) return false; b.click(); return true; })()`,
+    );
+    await waitH1('Tus datos');
+    await waitFor(`document.querySelector('main .summary')?.textContent.includes('214')`, 3000);
+    await check('Tus datos');
+    const backupPhotoNote = await evaluate(`document.querySelector('#ex-f-d')?.textContent || ''`);
+    if (!backupPhotoNote.includes('38 fotos') || !backupPhotoNote.includes('24 MB')) {
+      failures.push({ name: 'Tus datos nota de fotos', issues: [backupPhotoNote] });
+      console.log(`FAIL Tus datos nota de fotos\n     - ${backupPhotoNote}`);
+    } else {
+      console.log('OK   Tus datos nota de fotos  38 fotos y tamaño estimado');
+    }
+    // Password protection: validation, confirmation and encrypted export.
+    await clickSelector('button[aria-labelledby="ex-p-l"]');
+    await waitFor(`!!document.querySelector('#ex-pass')`, 1500);
+    await check('Tus datos contraseña');
+    await fill('#ex-pass', 'corta');
+    await fill('#ex-pass-confirm', 'corta');
+    await clickText('Exportar');
+    await sleep(80);
+    const shortPwdError = await evaluate(`document.querySelector('[role="alert"]')?.textContent || ''`);
+    if (!shortPwdError.includes('8 caracteres')) {
+      failures.push({ name: 'Tus datos contraseña corta', issues: [shortPwdError] });
+      console.log(`FAIL Tus datos contraseña corta\n     - ${shortPwdError}`);
+    } else {
+      console.log('OK   Tus datos contraseña corta  se rechaza con mensaje');
+    }
+    await fill('#ex-pass', 'clave-segura-1');
+    await fill('#ex-pass-confirm', 'clave-segura-1');
+    await clickText('Exportar');
+    await waitFor(`document.querySelector('[role="status"]')?.textContent.includes('Copia exportada')`, 3000);
+    await check('Tus datos exportada');
+    const skippedPhotoMessage = await evaluate(`document.querySelector('[role="status"]')?.textContent || ''`);
+    if (!skippedPhotoMessage.includes('No se incluyeron 2 fotos dañadas')) {
+      failures.push({ name: 'Tus datos fotos omitidas', issues: [skippedPhotoMessage] });
+      console.log(`FAIL Tus datos fotos omitidas\n     - ${skippedPhotoMessage}`);
+    } else {
+      console.log('OK   Tus datos fotos omitidas  aviso de fotos dañadas');
+    }
+    const pwdCleared = await evaluate(`document.querySelector('#ex-pass')?.value === ''`);
+    if (!pwdCleared) {
+      failures.push({ name: 'Tus datos limpiar contraseña', issues: ['la contraseña no se limpió tras exportar'] });
+      console.log('FAIL Tus datos limpiar contraseña');
+    } else {
+      console.log('OK   Tus datos limpiar contraseña  se borra después de exportar');
+    }
+    // Merge import from the picker preview.
+    await clickText('Importar archivo');
+    await waitH1('Importar');
+    await waitFor(`document.querySelector('main .summary')?.textContent.includes('61')`, 3000);
+    await check('Importar vista previa');
+    const previewHelp = await evaluate(`document.querySelector('main .pending')?.textContent || ''`);
+    if (!previewHelp.includes('61 comidas')) {
+      failures.push({ name: 'Importar resumen', issues: [previewHelp] });
+      console.log(`FAIL Importar resumen\n     - ${previewHelp}`);
+    } else {
+      console.log('OK   Importar resumen  «61 comidas» y modo fusionar por defecto');
+    }
+    await clickText('Importar');
+    await waitH1('Tus datos');
+    await waitFor(`document.body.textContent.includes('Copia fusionada')`, 3000);
+    await check('Tus datos fusionada');
+    // Replace flow: S17 confirmation, safe option first, Escape stays, danger replaces.
+    await clickText('Importar archivo');
+    await waitH1('Importar');
+    await waitFor(`document.querySelector('main .summary')?.textContent.includes('61')`, 3000);
+    await clickText('Reemplazar todo');
+    await expectDialog(
+      'Importar confirmar reemplazo',
+      '¿Reemplazar todo lo que tienes?',
+      'Mejor fusionar',
+      'Sí, reemplazar',
+    );
+    await evaluate(
+      `(() => { document.querySelector('[role="alertdialog"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true; })()`,
+    );
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+    await sleep(80);
+    await clickText('Reemplazar todo');
+    await expectDialog(
+      'Importar confirmar reemplazo 2',
+      '¿Reemplazar todo lo que tienes?',
+      'Mejor fusionar',
+      'Sí, reemplazar',
+    );
+    await clickText('Sí, reemplazar');
+    await waitH1('Tus datos');
+    await waitFor(`document.body.textContent.includes('Datos reemplazados') && document.body.textContent.includes('seguridad/')`, 4000);
+    await check('Tus datos reemplazada');
+    // Restore the automatic safety copy with confirmation.
+    await clickText('Restaurar copia de seguridad');
+    await expectDialog(
+      'Tus datos confirmar restaurar',
+      '¿Restaurar la copia de seguridad?',
+      'Mejor no',
+      'Sí, restaurar',
+    );
+    await evaluate(
+      `(() => { document.querySelector('[role="alertdialog"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true; })()`,
+    );
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+    await sleep(80);
+    await check('Tus datos restaurada conservada');
+
+    // ---------- Historial (S29): periodos, gráfico hablado y filas ----------
+    await load('default');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Historial"]');
+    await waitDocTitle('Historial');
+    await waitFor(`document.querySelector('main .summary')?.textContent.includes('de 14')`, 4000);
+    await check('Historial');
+    const histSummary = await evaluate(`document.querySelector('main .summary')?.textContent || ''`);
+    for (const label of ['Días en meta', 'Días pasados', 'Promedio diario', 'Racha en meta']) {
+      if (!histSummary.includes(label)) throw new Error(`Historial: falta resumen «${label}»`);
+    }
+    const histChartLabel = await evaluate(`document.querySelector('main .trend')?.getAttribute('aria-label') || ''`);
+    if (!/Calorías diarias del .+ al .+; meta de [\d.]+ kcal; \d+ días? por encima de la meta/.test(histChartLabel)) {
+      throw new Error(`Historial: aria-label del gráfico inesperado: ${histChartLabel}`);
+    }
+    const histRowLabel = await evaluate(`document.querySelector('main .hist-row')?.getAttribute('aria-label') || ''`);
+    if (!/^\d+ de [a-záéíóú]+: (Sin registro|[\d.]+ kcal, (En meta|Pasaste \+\d+))$/.test(histRowLabel)) {
+      throw new Error(`Historial: fila hablada inesperada: ${histRowLabel}`);
+    }
+    await clickText('7 días');
+    await waitFor(`document.querySelector('main .summary')?.textContent.includes('de 7')`, 4000);
+    await check('Historial 7 días');
+    await clickText('30 días');
+    await waitFor(`document.querySelector('main .summary')?.textContent.includes('de 30')`, 4000);
+    await check('Historial 30 días');
+    if (!(await evaluate(`(document.querySelector('main .hist-link')?.textContent || '').includes('Peso y medidas')`))) {
+      throw new Error('Historial: falta el acceso «Peso y medidas»');
+    }
+    await clickSelector('main .hist-link .nav-row');
+    await waitH1('Progreso');
+    await waitFor(`Array.from(document.querySelectorAll('main [role="radio"]')).some((b) => b.textContent.trim() === '30 días')`, 2000);
+    await clickText('90 días');
+    await waitFor(`Array.from(document.querySelectorAll('main [role="radio"]')).some((b) => b.textContent.trim() === '90 días' && b.getAttribute('aria-checked') === 'true')`, 3000);
+    await check('Progreso 90 días');
+    await browserBack();
+    await waitDocTitle('Historial');
+    await clickText('Volver a Hoy');
+    await waitH1('Hoy');
+
+    await load('hist-empty');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Historial"]');
+    await waitDocTitle('Historial');
+    await waitFor(`document.querySelector('main .empty') !== null`, 4000);
+    await check('Historial vacío');
+
+    await load('default');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Full body en casa')`, 5000);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Rutina');
+    await clickText('Actualizar rutina');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Rutina nueva de prueba')`, 5000);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Rutina borrador');
+    await clickText('Conservar actual');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Full body en casa')`, 4000);
+    await goBackHoy();
+
+    // ---------- Rutina sin peso para cardio y movilidad (S22) ----------
+    await load('rutina-sin-peso');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await clickSelector('#routine-tab-0');
+    await waitFor(`document.querySelectorAll('main .xcard:not(.xend)').length >= 5`, 4000);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Rutina sin peso');
+    const routineRows = await evaluate(
+      `(() => Array.from(document.querySelectorAll('main .xcard:not(.xend)')).map((row) => ({
+        name: row.querySelector('.xtitle h3')?.textContent.trim() || '',
+        dose: row.querySelector('.xdose b')?.textContent.trim() || '',
+        rest: row.querySelector('.xdose .rest')?.textContent.trim() || '',
+        aria: row.getAttribute('aria-label') || '',
+        text: row.textContent.replace(/\\s+/g, ' ').trim(),
+        inputs: Array.from(row.querySelectorAll('input')).map((i) => i.getAttribute('aria-label') || ''),
+        chips: row.querySelectorAll('.setchips button').length,
+      })))()`,
+    );
+    const loadCount = await evaluate(`document.querySelectorAll('main .load').length`);
+    const sinPesoIssues = [];
+    const findRow = (prefix) => routineRows.find((row) => row.name.startsWith(prefix));
+    const bike = findRow('Bicicleta');
+    const treadmill = findRow('Caminadora');
+    const stretch = findRow('Estiramiento');
+    const bridge = findRow('Puente');
+    const press = findRow('Press banca');
+    for (const [label, row] of [['Bicicleta', bike], ['Caminadora', treadmill], ['Estiramiento', stretch], ['Puente', bridge]]) {
+      if (!row) {
+        sinPesoIssues.push(`falta fila ${label}`);
+        continue;
+      }
+      if (row.inputs.length !== 0) sinPesoIssues.push(`${label} muestra campo: ${JSON.stringify(row.inputs)}`);
+      if (/kg|peso|kilo/i.test(`${row.aria} ${row.text}`)) {
+        sinPesoIssues.push(`${label} menciona peso en texto/aria: ${JSON.stringify(row)}`);
+      }
+      if (row.chips < 1) sinPesoIssues.push(`${label} sin marcas de hecho`);
+    }
+    if (bike && bike.dose !== '45 min') sinPesoIssues.push(`Bicicleta dosis inesperada: ${bike.dose}`);
+    if (treadmill && treadmill.dose !== '15 min') sinPesoIssues.push(`Caminadora dosis inesperada: ${treadmill.dose}`);
+    for (const [label, row] of [['Bicicleta', bike], ['Caminadora', treadmill], ['Estiramiento', stretch]]) {
+      if (row && row.rest) sinPesoIssues.push(`${label} muestra descanso: ${row.rest}`);
+    }
+    if (!press) {
+      sinPesoIssues.push('falta fila Press banca');
+    } else {
+      if (press.inputs.length !== 1 || !press.inputs[0].includes('Peso en kilos de Press banca')) {
+        sinPesoIssues.push(`Press banca sin campo kg esperado: ${JSON.stringify(press)}`);
+      }
+      if (press.dose !== '4 × 10') sinPesoIssues.push(`Press banca dosis inesperada: ${press.dose}`);
+    }
+    if (loadCount !== 1) sinPesoIssues.push(`campos de kg en pantalla: ${loadCount} (esperaba 1)`);
+    if (sinPesoIssues.length) {
+      failures.push({ name: 'Rutina sin peso cardio/movilidad', issues: sinPesoIssues });
+      console.log(`FAIL Rutina sin peso cardio/movilidad\n     - ${sinPesoIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Rutina sin peso cardio/movilidad  cardio, estiramiento y peso corporal sin kg; 45 min con unidad; fuerza conserva kg');
+    }
+    await goBackHoy();
+
+    // ---------- S28: rutina en tarjetas, carrusel, imágenes y resolución ----------
+    await load('default');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Full body en casa')`, 5000);
+    await clickSelector('#routine-tab-0');
+    await waitFor(`document.querySelectorAll('main .xtrack .xcard').length === 4`, 4000);
+    await waitFor(`document.querySelectorAll('main .xframe img').length >= 4`, 5000);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    const carouselInitial = await evaluate(`(() => {
+      const track = document.querySelector('main .xtrack');
+      const cards = Array.from(document.querySelectorAll('main .xtrack .xcard'));
+      const count = document.querySelector('main .xcount');
+      const prev = document.querySelector('main .xnav:not(.next)');
+      const next = document.querySelector('main .xnav.next');
+      const firstChips = document.querySelector('main .xtrack .xcard .setchips');
+      const r = firstChips ? firstChips.getBoundingClientRect() : null;
+      return {
+        slides: cards.length,
+        counter: (count?.textContent || '').replace(/\\s+/g, ' ').trim(),
+        counterRole: count?.getAttribute('role') || '',
+        counterLive: count?.getAttribute('aria-live') || '',
+        dots: count?.querySelectorAll('.xdots span').length || 0,
+        dotOn: count?.querySelectorAll('.xdots span.on').length || 0,
+        prevDisabled: !!prev?.disabled,
+        nextDisabled: !!next?.disabled,
+        labels: cards.map((c) => c.getAttribute('aria-label') || ''),
+        trackRole: track?.getAttribute('role') || '',
+        trackLabel: track?.getAttribute('aria-label') || '',
+        trackDesc: track?.getAttribute('aria-roledescription') || '',
+        trackTabindex: track?.getAttribute('tabindex') || '',
+        imgAlts: Array.from(document.querySelectorAll('main .xframe img')).map((i) => i.getAttribute('alt') || ''),
+        card2Imgs: cards[2]?.querySelectorAll('.xframe img').length || 0,
+        card2Frames: Array.from(cards[2]?.querySelectorAll('.xframe') || []).map((f) => f.textContent.trim()),
+        imageCalls: (window.__exerciseImageCalls || []).map((c) => c.reference_id + ':' + c.frame),
+        resolveCalls: window.__resolveRoutineCalls || 0,
+        scrollY: window.scrollY,
+        chipTop: r ? Math.round(r.top) : null,
+        chipBottom: r ? Math.round(r.bottom) : null,
+        innerHeight: window.innerHeight,
+      };
+    })()`);
+    const carouselIssues = [];
+    const expectLabels = [
+      'Ejercicio 1 de 4: Press banca',
+      'Ejercicio 2 de 4: Press militar',
+      'Ejercicio 3 de 4: Plancha',
+      'Final: progresión y ajustes',
+    ];
+    const expectCalls = ['press-banca:0', 'press-banca:1', 'press-militar:0', 'press-militar:1'];
+    const expectAlts = [
+      'Referencia: Press banca, inicio',
+      'Referencia: Press banca, final',
+      'Referencia: Press militar, inicio',
+      'Referencia: Press militar, final',
+    ];
+    if (carouselInitial.slides !== 4) carouselIssues.push(`tarjetas: ${carouselInitial.slides}`);
+    if (carouselInitial.counter !== '1 de 4') carouselIssues.push(`contador inicial: ${carouselInitial.counter}`);
+    if (carouselInitial.counterRole !== 'status' || carouselInitial.counterLive !== 'polite') carouselIssues.push(`contador sin role=status/aria-live: ${carouselInitial.counterRole}/${carouselInitial.counterLive}`);
+    if (carouselInitial.dots !== 4 || carouselInitial.dotOn !== 1) carouselIssues.push(`puntos: ${carouselInitial.dots}/${carouselInitial.dotOn}`);
+    if (!carouselInitial.prevDisabled || carouselInitial.nextDisabled) carouselIssues.push(`botones iniciales: prev=${carouselInitial.prevDisabled} next=${carouselInitial.nextDisabled}`);
+    if (JSON.stringify(carouselInitial.labels) !== JSON.stringify(expectLabels)) carouselIssues.push(`aria de tarjetas: ${JSON.stringify(carouselInitial.labels)}`);
+    if (carouselInitial.trackRole !== 'region' || carouselInitial.trackLabel !== 'Ejercicios del día 1' || carouselInitial.trackDesc !== 'carrusel' || carouselInitial.trackTabindex !== '0') {
+      carouselIssues.push(`pista: role=${carouselInitial.trackRole} label=${carouselInitial.trackLabel} desc=${carouselInitial.trackDesc} tabindex=${carouselInitial.trackTabindex}`);
+    }
+    const altSorted = [...carouselInitial.imgAlts].sort();
+    if (JSON.stringify(altSorted) !== JSON.stringify([...expectAlts].sort())) carouselIssues.push(`alt de imágenes: ${JSON.stringify(carouselInitial.imgAlts)}`);
+    if (carouselInitial.card2Imgs !== 0) carouselIssues.push(`tarjeta no adyacente cargó ${carouselInitial.card2Imgs} imágenes`);
+    if (!carouselInitial.card2Frames.includes('Inicio') || !carouselInitial.card2Frames.includes('Final')) carouselIssues.push(`marcador no adyacente: ${JSON.stringify(carouselInitial.card2Frames)}`);
+    const callSorted = [...carouselInitial.imageCalls].sort();
+    if (JSON.stringify(callSorted) !== JSON.stringify([...expectCalls].sort())) carouselIssues.push(`llamadas de imagen iniciales: ${JSON.stringify(carouselInitial.imageCalls)}`);
+    if (carouselInitial.resolveCalls !== 0) carouselIssues.push(`resolución inesperada con refs: ${carouselInitial.resolveCalls}`);
+    if (!rootFont) {
+      if (carouselInitial.scrollY !== 0) carouselIssues.push(`página desplazada al abrir: scrollY=${carouselInitial.scrollY}`);
+      if (carouselInitial.chipTop === null || carouselInitial.chipTop < 0 || carouselInitial.chipBottom > carouselInitial.innerHeight) {
+        carouselIssues.push(`marcas de la primera tarjeta fuera del primer pliegue: ${carouselInitial.chipTop}-${carouselInitial.chipBottom} de ${carouselInitial.innerHeight}`);
+      }
+    }
+    if (carouselIssues.length) {
+      failures.push({ name: 'Rutina tarjetas', issues: carouselIssues });
+      console.log(`FAIL Rutina tarjetas\n     - ${carouselIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Rutina tarjetas  carrusel, contador, puntos, aria, imágenes adyacentes y primer pliegue');
+    }
+    await check('Rutina tarjetas');
+
+    // Navegación con botones y sincronía del scroll.
+    await clickSelector('main .xnav.next');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '2 de 4'`, 2000);
+    await waitFor(`(() => { const t = document.querySelector('main .xtrack'); return Math.abs(t.scrollLeft - t.clientWidth) < 2; })()`, 2000);
+    const afterNext = await evaluate(`(() => {
+      const prev = document.querySelector('main .xnav:not(.next)');
+      const next = document.querySelector('main .xnav.next');
+      return { prev: !!prev?.disabled, next: !!next?.disabled, nextCalls: (window.__exerciseImageCalls || []).map((c) => c.reference_id + ':' + c.frame) };
+    })()`);
+    const navIssues = [];
+    if (afterNext.prev || afterNext.next) navIssues.push(`botones en 2: prev=${afterNext.prev} next=${afterNext.next}`);
+    if (!afterNext.nextCalls.includes('press-banca:0') || afterNext.nextCalls.filter((c) => c.startsWith('press-banca:')).length !== 2) navIssues.push(`recargó una referencia ya cargada: ${JSON.stringify(afterNext.nextCalls)}`);
+    await clickSelector('main .xnav.next');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '3 de 4'`, 2000);
+    await clickSelector('main .xnav.next');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '4 de 4'`, 2000);
+    await waitFor(`(() => { const t = document.querySelector('main .xtrack'); return Math.abs(t.scrollLeft - 3 * t.clientWidth) < 2; })()`, 2000);
+    const atEnd = await evaluate(`(() => {
+      const prev = document.querySelector('main .xnav:not(.next)');
+      const next = document.querySelector('main .xnav.next');
+      const track = document.querySelector('main .xtrack');
+      const cards = Array.from(document.querySelectorAll('main .xtrack .xcard'));
+      return { prev: !!prev?.disabled, next: !!next?.disabled, counter: (document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim(), finalText: cards[cards.length - 1]?.textContent.replace(/\\s+/g, ' ').trim() || '', track: track?.scrollLeft || 0 };
+    })()`);
+    if (atEnd.prev || !atEnd.next || atEnd.counter !== '4 de 4') navIssues.push(`final: prev=${atEnd.prev} next=${atEnd.next} counter=${atEnd.counter}`);
+    if (!atEnd.finalText.includes('Progresión') || !atEnd.finalText.includes('Notas') || !atEnd.finalText.includes('Actualizar rutina')) navIssues.push(`tarjeta final incompleta: ${atEnd.finalText}`);
+
+    // Teclado en la pista: Home/End/flechas.
+    await evaluate(`document.querySelector('main .xtrack').focus(); true`);
+    const pressKey = async (key) => evaluate(`(() => { document.querySelector('main .xtrack').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true })); return true; })()`);
+    const counterNow = () => evaluate(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim()`);
+    await pressKey('Home');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '1 de 4'`, 2000);
+    await waitFor(`(() => { const t = document.querySelector('main .xtrack'); return Math.abs(t.scrollLeft) < 2; })()`, 2000);
+    await pressKey('End');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '4 de 4'`, 2000);
+    await pressKey('ArrowLeft');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '3 de 4'`, 2000);
+    await pressKey('ArrowRight');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '4 de 4'`, 2000);
+    const keyCounter = await counterNow();
+    if (keyCounter !== '4 de 4') navIssues.push(`teclado terminó en ${keyCounter}`);
+    if (navIssues.length) {
+      failures.push({ name: 'Rutina carrusel navegación', issues: navIssues });
+      console.log(`FAIL Rutina carrusel navegación\n     - ${navIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Rutina carrusel navegación  botones, puntos, teclado y sincronía del scroll');
+    }
+
+    // Cambio de día y regeneración vuelven a la tarjeta 1.
+    await clickSelector('#routine-tab-1');
+    await waitFor(`document.querySelectorAll('main .xtrack .xcard').length === 2`, 3000);
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '1 de 2'`, 2000);
+    const dayTwo = await evaluate(`(() => {
+      const t = document.querySelector('main .xtrack');
+      const first = document.querySelector('main .xtrack .xcard');
+      return { counter: (document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim(), scrollLeft: t?.scrollLeft || 0, label: first?.getAttribute('aria-label') || '' };
+    })()`);
+    const dayIssues = [];
+    if (dayTwo.counter !== '1 de 2' || Math.abs(dayTwo.scrollLeft) > 2) dayIssues.push(`cambio de día no reinició: ${JSON.stringify(dayTwo)}`);
+    if (dayTwo.label !== 'Ejercicio 1 de 2: Sentadilla') dayIssues.push(`aria de día 2: ${dayTwo.label}`);
+    await clickSelector('#routine-tab-0');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '1 de 4'`, 3000);
+    // Regenerar y conservar la actual: vuelve a tarjeta 1.
+    await clickSelector('main .xnav.next');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '2 de 4'`, 2000);
+    await clickText('Actualizar rutina');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Rutina nueva de prueba')`, 5000);
+    await clickText('Conservar actual');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Full body en casa')`, 5000);
+    await clickSelector('#routine-tab-0');
+    await waitFor(`(document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim() === '1 de 4'`, 3000);
+    const afterRegen = await evaluate(`(() => { const t = document.querySelector('main .xtrack'); return { counter: (document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim(), scrollLeft: t?.scrollLeft || 0 }; })()`);
+    if (afterRegen.counter !== '1 de 4' || Math.abs(afterRegen.scrollLeft) > 2) dayIssues.push(`regenerar no reinició: ${JSON.stringify(afterRegen)}`);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    if (dayIssues.length) {
+      failures.push({ name: 'Rutina carrusel reinicio', issues: dayIssues });
+      console.log(`FAIL Rutina carrusel reinicio\n     - ${dayIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Rutina carrusel reinicio  día y regeneración vuelven a la tarjeta 1');
+    }
+    await goBackHoy();
+
+    // Imágenes sin conexión: marcador de posición, tarjeta usable.
+    await load('rutina-imagenes-offline');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await clickSelector('#routine-tab-0');
+    await waitFor(`document.querySelectorAll('main .xtrack .xcard').length === 4`, 4000);
+    await sleep(150);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Rutina imágenes sin conexión');
+    const offlineImages = await evaluate(`(() => {
+      const card = document.querySelector('main .xtrack .xcard');
+      const frames = Array.from(card?.querySelectorAll('.xframe') || []);
+      return {
+        imgs: document.querySelectorAll('main .xframe img').length,
+        labels: frames.map((f) => f.textContent.trim()),
+        svgs: frames.filter((f) => !!f.querySelector('svg')).length,
+        chips: card?.querySelectorAll('.setchips button').length || 0,
+        calls: (window.__exerciseImageCalls || []).length,
+        counter: (document.querySelector('main .xcount')?.textContent || '').replace(/\\s+/g, ' ').trim(),
+      };
+    })()`);
+    const offlineIssues = [];
+    if (offlineImages.imgs !== 0) offlineIssues.push(`imágenes cargadas sin red: ${offlineImages.imgs}`);
+    if (offlineImages.svgs !== 2 || !offlineImages.labels.includes('Inicio') || !offlineImages.labels.includes('Final')) offlineIssues.push(`marcador inesperado: ${JSON.stringify(offlineImages)}`);
+    if (offlineImages.chips !== 4 || offlineImages.counter !== '1 de 4') offlineIssues.push(`tarjeta bloqueada: ${JSON.stringify(offlineImages)}`);
+    if (offlineIssues.length) {
+      failures.push({ name: 'Rutina imágenes marcador', issues: offlineIssues });
+      console.log(`FAIL Rutina imágenes marcador\n     - ${offlineIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Rutina imágenes marcador  sin red muestra icono y etiquetas, tarjeta usable');
+    }
+    await goBackHoy();
+
+    // Resolución de referencias: una llamada, refresca la rutina y carga imágenes.
+    await load('rutina-sin-refs');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await clickSelector('#routine-tab-0');
+    await waitFor(`document.querySelectorAll('main .xtrack .xcard').length === 4`, 4000);
+    await waitFor(`(window.__resolveRoutineCalls || 0) === 1`, 3000);
+    await waitFor(`document.querySelectorAll('main .xframe img').length >= 4`, 5000);
+    await sleep(150);
+    const resolvedRoutine = await evaluate(`({
+      resolveCalls: window.__resolveRoutineCalls || 0,
+      imgs: document.querySelectorAll('main .xframe img').length,
+      imageCalls: (window.__exerciseImageCalls || []).map((c) => c.reference_id + ':' + c.frame),
+    })`);
+    const resolveIssues = [];
+    if (resolvedRoutine.resolveCalls !== 1) resolveIssues.push(`llamadas de resolución: ${resolvedRoutine.resolveCalls}`);
+    if (resolvedRoutine.imgs < 4 || !resolvedRoutine.imageCalls.some((c) => c.startsWith('resolved-'))) resolveIssues.push(`no refrescó ni cargó imágenes: ${JSON.stringify(resolvedRoutine)}`);
+    if (resolveIssues.length) {
+      failures.push({ name: 'Rutina resolución de referencias', issues: resolveIssues });
+      console.log(`FAIL Rutina resolución de referencias\n     - ${resolveIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Rutina resolución de referencias  una sola llamada, refresca y carga imágenes');
+    }
+    await goBackHoy();
+
+    // Resolución fallida: silenciosa, una sola llamada, rutina usable.
+    await load('rutina-resolve-fail');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await clickSelector('#routine-tab-0');
+    await waitFor(`document.querySelectorAll('main .xtrack .xcard').length === 4`, 4000);
+    await sleep(250);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Rutina resolución fallida');
+    const failedResolve = await evaluate(`({
+      resolveCalls: window.__resolveRoutineCalls || 0,
+      imgs: document.querySelectorAll('main .xframe img').length,
+      placeholders: document.querySelectorAll('main .xframe svg').length,
+      cards: document.querySelectorAll('main .xtrack .xcard').length,
+      alerts: Array.from(document.querySelectorAll('main [role="alert"]')).map((a) => a.textContent.trim()),
+    })`);
+    const failedResolveIssues = [];
+    if (failedResolve.resolveCalls !== 1) failedResolveIssues.push(`llamadas de resolución fallida: ${failedResolve.resolveCalls}`);
+    if (failedResolve.imgs !== 0 || failedResolve.placeholders < 6 || failedResolve.cards !== 4) failedResolveIssues.push(`rutina tras fallo inesperada: ${JSON.stringify(failedResolve)}`);
+    if (failedResolve.alerts.length) failedResolveIssues.push(`error visible inesperado: ${JSON.stringify(failedResolve.alerts)}`);
+    if (failedResolveIssues.length) {
+      failures.push({ name: 'Rutina resolución fallida silenciosa', issues: failedResolveIssues });
+      console.log(`FAIL Rutina resolución fallida silenciosa\n     - ${failedResolveIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Rutina resolución fallida silenciosa  una llamada, sin error visible, marcadores');
+    }
+    await goBackHoy();
+
+    // ---------- Texto, Analizando, Revisa y guarda ----------
+    await load('analyze-ok');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Escribir comida"]');
+    await waitH1('Nueva comida');
+    await check('Texto');
+    await fill('#meal-text', 'Batido de frutos rojos con yogur griego');
+    await clickText('Estimar comida');
+    const sawAnalyzing = await waitFor(
+      `!!Array.from(document.querySelectorAll('main .status h2')).find((h) => h.textContent.includes('Identificando alimentos'))`,
+      1200,
+    );
+    if (!sawAnalyzing) throw new Error('No se vio la pantalla Analizando');
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Analizando');
+    await waitH1('Revisa y guarda', 7000);
+    await check('Revisa y guarda');
+    const sourceChips = await evaluate(
+      `Array.from(document.querySelectorAll('main .source-chip')).map((c) => c.textContent.trim())`,
+    );
+    if (!sourceChips.includes('Investigado') || !sourceChips.includes('Estimado')) {
+      failures.push({ name: 'Revisa marcas de fuente', issues: [`chips=${JSON.stringify(sourceChips)}`] });
+      console.log(`FAIL Revisa marcas de fuente\n     - chips=${JSON.stringify(sourceChips)}`);
+    } else {
+      console.log(`OK   Revisa marcas de fuente  ${sourceChips.join(', ')}`);
+    }
+    await clickSelector('main .source-details summary');
+    const sourceTitleShown = await waitFor(
+      `(() => {
+        const d = document.querySelector('main .source-details');
+        return !!d && d.open && (d.querySelector('.source-title')?.textContent || '').includes('Tabla nutricional');
+      })()`,
+      2000,
+    );
+    if (!sourceTitleShown) {
+      failures.push({ name: 'Revisa fuente título', issues: ['el toque en Investigado no mostró el título'] });
+      console.log('FAIL Revisa fuente título\n     - no se mostró el título de la fuente');
+    } else {
+      console.log('OK   Revisa fuente título  "Tabla nutricional"');
+    }
+    await clickSelector('main .source-details summary');
+    const firstGrams = `main .item input`;
+    await fill(firstGrams, '200');
+    await sleep(120);
+    const changedLabel = await evaluate(
+      `document.querySelector('main .item')?.getAttribute('aria-label') || ''`,
+    );
+    if (!changedLabel.includes('modificado sin guardar')) {
+      failures.push({
+        name: 'Revisa cambio sin guardar',
+        issues: [`falta descripción de modificado: ${changedLabel}`],
+      });
+      console.log(`FAIL Revisa cambio sin guardar\n     - falta descripción de modificado: ${changedLabel}`);
+    } else {
+      console.log(`OK   Revisa cambio sin guardar  "${changedLabel}"`);
+    }
+    await check('Revisa y guarda modificado');
+    await clickText('Guardar comida');
+    await waitH1('Hoy');
+    const announced = await waitFor(
+      `document.querySelector('#live-region')?.textContent.includes('Comida guardada')`,
+      2000,
+    );
+    if (!announced) {
+      failures.push({ name: 'Anuncio guardado', issues: ['no se anunció Comida guardada'] });
+      console.log('FAIL Anuncio guardado\n     - no se anunció Comida guardada');
+    } else {
+      console.log('OK   Anuncio guardado  "Comida guardada"');
+    }
+
+    // ---------- Revisa y guarda con unidad mixta (agua ml, arroz g) ----------
+    await load('analyze-mixed');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Escribir comida"]');
+    await waitH1('Nueva comida');
+    await fill('#meal-text', 'Agua y arroz');
+    await clickText('Estimar comida');
+    await waitH1('Revisa y guarda', 7000);
+    const mixedRows = await evaluate(
+      `(() => Array.from(document.querySelectorAll('main .item')).map((el) => {
+        const input = el.querySelector('input');
+        const suffix = el.querySelector('.grams > span:last-child')?.textContent.trim() || '';
+        return {
+          text: el.textContent.replace(/\\s+/g, ' ').trim(),
+          aria: el.getAttribute('aria-label') || '',
+          inputAria: input?.getAttribute('aria-label') || '',
+          suffix,
+          html: el.innerHTML,
+        };
+      }))()`,
+    );
+    const waterRow = mixedRows.find((r) => r.text.includes('Agua'));
+    const riceRow = mixedRows.find((r) => r.text.includes('Arroz'));
+    const mixedIssues = [];
+    if (!waterRow) mixedIssues.push('no encontré la fila de Agua');
+    if (!riceRow) mixedIssues.push('no encontré la fila de Arroz');
+    if (waterRow) {
+      if (waterRow.suffix !== 'ml') mixedIssues.push(`sufijo de agua: ${JSON.stringify(waterRow.suffix)}`);
+      if (!waterRow.inputAria.startsWith('Mililitros de Agua')) {
+        mixedIssues.push(`aria-label input agua: ${waterRow.inputAria}`);
+      }
+      if (!/mililitros/i.test(waterRow.aria)) mixedIssues.push(`aria-label fila agua: ${waterRow.aria}`);
+      if (/gramos/i.test(waterRow.text + waterRow.aria + waterRow.inputAria + waterRow.html)) {
+        mixedIssues.push(`la fila de agua todavía dice Gramos: ${waterRow.text}`);
+      }
+    }
+    if (riceRow) {
+      if (riceRow.suffix !== 'g') mixedIssues.push(`sufijo de arroz: ${JSON.stringify(riceRow.suffix)}`);
+      if (riceRow.inputAria !== 'Gramos de Arroz') {
+        mixedIssues.push(`aria-label input arroz: ${riceRow.inputAria}`);
+      }
+      if (!/gramos/i.test(riceRow.aria)) mixedIssues.push(`aria-label fila arroz: ${riceRow.aria}`);
+    }
+    if (mixedIssues.length) {
+      failures.push({ name: 'Revisa unidad mixta', issues: mixedIssues });
+      console.log(`FAIL Revisa unidad mixta\n     - ${mixedIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Revisa unidad mixta  agua=ml arroz=g');
+    }
+
+    // ---------- S25: investigación web apagada = comportamiento anterior ----------
+    await load('research-off');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Escribir comida"]');
+    await waitH1('Nueva comida');
+    await fill('#meal-text', 'Arroz con pollo');
+    await clickText('Estimar comida');
+    await waitH1('Revisa y guarda', 7000);
+    await check('Revisa sin investigación web');
+    const legacyChips = await evaluate(`document.querySelectorAll('main .source-chip').length`);
+    if (legacyChips !== 0) {
+      failures.push({ name: 'Revisa sin investigación web', issues: [`chips=${legacyChips}`] });
+      console.log(`FAIL Revisa sin investigación web\n     - aparecieron ${legacyChips} marcas`);
+    } else {
+      console.log('OK   Revisa sin investigación web  sin marcas de fuente');
+    }
+
+    // ---------- Detalle de comida guardada con un alimento en ml ----------
+    await load('detail-ml');
+    await waitH1('Hoy');
+    await clickSelector('.line');
+    await waitDocTitle('Detalle de la comida');
+    const detailRows = await evaluate(
+      `(() => Array.from(document.querySelectorAll('main .item')).map((el) => ({
+        text: el.textContent.replace(/\\s+/g, ' ').trim(),
+        aria: el.getAttribute('aria-label') || '',
+      })))()`,
+    );
+    const detailWater = detailRows.find((r) => r.text.includes('Agua'));
+    const detailRice = detailRows.find((r) => r.text.includes('Arroz'));
+    const detailIssues = [];
+    if (!detailWater) detailIssues.push('no encontré la fila de Agua');
+    if (!detailRice) detailIssues.push('no encontré la fila de Arroz');
+    if (detailWater) {
+      if (!detailWater.text.includes('250 ml')) detailIssues.push(`fila agua sin 250 ml: ${detailWater.text}`);
+      if (!/mililitros/i.test(detailWater.aria)) detailIssues.push(`aria-label detalle agua: ${detailWater.aria}`);
+      if (/gramos/i.test(detailWater.text + detailWater.aria)) {
+        detailIssues.push(`el detalle del agua todavía dice Gramos: ${detailWater.text}`);
+      }
+    }
+    if (detailRice && !detailRice.text.includes('300 g')) {
+      detailIssues.push(`fila arroz sin 300 g: ${detailRice.text}`);
+    }
+    if (detailIssues.length) {
+      failures.push({ name: 'Detalle unidad ml', issues: detailIssues });
+      console.log(`FAIL Detalle unidad ml\n     - ${detailIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Detalle unidad ml  agua=250 ml arroz=300 g');
+    }
+    // ---------- S26: visor de foto a pantalla completa ----------
+    await clickSelector('.photo-open');
+    const viewerOpened = await waitFor(
+      `document.title.includes('Foto de la comida') && !!document.querySelector('main[data-viewer="true"] h1')`,
+      4000,
+    );
+    if (!viewerOpened) throw new Error('No se abrió el visor de foto');
+    await sleep(120);
+    const viewerInit = await evaluate(
+      `(() => {
+        const btns = Array.from(document.querySelectorAll('main .viewer-actions button'));
+        const active = document.activeElement;
+        return {
+          labels: btns.map((b) => (b.textContent || '').replace(/\\s+/g, ' ').trim()),
+          focused: active ? (active.textContent || '').replace(/\\s+/g, ' ').trim() : '',
+          inMain: !!(active && active.closest('main[data-viewer="true"]')),
+        };
+      })()`,
+    );
+    const viewerIssues = [];
+    if (JSON.stringify(viewerInit.labels) !== JSON.stringify(['Guardar en la galería', 'Compartir', 'Cerrar'])) {
+      viewerIssues.push(`botones del visor: ${JSON.stringify(viewerInit.labels)}`);
+    }
+    if (viewerInit.focused !== 'Cerrar' || !viewerInit.inMain) {
+      viewerIssues.push(`foco inicial del visor: ${JSON.stringify(viewerInit.focused)}`);
+    }
+    if (viewerIssues.length) {
+      failures.push({ name: 'Visor foto', issues: viewerIssues });
+      console.log(`FAIL Visor foto\n     - ${viewerIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Visor foto  botones y foco inicial en Cerrar');
+    }
+    await check('Foto visor');
+    const trapSeq = await evaluate(
+      `(() => {
+        const press = (key, shift) => {
+          const target = document.activeElement || document.body;
+          target.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey: !!shift, bubbles: true, cancelable: true }));
+        };
+        const label = () => (document.activeElement?.textContent || '').replace(/\\s+/g, ' ').trim();
+        const seq = [];
+        press('Tab', false); seq.push(label());
+        press('Tab', false); seq.push(label());
+        press('Tab', false); seq.push(label());
+        press('Tab', true); seq.push(label());
+        return seq;
+      })()`,
+    );
+    if (JSON.stringify(trapSeq) !== JSON.stringify(['Guardar en la galería', 'Compartir', 'Cerrar', 'Compartir'])) {
+      failures.push({ name: 'Visor foco atrapado', issues: [`secuencia de Tab: ${JSON.stringify(trapSeq)}`] });
+      console.log(`FAIL Visor foco atrapado\n     - secuencia de Tab: ${JSON.stringify(trapSeq)}`);
+    } else {
+      console.log('OK   Visor foco atrapado  Tab cicla entre los tres botones');
+    }
+    await clickText('Guardar en la galería');
+    const photoSaved = await waitFor(
+      `(document.querySelector('#live-region')?.textContent || '').includes('Foto guardada') && Array.from(document.querySelectorAll('main [role="status"]')).some((e) => e.textContent.includes('Foto guardada'))`,
+      2500,
+    );
+    if (!photoSaved) {
+      failures.push({ name: 'Visor guardar foto', issues: ['no se confirmó Foto guardada'] });
+      console.log('FAIL Visor guardar foto\n     - no se confirmó Foto guardada');
+    } else {
+      console.log('OK   Visor guardar foto  "Foto guardada"');
+    }
+    await clickText('Compartir');
+    const shared = await waitFor(
+      `window.__photoCalls && window.__photoCalls.save >= 1 && window.__photoCalls.share >= 1`,
+      2000,
+    );
+    if (!shared) {
+      failures.push({ name: 'Visor compartir foto', issues: ['no se invocó share_photo'] });
+      console.log('FAIL Visor compartir foto\n     - no se invocó share_photo');
+    } else {
+      console.log('OK   Visor compartir foto  share_photo invocado');
+    }
+    await evaluate(
+      `(() => {
+        const target = document.activeElement || document.body;
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return true;
+      })()`,
+    );
+    await waitDocTitle('Detalle de la comida');
+    await clickSelector('.photo-open');
+    await waitFor(
+      `document.title.includes('Foto de la comida') && !!document.querySelector('main[data-viewer="true"] h1')`,
+      4000,
+    );
+    await sleep(100);
+    await browserBack();
+    await waitDocTitle('Detalle de la comida');
+    await clickText('Volver');
+    await waitH1('Hoy');
+
+    // ---------- Errores de análisis ----------
+    for (const [scenario, name, expected] of [
+      ['analyze-network', 'Error sin red', 'Sin conexión'],
+      ['analyze-api', 'Error API', 'Gemini rechazó la clave'],
+      ['analyze-bad', 'Error ilegible', 'No pude leer la respuesta'],
+    ]) {
+      await load(scenario);
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Una manzana');
+      await clickText('Estimar comida');
+      await waitFor(
+        `!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes(${JSON.stringify(expected)}))`,
+        5000,
+      );
+      await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+      await check(name);
+    }
+
+    // ---------- Escanear, Buscando, Producto con nombre largo y foto ----------
+    await load('product-long');
+    await waitH1('Hoy');
+    await openTodayBarcode();
+    await check('Escanear');
+    await clickText('Número');
+    await waitH1('Número del código');
+    await check('Código manual');
+    await fill('#bc', '7702004003508');
+    await clickText('Buscar producto');
+    const sawSearching = await waitFor(
+      `document.querySelector('main h1')?.textContent.includes('Buscando producto')`,
+      1200,
+    );
+    if (!sawSearching) throw new Error('No se vio la pantalla Buscando');
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Buscando');
+    await waitDocTitle('Producto', 6000);
+    const longH1 = await waitFor(
+      `(document.querySelector('main h1')?.textContent || '').length > 80`,
+      4000,
+    );
+    if (!longH1) throw new Error('El producto largo no mostró su nombre completo en h1');
+    await check('Producto nombre largo');
+    const productH1 = await evaluate(`document.querySelector('main h1')?.textContent || ''`);
+    if (productH1.includes('…') || productH1.trim().length < 100) {
+      failures.push({ name: 'Producto nombre completo', issues: [`h1 truncado: ${productH1}`] });
+      console.log(`FAIL Producto nombre completo\n     - h1 truncado: ${productH1}`);
+    } else {
+      console.log(`OK   Producto nombre completo (${productH1.trim().length} caracteres)`);
+    }
+
+    // ---------- Producto sin datos, Etiqueta, Manual ----------
+    await load('product-missing');
+    await waitH1('Hoy');
+    await openTodayBarcode();
+    await goManualCodeAndSearch('7702004003508');
+    await waitDocTitle('Producto', 6000);
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Producto')`, 3000);
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+    await check('Producto sin datos');
+    await setFile('input[aria-label="Elegir foto de la etiqueta nutricional"]');
+    await waitH1('Leyendo etiqueta', 5000);
+    await check('Etiqueta');
+    await waitH1('Datos del producto', 5000);
+    await check('Manual');
+    await clickText('Mililitros (ml)');
+    await sleep(80);
+    const manualMl = await evaluate(
+      `(() => {
+        const btns = Array.from(document.querySelectorAll('.seg[aria-labelledby="mu-label"] button'));
+        const gBtn = btns.find((b) => b.textContent.trim() === 'Gramos (g)');
+        const mlBtn = btns.find((b) => b.textContent.trim() === 'Mililitros (ml)');
+        const kcal = document.querySelector('#pk');
+        const serving = document.querySelector('#pp');
+        const help = document.querySelector('#mu-help');
+        const label = document.querySelector('label[for="pk"]');
+        return {
+          gPressed: gBtn?.getAttribute('aria-pressed') || '',
+          mlPressed: mlBtn?.getAttribute('aria-pressed') || '',
+          kcalLabel: label?.textContent || '',
+          kcalAria: kcal?.getAttribute('aria-label') || '',
+          servingSuffix: serving?.parentElement?.querySelector('.suffix')?.textContent || '',
+          help: help?.textContent || '',
+          saysPor100g: /Calorías por 100 g/.test(document.querySelector('main')?.textContent || ''),
+        };
+      })()`,
+    );
+    const manualIssues = [];
+    if (manualMl.mlPressed !== 'true' || manualMl.gPressed !== 'false') {
+      manualIssues.push(`aria-pressed g/ml: ${manualMl.gPressed}/${manualMl.mlPressed}`);
+    }
+    if (manualMl.kcalLabel !== 'Calorías por 100 ml' || manualMl.kcalAria !== 'Calorías por 100 ml') {
+      manualIssues.push(`etiqueta kcal: ${manualMl.kcalLabel} / ${manualMl.kcalAria}`);
+    }
+    if (manualMl.servingSuffix !== 'ml') manualIssues.push(`sufijo porción: ${JSON.stringify(manualMl.servingSuffix)}`);
+    if (!manualMl.help.includes('Elige ml para bebidas y líquidos.')) {
+      manualIssues.push(`ayuda Medida: ${manualMl.help}`);
+    }
+    if (manualMl.saysPor100g) manualIssues.push('el formulario todavía muestra Calorías por 100 g');
+    if (manualIssues.length) {
+      failures.push({ name: 'Manual unidad ml', issues: manualIssues });
+      console.log(`FAIL Manual unidad ml\n     - ${manualIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Manual unidad ml  selector + etiquetas por 100 ml');
+    }
+    await check('Manual ml');
+    await fill('#pn', 'Jugo de naranja');
+    await fill('#pk', '45');
+    await fill('#pp', '250');
+    await clickText('Guardar y usar');
+    await waitH1('Jugo de naranja', 6000);
+    const savedManual = await evaluate(
+      `(() => ({
+        per100: document.querySelector('main .per100')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        inputAria: document.querySelector('.grams-row input')?.getAttribute('aria-label') || '',
+        suffix: document.querySelector('.grams-row .grams > span:last-child')?.textContent.trim() || '',
+      }))()`,
+    );
+    const savedManualIssues = [];
+    if (!savedManual.per100.includes('por 100 ml')) savedManualIssues.push(`per100: ${savedManual.per100}`);
+    if (savedManual.per100.includes('por 100 g')) savedManualIssues.push(`per100 todavía g: ${savedManual.per100}`);
+    if (savedManual.inputAria !== 'Mililitros de Jugo de naranja') {
+      savedManualIssues.push(`aria-label cantidad: ${savedManual.inputAria}`);
+    }
+    if (savedManual.suffix !== 'ml') savedManualIssues.push(`sufijo cantidad: ${JSON.stringify(savedManual.suffix)}`);
+    if (savedManualIssues.length) {
+      failures.push({ name: 'Manual ml guardado', issues: savedManualIssues });
+      console.log(`FAIL Manual ml guardado\n     - ${savedManualIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Manual ml guardado  producto en ml');
+    }
+
+    // ---------- Producto líquido desde código de barras ----------
+    await load('product-liquid');
+    await waitH1('Hoy');
+    await openTodayBarcode();
+    await goManualCodeAndSearch('7702004003508');
+    await waitDocTitle('Producto', 6000);
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Jugo de naranja')`, 4000);
+    const liquid = await evaluate(
+      `(() => ({
+        per100: document.querySelector('main .per100')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        inputAria: document.querySelector('.grams-row input')?.getAttribute('aria-label') || '',
+        suffix: document.querySelector('.grams-row .grams > span:last-child')?.textContent.trim() || '',
+        options: Array.from(document.querySelectorAll('.amount .seg button')).map((b) => b.textContent.trim()),
+        body: document.querySelector('main')?.textContent || '',
+        live: document.querySelector('#live-region')?.textContent || '',
+      }))()`,
+    );
+    const liquidIssues = [];
+    if (!liquid.per100.includes('por 100 ml')) liquidIssues.push(`per100: ${liquid.per100}`);
+    if (liquid.per100.includes('por 100 g')) liquidIssues.push(`per100 dice g: ${liquid.per100}`);
+    if (liquid.inputAria !== 'Mililitros de Jugo de naranja') {
+      liquidIssues.push(`aria-label cantidad: ${liquid.inputAria}`);
+    }
+    if (liquid.suffix !== 'ml') liquidIssues.push(`sufijo cantidad: ${JSON.stringify(liquid.suffix)}`);
+    if (!liquid.options.some((o) => o.includes('ml'))) liquidIssues.push(`opciones: ${JSON.stringify(liquid.options)}`);
+    if (!liquid.live.includes('por 100 mililitros')) liquidIssues.push(`anuncio: ${liquid.live}`);
+    if (/por 100 g/.test(liquid.body)) liquidIssues.push('el producto líquido todavía dice por 100 g');
+    if (liquidIssues.length) {
+      failures.push({ name: 'Producto líquido', issues: liquidIssues });
+      console.log(`FAIL Producto líquido\n     - ${liquidIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Producto líquido  por 100 ml + sufijo ml');
+    }
+    await clickText('Revisar y guardar');
+    await waitH1('Revisa y guarda', 6000);
+    const liquidReview = await evaluate(
+      `(() => {
+        const el = document.querySelector('main .item');
+        const input = el?.querySelector('input');
+        return {
+          text: el?.textContent.replace(/\\s+/g, ' ').trim() || '',
+          inputAria: input?.getAttribute('aria-label') || '',
+          suffix: el?.querySelector('.grams > span:last-child')?.textContent.trim() || '',
+          aria: el?.getAttribute('aria-label') || '',
+        };
+      })()`,
+    );
+    const liquidReviewIssues = [];
+    if (!liquidReview.inputAria.startsWith('Mililitros de Jugo de naranja')) {
+      liquidReviewIssues.push(`aria-label revisión: ${liquidReview.inputAria}`);
+    }
+    if (liquidReview.suffix !== 'ml') liquidReviewIssues.push(`sufijo revisión: ${JSON.stringify(liquidReview.suffix)}`);
+    if (/gramos/i.test(liquidReview.text + liquidReview.inputAria + liquidReview.aria)) {
+      liquidReviewIssues.push(`revisión líquida todavía dice Gramos: ${liquidReview.text}`);
+    }
+    if (liquidReviewIssues.length) {
+      failures.push({ name: 'Revisa líquido', issues: liquidReviewIssues });
+      console.log(`FAIL Revisa líquido\n     - ${liquidReviewIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Revisa líquido  Mililitros de Jugo de naranja');
+    }
+
+    // ---------- Texto sin modelo de voz: Dictar parece deshabilitado pero avisa y lleva a Dictado de voz ----------
+    await load('default');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Escribir comida"]');
+    await waitH1('Nueva comida');
+    await clickText('Dictar');
+    const sawNoModel = await waitFor(
+      `!!Array.from(document.querySelectorAll('main p')).find((p) => p.textContent.includes('Descarga un modelo de voz para dictar.'))`,
+      2500,
+    );
+    if (!sawNoModel) throw new Error('No se mostró el aviso de modelo de voz no descargado');
+    const noModelState = await evaluate(`(() => {
+      const btn = document.querySelector('button[aria-label="Dictar con la voz"]');
+      return {
+        ariaDisabled: btn?.getAttribute('aria-disabled'),
+        style: btn?.getAttribute('style') || '',
+        hasGo: !!Array.from(document.querySelectorAll('main button')).find((b) => b.textContent.trim() === 'Ir a Dictado de voz'),
+        recording: !!document.querySelector('main .recording'),
+      };
+    })()`);
+    if (noModelState.ariaDisabled !== 'true' || !noModelState.style.includes('opacity') || !noModelState.hasGo || noModelState.recording) {
+      failures.push({ name: 'Dictar sin modelo', issues: [JSON.stringify(noModelState)] });
+      console.log(`FAIL Dictar sin modelo\n     - ${JSON.stringify(noModelState)}`);
+    } else {
+      console.log('OK   Dictar sin modelo  aspecto deshabilitado, aviso visible y botón Ir a Dictado de voz');
+    }
+    await check('Texto sin modelo de voz');
+    await clickText('Ir a Dictado de voz');
+    await waitDocTitle('Dictado de voz');
+    await check('Dictado de voz sin modelos');
+    await clickSelector('button[aria-label="Volver"]');
+    await waitH1('Nueva comida');
+    await clickText('Cancelar');
+    await waitH1('Hoy');
+
+    // ---------- Dictado de voz (solo si el build incluye la feature) ----------
+    await load('dictation-denied');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Escribir comida"]');
+    await waitH1('Nueva comida');
+    const dictationEnabled = await evaluate(
+      `!!document.querySelector('button[aria-label="Dictar con la voz"]')`,
+    );
+    if (!dictationEnabled) {
+      failures.push({
+        name: 'Dictado activo',
+        issues: ['el botón «Dictar con la voz» no aparece en el build con la feature dictation por defecto'],
+      });
+      console.log('FAIL Dictado activo\n     - el botón «Dictar con la voz» no aparece en el build');
+      await check('Texto sin dictado');
+    } else {
+      const { spawnSync } = await import('node:child_process');
+      const grepCount = (pattern) => {
+        const res = spawnSync('grep', ['-racE', pattern, DIST], { encoding: 'utf8' });
+        const out = (res.stdout || '').trim();
+        if (!out) return 0;
+        return out.split('\n').reduce((n, line) => n + Number(line.split(':').pop() || 0), 0);
+      };
+      const bundleChecks = [
+        ['AudioContext', 'AudioContext'],
+        ['Dictar con la voz', 'Dictar con la voz'],
+        ['transcribe_audio', 'transcribe_audio'],
+        ['SomaRecProcessor', 'SomaRecProcessor'],
+        ['stt_model_test', 'stt_model_test'],
+      ];
+      const bundleIssues = [];
+      for (const [label, pattern] of bundleChecks) {
+        if (grepCount(pattern) === 0) bundleIssues.push(`${label} no aparece en ui/dist`);
+      }
+      if (bundleIssues.length) {
+        failures.push({ name: 'Bundle con dictado', issues: bundleIssues });
+        console.log(`FAIL Bundle con dictado\n     - ${bundleIssues.join('\n     - ')}`);
+      } else {
+        console.log('OK   Bundle con dictado  AudioContext, Dictar con la voz, transcribe_audio, SomaRecProcessor y stt_model_test presentes');
+      }
+      // ---------- Dictado de voz: sin micrófono, grabando, transcribiendo, diálogo ----------
+      await load('dictation-denied');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await check('Texto');
+      await clickText('Dictar');
+      const sawNoMic = await waitFor(
+        `!!document.querySelector('main .notice[role="alert"] h2') && document.querySelector('main .notice h2').textContent.includes('Falta permiso para el micrófono')`,
+        5000,
+      );
+      if (!sawNoMic) throw new Error('No se vio la pantalla sin permiso de micrófono');
+      await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2500);
+      await sleep(80);
+      await check('Dictado sin micrófono');
+      await clickText('Escribir con el teclado');
+      const keyboardFocus = await waitFor(
+        `document.activeElement && document.activeElement.id === 'meal-text'`,
+        2500,
+      );
+      if (!keyboardFocus) {
+        failures.push({ name: 'Dictado teclado', issues: ['el foco no volvió al cuadro de texto'] });
+        console.log('FAIL Dictado teclado\n     - el foco no volvió al cuadro de texto');
+      } else {
+        console.log('OK   Dictado teclado  foco en #meal-text');
+      }
+
+      // Grabando, confirmación segura y transcripción cancelada tardía.
+      await load('dictation-slow');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await clickText('Dictar');
+      const sawRecording = await waitFor(
+        `!!document.querySelector('main .recording h2') && document.querySelector('main .recording h2').textContent.includes('Escuchando')`,
+        5000,
+      );
+      if (!sawRecording) throw new Error('No se vio el estado Grabando');
+      await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2500);
+      await sleep(80);
+      const timeAria = await evaluate(
+        `document.querySelector('main .rec-time')?.getAttribute('aria-label') || ''`,
+      );
+      if (!/^Tiempo grabado: 0:\d\d de 0:30$/.test(timeAria)) {
+        failures.push({ name: 'Dictado contador', issues: [`aria-label inesperado: ${timeAria}`] });
+        console.log(`FAIL Dictado contador\n     - aria-label inesperado: ${timeAria}`);
+      } else {
+        console.log(`OK   Dictado contador  "${timeAria}"`);
+      }
+      await check('Dictado grabando');
+      await sleep(700);
+      // Abre confirmación con el foco en Cancelar (como un toque real).
+      await evaluate(`(() => {
+        const btn = Array.from(document.querySelectorAll('main button')).find((b) => b.textContent.trim() === 'Cancelar');
+        if (!btn) return false;
+        btn.focus();
+        btn.click();
+        return true;
+      })()`);
+      const sawDialog = await waitFor(
+        `!!document.querySelector('[role="alertdialog"]')`,
+        2500,
+      );
+      if (!sawDialog) throw new Error('Cancelar no abrió un diálogo role=alertdialog');
+      await waitFor(
+        `document.activeElement && document.querySelector('[role="alertdialog"]').contains(document.activeElement)`,
+        2500,
+      );
+      await sleep(60);
+      const dialogCopy = await evaluate(
+        `(() => { const d = document.querySelector('[role="alertdialog"]'); return Array.from(d.querySelectorAll('button')).map((b) => b.textContent.trim()); })()`,
+      );
+      if (dialogCopy[0] !== 'Seguir grabando' || dialogCopy[1] !== 'Sí, descartar grabación') {
+        failures.push({ name: 'Confirmar grabación textos', issues: [`botones inesperados: ${JSON.stringify(dialogCopy)}`] });
+        console.log(`FAIL Confirmar grabación textos\n     - botones inesperados: ${JSON.stringify(dialogCopy)}`);
+      }
+      await check('Dictado confirmar');
+      // Escape = opción segura, y el foco vuelve al control que abrió.
+      await evaluate(
+        `document.querySelector('[role="alertdialog"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`,
+      );
+      const closedSafe = await waitFor(
+        `!document.querySelector('[role="alertdialog"]') && !!document.querySelector('main .recording')`,
+        2500,
+      );
+      if (!closedSafe) throw new Error('Escape no cerró el diálogo manteniendo la grabación');
+      const returnedFocus = await waitFor(
+        `document.activeElement && document.activeElement.textContent.trim() === 'Cancelar'`,
+        2500,
+      );
+      if (!returnedFocus) {
+        const got = await evaluate(`document.activeElement?.textContent?.trim() || document.activeElement?.tagName || ''`);
+        failures.push({ name: 'Foco tras diálogo', issues: [`no volvió a Cancelar: ${got}`] });
+        console.log(`FAIL Foco tras diálogo\n     - no volvió a Cancelar: ${got}`);
+      } else {
+        console.log('OK   Foco tras diálogo  volvió a Cancelar');
+      }
+      // Terminar y pasar a Transcribiendo.
+      await clickText('Terminar');
+      const sawTranscribing = await waitFor(
+        `!!document.querySelector('main .recording h2') && document.querySelector('main .recording h2').textContent.includes('Transcribiendo')`,
+        3000,
+      );
+      if (!sawTranscribing) throw new Error('No se vio el estado Transcribiendo');
+      await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2500);
+      await sleep(60);
+      const liveTranscribing = await evaluate(
+        `document.querySelector('#live-region')?.textContent || ''`,
+      );
+      if (!liveTranscribing.includes('Transcribiendo, puede tardar unos segundos')) {
+        failures.push({ name: 'Anuncio transcribiendo', issues: [`live: ${liveTranscribing}`] });
+        console.log(`FAIL Anuncio transcribiendo\n     - live: ${liveTranscribing}`);
+      }
+      await check('Dictado transcribiendo');
+      const sawProgressbar = await waitFor(
+        `!!document.querySelector('main [role="progressbar"]')`,
+        2500,
+      );
+      if (!sawProgressbar) throw new Error('No se vio la barra de progreso de la transcripción');
+      const progressBefore = await evaluate(
+        `(() => {
+          const bar = document.querySelector('main [role="progressbar"]');
+          const panel = document.querySelector('main .recording');
+          const text = panel ? panel.textContent : '';
+          const estimate = text.match(/Tarda unos (\\d+) segundos \\(el modelo preciso es más lento\\)/);
+          return {
+            label: bar.getAttribute('aria-label') || '',
+            now: Number(bar.getAttribute('aria-valuenow')),
+            min: bar.getAttribute('aria-valuemin'),
+            max: bar.getAttribute('aria-valuemax'),
+            valueText: bar.getAttribute('aria-valuetext') || '',
+            estimateSeconds: estimate ? Number(estimate[1]) : null,
+          };
+        })()`,
+      );
+      await sleep(500);
+      const progressAfter = await evaluate(
+        `Number(document.querySelector('main [role="progressbar"]')?.getAttribute('aria-valuenow'))`,
+      );
+      const progressTextMatch = progressBefore.valueText.match(/^Transcribiendo, unos (\d+) segundos$/);
+      const progressIssues = [];
+      if (!progressBefore.label.trim()) progressIssues.push('falta nombre accesible');
+      if (!Number.isFinite(progressBefore.now) || progressBefore.now < 0 || progressBefore.now > 95) {
+        progressIssues.push(`aria-valuenow fuera de rango: ${progressBefore.now}`);
+      }
+      if (progressBefore.min !== '0' || progressBefore.max !== '100') {
+        progressIssues.push(`min/max inesperados: ${progressBefore.min}/${progressBefore.max}`);
+      }
+      if (!progressTextMatch) {
+        progressIssues.push(`aria-valuetext inesperado: ${progressBefore.valueText}`);
+      } else if (
+        progressBefore.estimateSeconds === null ||
+        Number(progressTextMatch[1]) !== progressBefore.estimateSeconds
+      ) {
+        progressIssues.push(
+          `espera estimada no coincide: texto=${progressBefore.estimateSeconds} valuetext=${progressBefore.valueText}`,
+        );
+      }
+      if (!(Number.isFinite(progressAfter) && progressAfter > progressBefore.now && progressAfter <= 95)) {
+        progressIssues.push(`el progreso no avanzó: ${progressBefore.now} -> ${progressAfter}`);
+      }
+      if (progressIssues.length) {
+        failures.push({ name: 'Barra transcripción', issues: progressIssues });
+        console.log(`FAIL Barra transcripción\n     - ${progressIssues.join('\n     - ')}`);
+      } else {
+        console.log(
+          `OK   Barra transcripción  "${progressBefore.label}" ${progressBefore.now}% -> ${progressAfter}%  "${progressBefore.valueText}"`,
+        );
+      }
+      await clickText('Cancelar');
+      const sawCancelDialog = await waitFor(
+        `!!document.querySelector('[role="alertdialog"]')`,
+        2500,
+      );
+      if (!sawCancelDialog) throw new Error('Cancelar transcripción no abrió confirmación');
+      await waitFor(
+        `document.activeElement && document.querySelector('[role="alertdialog"]').contains(document.activeElement)`,
+        2500,
+      );
+      const cancelDialogCopy = await evaluate(
+        `(() => { const d = document.querySelector('[role="alertdialog"]'); return Array.from(d.querySelectorAll('button')).map((b) => b.textContent.trim()); })()`,
+      );
+      if (cancelDialogCopy[0] !== 'Seguir esperando' || cancelDialogCopy[1] !== 'Sí, cancelar') {
+        failures.push({ name: 'Confirmar transcripción textos', issues: [`botones inesperados: ${JSON.stringify(cancelDialogCopy)}`] });
+        console.log(`FAIL Confirmar transcripción textos\n     - botones inesperados: ${JSON.stringify(cancelDialogCopy)}`);
+      }
+      const cancelDialogBody = await evaluate(
+        `document.querySelector('[role="alertdialog"]')?.textContent || ''`,
+      );
+      if (!cancelDialogBody.includes('Se descarta lo grabado')) {
+        failures.push({ name: 'Confirmar transcripción descarta', issues: [`texto sin descarte: ${cancelDialogBody}`] });
+        console.log(`FAIL Confirmar transcripción descarta\n     - texto sin descarte: ${cancelDialogBody}`);
+      } else {
+        console.log('OK   Confirmar transcripción descarta  menciona que se descarta lo grabado');
+      }
+      await clickText('Sí, cancelar');
+      const cancelled = await waitFor(
+        `!document.querySelector('[role="alertdialog"]') && !!document.querySelector('#meal-text')`,
+        3000,
+      );
+      if (!cancelled) throw new Error('Cancelar transcripción no volvió al cuadro de texto');
+      const cancelCalls = await evaluate(`window.__dictationCalls.cancel`);
+      if (cancelCalls < 1) {
+        failures.push({ name: 'Cancelar transcripción', issues: [`cancel_transcription no se llamó: ${cancelCalls}`] });
+        console.log(`FAIL Cancelar transcripción\n     - cancel_transcription no se llamó: ${cancelCalls}`);
+      } else {
+        console.log('OK   Cancelar transcripción  cancel_transcription llamado');
+      }
+      // El resultado tardío no debe insertar texto tras cancelar.
+      await sleep(1500);
+      const lateValue = await evaluate(`document.querySelector('#meal-text')?.value || ''`);
+      if (lateValue !== '') {
+        failures.push({ name: 'Resultado tardío', issues: [`insertó texto tras cancelar: ${JSON.stringify(lateValue)}`] });
+        console.log(`FAIL Resultado tardío\n     - insertó texto tras cancelar: ${JSON.stringify(lateValue)}`);
+      } else {
+        console.log('OK   Resultado tardío  ignorado tras cancelar');
+      }
+
+      // Inserción en la posición del cursor, foco vuelve al cuadro y anuncio.
+      await load('dictation-ok');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Hoy comí');
+      await evaluate(`(() => {
+        const ta = document.querySelector('#meal-text');
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+        return true;
+      })()`);
+      await clickText('Dictar');
+      await waitFor(`document.querySelector('main .recording') !== null`, 5000);
+      await sleep(700);
+      await clickText('Terminar');
+      await waitFor(
+        `!!document.querySelector('#meal-text') && document.querySelector('#meal-text').value.includes('Arroz con pollo')`,
+        4000,
+      );
+      const inserted = await evaluate(
+        `(() => {
+          const ta = document.querySelector('#meal-text');
+          return { value: ta.value, cursor: ta.selectionStart, focused: document.activeElement === ta, live: document.querySelector('#live-region')?.textContent || '' };
+        })()`,
+      );
+      if (inserted.value !== 'Hoy comí Arroz con pollo' || inserted.cursor !== inserted.value.length || !inserted.focused) {
+        failures.push({ name: 'Inserción dictado', issues: [`estado inesperado: ${JSON.stringify(inserted)}`] });
+        console.log(`FAIL Inserción dictado\n     - estado inesperado: ${JSON.stringify(inserted)}`);
+      } else {
+        console.log('OK   Inserción dictado  texto insertado con foco y cursor al final');
+      }
+      await waitFor(`(document.querySelector('#live-region')?.textContent || '').includes('Dictado listo, revisa el texto')`, 2000);
+      const readyLive = await evaluate(`document.querySelector('#live-region')?.textContent || ''`);
+      if (!readyLive.includes('Dictado listo, revisa el texto')) {
+        failures.push({ name: 'Anuncio dictado listo', issues: [`live: ${readyLive}`] });
+        console.log(`FAIL Anuncio dictado listo\n     - live: ${readyLive}`);
+      } else {
+        console.log('OK   Anuncio dictado listo  "Dictado listo, revisa el texto"');
+      }
+      const stillText = await evaluate(`document.querySelector('main h1')?.textContent || ''`);
+      if (!stillText.includes('Nueva comida')) {
+        failures.push({ name: 'Dictado no calcula solo', issues: [`h1 inesperado: ${stillText}`] });
+        console.log(`FAIL Dictado no calcula solo\n     - h1 inesperado: ${stillText}`);
+      } else {
+        console.log('OK   Dictado no calcula solo  sigue en Nueva comida');
+      }
+
+      // Resultado vacío, solo puntuación o error de silencio -> «No se escuchó nada».
+      for (const [emptyScenario, emptyName] of [
+        ['dictation-punct', 'Dictado sin voz (puntuación)'],
+        ['dictation-empty', 'Dictado sin voz (texto vacío)'],
+        ['dictation-silence', 'Dictado sin voz (error de silencio)'],
+      ]) {
+        await load(emptyScenario);
+        await waitH1('Hoy');
+        await clickSelector('button[aria-label="Escribir comida"]');
+        await waitH1('Nueva comida');
+        await clickText('Dictar');
+        await waitFor(`document.querySelector('main .recording') !== null`, 5000);
+        await sleep(700);
+        await clickText('Terminar');
+        const sawNothingHeard = await waitFor(
+          `!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes('No se escuchó nada. Acerca el teléfono y habla un poco más fuerte.'))`,
+          5000,
+        );
+        if (!sawNothingHeard) throw new Error(`No se mostró el mensaje de no se escuchó nada (${emptyScenario})`);
+        await waitFor(
+          `(document.querySelector('#live-region')?.textContent || '').includes('No se escuchó nada. Acerca el teléfono y habla un poco más fuerte.')`,
+          2500,
+        );
+        const emptyState = await evaluate(
+          `(() => {
+            const live = document.querySelector('#live-region')?.textContent || '';
+            const ta = document.querySelector('#meal-text');
+            const active = document.activeElement;
+            return {
+              live,
+              focusedId: active ? active.id : '',
+              focusedTag: active ? active.tagName : '',
+              value: ta ? ta.value : null,
+            };
+          })()`,
+        );
+        if (emptyState.live.includes('Dictado listo, revisa el texto')) {
+          failures.push({ name: emptyName, issues: [`anunció dictado listo: ${emptyState.live}`] });
+          console.log(`FAIL ${emptyName}\n     - anunció dictado listo: ${emptyState.live}`);
+        }
+        if (emptyState.focusedTag !== 'H1' || emptyState.focusedId === 'meal-text') {
+          failures.push({
+            name: emptyName,
+            issues: [`foco incoherente: ${emptyState.focusedTag}#${emptyState.focusedId}`],
+          });
+          console.log(`FAIL ${emptyName}\n     - foco incoherente: ${emptyState.focusedTag}#${emptyState.focusedId}`);
+        }
+        if (emptyState.value !== '') {
+          failures.push({ name: emptyName, issues: [`cuadro no vacío: ${JSON.stringify(emptyState.value)}`] });
+          console.log(`FAIL ${emptyName}\n     - cuadro no vacío: ${JSON.stringify(emptyState.value)}`);
+        }
+        await check(emptyName);
+      }
+
+      // No Android / error del backend con salida al teclado.
+      await load('dictation-platform');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await clickText('Dictar');
+      await waitFor(`document.querySelector('main .recording') !== null`, 5000);
+      await sleep(700);
+      await clickText('Terminar');
+      const sawPlatform = await waitFor(
+        `!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes('El dictado local solo está disponible en Android.'))`,
+        5000,
+      );
+      if (!sawPlatform) throw new Error('No se mostró el error de no Android');
+      await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2500);
+      await check('Dictado no Android');
+    }
+
+    // ---------- Modelos de voz (S19/T42) ----------
+    const openVoiceFromSettings = async () => {
+      await openSettings();
+      const clicked = await evaluate(`(() => {
+        const b = Array.from(document.querySelectorAll('main button.nav-row')).find((x) => x.textContent.includes('Dictado de voz'));
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      if (!clicked) throw new Error('No encontré el nav-row Dictado de voz en Ajustes');
+      await waitDocTitle('Dictado de voz');
+    };
+    const cardButton = async (modelName, label) => {
+      const ok = await evaluate(`(() => {
+        const cards = Array.from(document.querySelectorAll('.model-card'));
+        const card = cards.find((c) => (c.querySelector('h2')?.textContent || '').includes(${JSON.stringify(modelName)}));
+        if (!card) return false;
+        const btn = Array.from(card.querySelectorAll('button')).find((b) =>
+          (b.innerText || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(label)} ||
+          (b.getAttribute('aria-label') || '') === ${JSON.stringify(label)});
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      if (!ok) throw new Error(`No encontré botón ${label} en la tarjeta ${modelName}`);
+    };
+    const clickDialogButton = async (label) => {
+      const ok = await evaluate(`(() => {
+        const d = document.querySelector('[role="alertdialog"]');
+        if (!d) return false;
+        const b = Array.from(d.querySelectorAll('button')).find((x) => (x.innerText || '').trim() === ${JSON.stringify(label)});
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      if (!ok) throw new Error(`No encontré botón ${label} en el diálogo`);
+    };
+    const dialogButtons = async () =>
+      evaluate(`(() => {
+        const d = document.querySelector('[role="alertdialog"]');
+        if (!d) return null;
+        return {
+          body: d.textContent.replace(/\\s+/g, ' ').trim(),
+          buttons: Array.from(d.querySelectorAll('button')).map((b) => b.textContent.trim()),
+          focusedInside: !!document.activeElement && d.contains(document.activeElement),
+        };
+      })()`);
+
+    await load('voz-list');
+    await waitH1('Hoy');
+    await openSettings();
+    const voiceNav = await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('main button.nav-row'));
+      const voiceIndex = rows.findIndex((r) => r.textContent.includes('Dictado de voz'));
+      const dataIndex = rows.findIndex((r) => r.textContent.includes('Tus datos'));
+      return { voiceIndex, dataIndex, text: voiceIndex >= 0 ? rows[voiceIndex].textContent.replace(/\\s+/g, ' ').trim() : '' };
+    })()`);
+    if (voiceNav.voiceIndex < 0 || voiceNav.dataIndex < 0 || voiceNav.voiceIndex >= voiceNav.dataIndex) {
+      failures.push({ name: 'Ajustes fila Dictado de voz', issues: [JSON.stringify(voiceNav)] });
+      console.log(`FAIL Ajustes fila Dictado de voz\n     - ${JSON.stringify(voiceNav)}`);
+    } else {
+      console.log(`OK   Ajustes fila Dictado de voz  "${voiceNav.text}" antes de Tus datos`);
+    }
+    await check('Ajustes con Dictado de voz');
+    await evaluate(`(() => {
+      const b = Array.from(document.querySelectorAll('main button.nav-row')).find((x) => x.textContent.includes('Dictado de voz'));
+      b.click(); return true;
+    })()`);
+    await waitDocTitle('Dictado de voz');
+    await waitFor(`document.querySelectorAll('.model-card').length === 4`, 3000);
+    await check('Dictado de voz');
+    const voiceList = await evaluate(`(() => {
+      const cards = Array.from(document.querySelectorAll('.model-card')).map((c) => ({
+        name: c.querySelector('h2')?.textContent || '',
+        classes: c.className,
+        text: c.textContent.replace(/\\s+/g, ' ').trim(),
+        progress: (() => {
+          const bar = c.querySelector('[role="progressbar"]');
+          if (!bar) return null;
+          return {
+            label: bar.getAttribute('aria-label'),
+            now: bar.getAttribute('aria-valuenow'),
+            min: bar.getAttribute('aria-valuemin'),
+            max: bar.getAttribute('aria-valuemax'),
+            labelStatus: c.querySelector('.model-state')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+          };
+        })(),
+        downloadDisabled: (() => {
+          const b = Array.from(c.querySelectorAll('button')).find((x) => x.textContent.includes('Descargar'));
+          return b ? b.disabled : null;
+        })(),
+        buttons: Array.from(c.querySelectorAll('button')).map((b) => b.textContent.replace(/\\s+/g, ' ').trim()),
+      }));
+      return {
+        cards,
+        busyHelp: Array.from(document.querySelectorAll('main p.help')).some((p) => p.textContent.includes('Hay otra descarga en curso')),
+      };
+    })()`);
+    const voiceListIssues = [];
+    const names = voiceList.cards.map((c) => c.name);
+    if (JSON.stringify(names) !== JSON.stringify(['Moonshine español', 'Whisper small', 'Whisper tiny', 'Parakeet v3'])) {
+      voiceListIssues.push(`orden/nombres inesperados: ${JSON.stringify(names)}`);
+    }
+    const selectedCard = voiceList.cards[0];
+    if (!selectedCard.classes.includes('selected') || !selectedCard.text.includes('En uso') || !selectedCard.buttons.includes('Probar este modelo') || !selectedCard.buttons.includes('Borrar')) {
+      voiceListIssues.push(`tarjeta en uso inesperada: ${JSON.stringify(selectedCard)}`);
+    }
+    const downloadingCard = voiceList.cards[1];
+    if (!downloadingCard.progress || downloadingCard.progress.now !== '42' || downloadingCard.progress.min !== '0' || downloadingCard.progress.max !== '100' || downloadingCard.progress.label !== 'Descargando Whisper small' || downloadingCard.progress.labelStatus !== 'Descargando… 42 % · 268 de 639 MB' || !downloadingCard.buttons.includes('Cancelar descarga')) {
+      voiceListIssues.push(`tarjeta descargando inesperada: ${JSON.stringify(downloadingCard)}`);
+    }
+    const installedCard = voiceList.cards[2];
+    if (!installedCard.text.includes('Listo') || !installedCard.buttons.includes('Usar este modelo') || !installedCard.buttons.includes('Probar este modelo') || !installedCard.buttons.includes('Borrar') || installedCard.classes.includes('selected')) {
+      voiceListIssues.push(`tarjeta instalada sin elegir inesperada: ${JSON.stringify(installedCard)}`);
+    }
+    const missingCard = voiceList.cards[3];
+    if (!missingCard.text.includes('Experimental') || !missingCard.buttons.includes('Descargar') || missingCard.downloadDisabled !== true || !voiceList.busyHelp) {
+      voiceListIssues.push(`tarjeta no instalada inesperada: ${JSON.stringify(missingCard)} help=${voiceList.busyHelp}`);
+    }
+    if (voiceListIssues.length) {
+      failures.push({ name: 'Dictado de voz estados', issues: voiceListIssues });
+      console.log(`FAIL Dictado de voz estados\n     - ${voiceListIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Dictado de voz estados  recomendado primero, en uso, descargando 42 %, listo y experimental deshabilitado con explicación');
+    }
+
+    // Confirmación al cancelar descarga: Escape = seguir descargando.
+    await cardButton('Whisper small', 'Cancelar descarga');
+    await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2500);
+    await waitFor(`document.activeElement && document.querySelector('[role="alertdialog"]').contains(document.activeElement)`, 2500);
+    await sleep(80);
+    await check('Confirmar cancelar descarga');
+    const cancelCopy = await dialogButtons();
+    if (!cancelCopy || !cancelCopy.body.includes('¿Cancelar la descarga?') || !cancelCopy.body.includes('Ya bajaste 268 MB de Whisper small. Si cancelas, esa descarga se pierde.') || JSON.stringify(cancelCopy.buttons) !== JSON.stringify(['Seguir descargando', 'Sí, cancelar']) || !cancelCopy.focusedInside) {
+      failures.push({ name: 'Diálogo cancelar descarga', issues: [JSON.stringify(cancelCopy)] });
+      console.log(`FAIL Diálogo cancelar descarga\n     - ${JSON.stringify(cancelCopy)}`);
+    } else {
+      console.log('OK   Diálogo cancelar descarga  opción segura enfocada y textos exactos');
+    }
+    await evaluate(`document.querySelector('[role="alertdialog"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    const cancelSafe = await waitFor(`!document.querySelector('[role="alertdialog"]') && Array.from(document.querySelectorAll('.model-card')).some((c) => c.textContent.includes('Descargando… 42 %'))`, 2500);
+    if (!cancelSafe) throw new Error('Escape no conservó la descarga');
+    await cardButton('Whisper small', 'Cancelar descarga');
+    await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2500);
+    await clickDialogButton('Sí, cancelar');
+    const cancelled = await waitFor(`(() => {
+      const card = Array.from(document.querySelectorAll('.model-card')).find((c) => c.textContent.includes('Whisper small'));
+      return !!card && !card.querySelector('[role="progressbar"]') && Array.from(card.querySelectorAll('button')).some((b) => b.textContent.trim() === 'Descargar');
+    })()`, 3000);
+    if (!cancelled) throw new Error('Sí, cancelar no detuvo la descarga');
+
+    // Descarga real simulada: eventos stt-model-progress actualizan la barra y luego queda instalado.
+    await cardButton('Parakeet v3', 'Descargar');
+    const sawDownloadProgress = await waitFor(`(() => {
+      const card = Array.from(document.querySelectorAll('.model-card')).find((c) => c.textContent.includes('Parakeet v3'));
+      const bar = card && card.querySelector('[role="progressbar"]');
+      return !!bar && bar.getAttribute('aria-label') === 'Descargando Parakeet v3' && /^Descargando… \\d+ %/.test(card.querySelector('.model-state')?.textContent || '');
+    })()`, 4000);
+    if (!sawDownloadProgress) throw new Error('No se vio la barra de progreso de la descarga simulada');
+    await check('Dictado de voz descargando');
+    const downloaded = await waitFor(`(() => {
+      const card = Array.from(document.querySelectorAll('.model-card')).find((c) => c.textContent.includes('Parakeet v3'));
+      return !!card && Array.from(card.querySelectorAll('button')).some((b) => b.textContent.trim() === 'Usar este modelo');
+    })()`, 5000);
+    if (!downloaded) throw new Error('La descarga simulada no terminó instalada');
+    await cardButton('Parakeet v3', 'Usar este modelo');
+    const selectedParakeet = await waitFor(`(() => {
+      const card = Array.from(document.querySelectorAll('.model-card')).find((c) => c.textContent.includes('Parakeet v3'));
+      return !!card && card.classList.contains('selected') && card.textContent.includes('En uso');
+    })()`, 3000);
+    if (!selectedParakeet) throw new Error('Usar este modelo no marcó la tarjeta como en uso');
+
+    // Confirmación al borrar: Conservar el modelo mantiene la tarjeta.
+    await cardButton('Moonshine español', 'Borrar');
+    await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2500);
+    await waitFor(`document.activeElement && document.querySelector('[role="alertdialog"]').contains(document.activeElement)`, 2500);
+    await sleep(80);
+    await check('Confirmar borrar modelo');
+    const deleteCopy = await dialogButtons();
+    if (!deleteCopy || !deleteCopy.body.includes('¿Borrar Moonshine español?') || !deleteCopy.body.includes('Se liberan 51 MB. Si quieres dictar de nuevo tendrás que descargarlo otra vez.') || JSON.stringify(deleteCopy.buttons) !== JSON.stringify(['Conservar el modelo', 'Sí, borrar']) || !deleteCopy.focusedInside) {
+      failures.push({ name: 'Diálogo borrar modelo', issues: [JSON.stringify(deleteCopy)] });
+      console.log(`FAIL Diálogo borrar modelo\n     - ${JSON.stringify(deleteCopy)}`);
+    } else {
+      console.log('OK   Diálogo borrar modelo  opción segura enfocada y textos exactos');
+    }
+    await clickDialogButton('Conservar el modelo');
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2500);
+    const stillThere = await evaluate(`Array.from(document.querySelectorAll('.model-card')).some((c) => c.textContent.includes('Moonshine español'))`);
+    if (!stillThere) throw new Error('Conservar el modelo borró la tarjeta');
+    await cardButton('Moonshine español', 'Borrar');
+    await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2500);
+    await clickDialogButton('Sí, borrar');
+    const deleted = await waitFor(`!Array.from(document.querySelectorAll('.model-card')).some((c) => c.textContent.includes('Moonshine español'))`, 3000);
+    if (!deleted) throw new Error('Sí, borrar no eliminó el modelo');
+
+    // ---------- Probar modelo (voz-prueba): graba, prueba y muestra texto y tiempos ----------
+    await load('voz-prueba');
+    await waitH1('Hoy');
+    await openVoiceFromSettings();
+    await waitFor(`document.querySelectorAll('.model-card').length === 1`, 3000);
+    await clickText('Probar este modelo');
+    await waitH1('Probar Moonshine español');
+    await check('Probar modelo');
+    await clickText('Grabar prueba');
+    const sawTestRecording = await waitFor(
+      `!!document.querySelector('main .recording h2') && document.querySelector('main .recording h2').textContent.includes('Escuchando')`,
+      5000,
+    );
+    if (!sawTestRecording) throw new Error('No se vio la grabación de la prueba');
+    await sleep(900);
+    await clickText('Terminar');
+    const sawTestResult = await waitFor(
+      `!!document.querySelector('main .test-result') && (document.querySelector('main .test-result')?.textContent || '').includes('Me comí dos huevos revueltos con una arepa y un café con leche.')`,
+      6000,
+    );
+    if (!sawTestResult) throw new Error('No se mostró el resultado de la prueba');
+    await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2500);
+    await sleep(80);
+    await check('Probar modelo resultado');
+    const testInfo = await evaluate(`(() => {
+      const stats = Array.from(document.querySelectorAll('main .test-stats div')).map((d) => ({
+        dt: d.querySelector('dt')?.textContent || '',
+        dd: d.querySelector('dd')?.textContent || '',
+      }));
+      return {
+        label: document.querySelector('main .test-result .label')?.textContent || '',
+        text: document.querySelector('main .test-text')?.textContent || '',
+        stats,
+        retry: !!Array.from(document.querySelectorAll('main .dock button')).find((b) => b.textContent.includes('Grabar otra prueba')),
+        testCalls: window.__sttTestCalls || 0,
+      };
+    })()`);
+    const testIssues = [];
+    const statMap = Object.fromEntries(testInfo.stats.map((s) => [s.dt, s.dd]));
+    if (testInfo.label !== 'Entendió' || testInfo.text !== 'Me comí dos huevos revueltos con una arepa y un café con leche.' || statMap['Audio'] !== '4,1 s' || statMap['Cargar modelo'] !== '1,8 s' || statMap['Transcribir'] !== '2,3 s' || !testInfo.retry) {
+      testIssues.push(`resultado inesperado: ${JSON.stringify(testInfo)}`);
+    }
+    if (testIssues.length) {
+      failures.push({ name: 'Probar modelo resultado', issues: testIssues });
+      console.log(`FAIL Probar modelo resultado\n     - ${testIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Probar modelo resultado  texto y tiempos 4,1/1,8/2,3 s');
+    }
+
+    // ---------- S25: ajuste de investigación web apagado ----------
+    await load('research-off');
+    await waitH1('Hoy');
+    await openSettings();
+    await check('Ajustes investigación web apagada');
+    const webResearchOff = await evaluate(
+      `document.querySelector('button[role="switch"][aria-labelledby="web-research-sw-l"]')?.getAttribute('aria-checked')`,
+    );
+    if (webResearchOff !== 'false') {
+      failures.push({ name: 'Investigar en la web apagado', issues: [`aria-checked=${webResearchOff}`] });
+      console.log(`FAIL Investigar en la web apagado\n     - aria-checked=${webResearchOff}`);
+    } else {
+      console.log('OK   Investigar en la web apagado  desactivado');
+    }
+    await clickSelector('button[aria-label="Volver"]');
+    await waitH1('Hoy');
+
+    // ---------- S24: ajuste adaptativo apagado ----------
+    await load('adaptive-off');
+    await waitH1('Hoy');
+    await openSettings();
+    await check('Ajustes adaptativo apagado');
+    const adaptiveOff = await evaluate(
+      `document.querySelector('button[role="switch"][aria-labelledby="adaptive-sw-l"]')?.getAttribute('aria-checked')`,
+    );
+    if (adaptiveOff !== 'false') {
+      failures.push({ name: 'Ajuste adaptativo apagado', issues: [`aria-checked=${adaptiveOff}`] });
+      console.log(`FAIL Ajuste adaptativo apagado\n     - aria-checked=${adaptiveOff}`);
+    } else {
+      console.log('OK   Ajuste adaptativo apagado  desactivado');
+    }
+    await clickText('Editar mi plan');
+    await waitH1('Mi plan');
+    await check('Mi plan sin gasto observado');
+    const noObserved = await evaluate(
+      `!(document.querySelector('main')?.textContent || '').includes('Gasto observado')`,
+    );
+    if (!noObserved) {
+      failures.push({ name: 'Mi plan oculta gasto observado', issues: ['aparece «Gasto observado» con el ajuste apagado'] });
+      console.log('FAIL Mi plan oculta gasto observado\n     - aparece la línea');
+    } else {
+      console.log('OK   Mi plan oculta gasto observado  sin línea cuando está apagado');
+    }
+
+    // ---------- Otros variantes de Hoy y actualización ----------
+    for (const [scenario, name] of [
+      ['vacio', 'Hoy vacío'],
+      ['primera', 'Hoy primera vez'],
+      ['sin-plan', 'Hoy sin plan'],
+      ['excedido', 'Hoy excedido'],
+      ['update', 'Hoy con actualización'],
+    ]) {
+      await load(scenario);
+      await waitH1('Hoy');
+      await check(name);
+    }
+    await load('update');
+    await waitH1('Hoy');
+    await openSettings();
+    await check('Ajustes con actualización');
+
+    // ---------- Rutina guardas y vacía ----------
+    for (const [scenario, name] of [
+      ['rutina-nokey', 'Rutina sin clave'],
+      ['rutina-noplan', 'Rutina sin plan'],
+      ['rutina-empty', 'Rutina vacía'],
+    ]) {
+      await load(scenario);
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Rutina"]');
+      await waitDocTitle('Rutina');
+      await waitFor(`document.querySelector('main h1') !== null`, 3000);
+      await waitFor(`document.activeElement && document.activeElement.tagName === 'H1'`, 2000);
+      await check(name);
+    }
+
+
+    // ---------- S16/S17: navegación con historial, atrás y confirmaciones ----------
+    await load('default');
+    await waitH1('Hoy');
+    await clickSelector('.line');
+    await waitDocTitle('Detalle de la comida');
+    // Atrás real del navegador/Android vuelve a la pantalla anterior con foco y título.
+    await browserBack();
+    await waitDocTitle('Hoy');
+    await waitH1('Hoy');
+    await check('Atrás de historial a Hoy');
+    const noDialogAfterBack = await evaluate(`!document.querySelector('[role="alertdialog"]')`);
+    if (!noDialogAfterBack) throw new Error('Atrás desde solo lectura abrió un diálogo');
+
+    // popstate desconocido o manipulado cae a Hoy.
+    await clickSelector('.line');
+    await waitDocTitle('Detalle de la comida');
+    await evaluate(
+      `history.replaceState('hoy|desconocido', ''); window.dispatchEvent(new PopStateEvent('popstate', { state: 'hoy|desconocido' })); true`,
+    );
+    await waitDocTitle('Hoy');
+    await waitH1('Hoy');
+    await check('popstate manipulado cae a Hoy');
+
+    // Ajustes con cambios: atrás pide confirmar; atrás con el diálogo abierto elige la opción segura.
+    await openSettings();
+    await fill('#key', 'otra-clave');
+    await browserBack();
+    await expectDialog(
+      'Ajustes atrás sin guardar',
+      '¿Salir sin guardar los ajustes?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await browserBack();
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+    await sleep(80);
+    await waitH1('Ajustes');
+    await check('Atrás con diálogo abierto');
+    await browserBack();
+    await expectDialog(
+      'Ajustes descartar cambios',
+      '¿Salir sin guardar los ajustes?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await clickText('Sí, descartar');
+    await waitH1('Hoy');
+    await check('Ajustes descartados vuelve a Hoy');
+
+    // Revisa y guarda: X pide confirmar y descartar reinicia a Hoy.
+    await load('analyze-ok');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Escribir comida"]');
+    await waitH1('Nueva comida');
+    await fill('#meal-text', 'Una manzana');
+    await clickText('Estimar comida');
+    await waitH1('Revisa y guarda', 7000);
+    await clickSelector('button[aria-label="Descartar comida"]');
+    await expectDialog(
+      'Revisar descartar',
+      '¿Descartar esta comida?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await clickText('Seguir aquí');
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+    await sleep(60);
+    await waitH1('Revisa y guarda');
+    await browserBack();
+    await expectDialog(
+      'Revisar atrás pregunta',
+      '¿Descartar esta comida?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await clickText('Sí, descartar');
+    await waitH1('Hoy');
+    await check('Revisar descartado vuelve a Hoy');
+
+    // Cancelar análisis de texto y de foto en curso.
+    await load('analyze-slow');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Escribir comida"]');
+    await waitH1('Nueva comida');
+    await fill('#meal-text', 'Arroz con pollo');
+    await clickText('Estimar comida');
+    await waitFor(`!!Array.from(document.querySelectorAll('main h2')).find((h) => h.textContent.includes('Identificando'))`, 1500);
+    await clickSelector('button[aria-label="Cancelar"]');
+    await expectDialog(
+      'Cancelar análisis texto',
+      '¿Cancelar el análisis?',
+      'Seguir analizando',
+      'Sí, cancelar',
+    );
+    await clickText('Sí, cancelar');
+    await waitH1('Nueva comida');
+    await waitFor(`!!document.querySelector('#meal-text')`, 2000);
+
+    await load('analyze-slow');
+    await waitH1('Hoy');
+    await setFile('input[aria-label="Elegir foto de la galería"]');
+    await waitFor(`!!Array.from(document.querySelectorAll('main h2')).find((h) => h.textContent.includes('Identificando'))`, 2000);
+    await clickSelector('button[aria-label="Cancelar"]');
+    await expectDialog(
+      'Cancelar análisis foto',
+      '¿Cancelar el análisis?',
+      'Seguir analizando',
+      'Sí, cancelar',
+    );
+    await clickText('Sí, cancelar');
+    await waitH1('Hoy');
+
+    // Cancelar búsqueda de producto y lectura de etiqueta.
+    await load('lookup-slow');
+    await waitH1('Hoy');
+    await openTodayBarcode();
+    await goManualCodeAndSearch('7702004003508');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Buscando producto')`, 1500);
+    await clickSelector('button[aria-label="Cancelar"]');
+    await expectDialog(
+      'Cancelar búsqueda',
+      '¿Cancelar la búsqueda?',
+      'Seguir buscando',
+      'Sí, cancelar',
+    );
+    await clickText('Sí, cancelar');
+    await waitH1('Número del código');
+
+    await load('label-slow');
+    await waitH1('Hoy');
+    await openTodayBarcode();
+    await goManualCodeAndSearch('7702004003508');
+    await waitDocTitle('Producto', 6000);
+    await setFile('input[aria-label="Elegir foto de la etiqueta nutricional"]');
+    await waitH1('Leyendo etiqueta', 5000);
+    await clickSelector('button[aria-label="Cancelar"]');
+    await expectDialog(
+      'Cancelar lectura etiqueta',
+      '¿Cancelar la lectura?',
+      'Seguir leyendo',
+      'Sí, cancelar',
+    );
+    await clickText('Sí, cancelar');
+    await waitDocTitle('Producto', 3000);
+
+    // Producto manual con datos escritos.
+    await load('product-missing');
+    await waitH1('Hoy');
+    await openTodayBarcode();
+    await goManualCodeAndSearch('7702004003508');
+    await waitDocTitle('Producto', 6000);
+    await clickText('Escribir');
+    await waitH1('Datos del producto', 5000);
+    await fill('#pn', 'Galleta casera');
+    await clickText('Volver');
+    await expectDialog(
+      'Manual sin guardar',
+      '¿Descartar este producto?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await clickText('Sí, descartar');
+    await waitDocTitle('Producto', 3000);
+
+    // Borrar un producto guardado: diálogo en vez del doble toque.
+    await load('product-custom');
+    await waitH1('Hoy');
+    await openTodayBarcode();
+    await goManualCodeAndSearch('7702004003508');
+    await waitDocTitle('Producto', 6000);
+    await clickText('Corregir datos');
+    await waitH1('Datos del producto', 5000);
+    const deleteProductLabel = await evaluate(
+      `Array.from(document.querySelectorAll('main button')).find((b) => b.textContent.includes('Toca otra vez')) ? 'toca-otra-vez' : 'ok'`,
+    );
+    if (deleteProductLabel !== 'ok') throw new Error('Sigue apareciendo «Toca otra vez para borrar»');
+    await clickText('Borrar producto guardado');
+    await expectDialog(
+      'Borrar producto guardado',
+      '¿Borrar este producto?',
+      'Seguir aquí',
+      'Sí, borrar',
+    );
+    await clickText('Sí, borrar');
+    await waitH1('Escanear código', 4000);
+
+    // Plan y medición con cambios sin guardar.
+    await load('default');
+    await waitH1('Hoy');
+    await openSettings();
+    await clickText('Editar mi plan');
+    await waitH1('Mi plan');
+    await fill('#height', '170');
+    await clickText('Volver a Ajustes');
+    await expectDialog(
+      'Plan sin guardar',
+      '¿Salir sin guardar tu plan?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await clickText('Sí, descartar');
+    await waitH1('Ajustes');
+    await clickText('Ver progreso');
+    await waitH1('Progreso');
+    await fill('#m-weight', '79');
+    await clickText('Volver a Ajustes');
+    await expectDialog(
+      'Medición sin guardar',
+      '¿Salir sin guardar la medición?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await clickText('Sí, descartar');
+    await waitH1('Ajustes');
+    // Solo lectura: Progreso sin cambios vuelve directo.
+    await clickText('Ver progreso');
+    await waitH1('Progreso');
+    await clickText('Volver a Ajustes');
+    await waitH1('Ajustes');
+    if (await evaluate(`!!document.querySelector('[role="alertdialog"]')`)) {
+      throw new Error('Volver de Progreso sin cambios abrió confirmación');
+    }
+
+    // Borrar una comida pide confirmar.
+    await load('default');
+    await waitH1('Hoy');
+    await clickSelector('.line');
+    await waitDocTitle('Detalle de la comida');
+    await clickText('Borrar esta comida');
+    await expectDialog(
+      'Borrar comida',
+      '¿Borrar esta comida?',
+      'Seguir aquí',
+      'Sí, borrar',
+    );
+    await clickText('Seguir aquí');
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+    await sleep(60);
+    await clickText('Borrar esta comida');
+    await expectDialog(
+      'Borrar comida confirmado',
+      '¿Borrar esta comida?',
+      'Seguir aquí',
+      'Sí, borrar',
+    );
+    await clickText('Sí, borrar');
+    await waitH1('Hoy');
+
+    // Borrador de rutina: atrás pide confirmar.
+    await load('default');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await clickText('Actualizar rutina');
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Rutina nueva de prueba')`, 5000);
+    await clickSelector('button[aria-label="Volver a la rutina actual"]');
+    await expectDialog(
+      'Rutina borrador atrás',
+      '¿Descartar la rutina nueva?',
+      'Seguir aquí',
+      'Sí, descartar',
+    );
+    await clickText('Sí, descartar');
+    await waitH1('Hoy');
+
+    // Cancelar generación de rutina en curso.
+    await load('routine-slow');
+    await waitH1('Hoy');
+    await clickSelector('button[aria-label="Rutina"]');
+    await waitDocTitle('Rutina');
+    await clickText('Actualizar rutina');
+    await waitFor(`Array.from(document.querySelectorAll('main .dock button')).some((b) => b.textContent.trim() === 'Cancelar')`, 2000);
+    await clickText('Cancelar');
+    await expectDialog(
+      'Cancelar generación rutina',
+      '¿Cancelar la generación?',
+      'Seguir esperando',
+      'Sí, cancelar',
+    );
+    await clickText('Sí, cancelar');
+    await waitFor(`!Array.from(document.querySelectorAll('main .dock button')).some((b) => b.textContent.trim() === 'Cancelar')`, 2000);
+    await waitFor(`document.querySelector('main h1')?.textContent.includes('Full body en casa')`, 2000);
+
+    // Cancelar descarga de actualización: diálogo, atrás con diálogo seguro, y confirmar.
+    await load('update-slow');
+    await waitH1('Hoy');
+    await clickText('Actualizar');
+    await waitFor(`Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.trim() === 'Cancelar descarga')`, 2000);
+    await clickText('Cancelar descarga');
+    await expectDialog(
+      'Cancelar descarga actualización',
+      '¿Cancelar la descarga?',
+      'Seguir descargando',
+      'Sí, cancelar',
+    );
+    await browserBack();
+    await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+    await waitH1('Hoy');
+    await check('Diálogo en Hoy con atrás seguro');
+    await clickText('Cancelar descarga');
+    await expectDialog(
+      'Cancelar descarga confirmado',
+      '¿Cancelar la descarga?',
+      'Seguir descargando',
+      'Sí, cancelar',
+    );
+    await clickText('Sí, cancelar');
+    await waitFor(
+      `Array.from(document.querySelectorAll('main p')).some((p) => p.textContent.includes('Descarga cancelada.'))`,
+      2500,
+    );
+    await check('Actualización cancelada');
+
+    // ---------- S30: rutina con 6 días, imágenes reales grandes y emulación móvil ----------
+    for (const metrics of [
+      { width: 411, height: 900, deviceScaleFactor: 2.25 },
+      { width: 360, height: 800, deviceScaleFactor: 3 },
+    ]) {
+      const name = `S30 Rutina móvil ${metrics.width}px${rootFont ? ' fuente ' + rootFont : ''}`;
+      const issues = [];
+      await cdp.send('Emulation.setDeviceMetricsOverride', { ...metrics, mobile: true });
+      await load('rutina-mobile-ancha');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Rutina"]');
+      await waitDocTitle('Rutina');
+      await waitFor(`document.querySelector('main h1')?.textContent.includes('Full body en casa')`, 5000);
+      await clickSelector('#routine-tab-1');
+      await sleep(80);
+      await clickSelector('#routine-tab-0');
+      const imagesOk = await waitFor(
+        `(() => {
+          const imgs = Array.from(document.querySelectorAll('main .xframe img'));
+          return imgs.length >= 4 && imgs.every((i) => i.complete && i.naturalWidth >= 1200 && i.naturalHeight >= 900);
+        })()`,
+        10000,
+      );
+      if (!imagesOk) {
+        const info = await evaluate(`(() => {
+          const imgs = Array.from(document.querySelectorAll('main .xframe img'));
+          return { count: imgs.length, sizes: imgs.map((i) => [i.complete, i.naturalWidth, i.naturalHeight]) };
+        })()`);
+        issues.push(`imágenes grandes no cargaron: ${JSON.stringify(info)}`);
+      }
+      const layout = await evaluate(`(() => {
+        const doc = document.documentElement;
+        const vw = doc.clientWidth || window.innerWidth;
+        const clips = (el) => {
+          let p = el.parentElement;
+          while (p && p !== doc) {
+            const ox = getComputedStyle(p).overflowX;
+            if (ox === 'auto' || ox === 'scroll' || ox === 'hidden' || ox === 'clip') return true;
+            p = p.parentElement;
+          }
+          return false;
+        };
+        const offenders = [];
+        for (const el of document.querySelectorAll('body *')) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          if (r.right <= vw + 1) continue;
+          if (clips(el)) continue;
+          const cls = typeof el.className === 'string' ? el.className : '';
+          offenders.push({
+            tag: el.tagName.toLowerCase(),
+            cls: cls.slice(0, 60),
+            text: (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 50),
+            right: Math.round(r.right),
+            width: Math.round(r.width),
+          });
+        }
+        offenders.sort((a, b) => b.right - a.right);
+        const firstChips = document.querySelector('main .xcard .setchips');
+        const firstLoad = document.querySelector('main .xcard .load');
+        const cr = firstChips ? firstChips.getBoundingClientRect() : null;
+        const lr = firstLoad ? firstLoad.getBoundingClientRect() : null;
+        return {
+          innerWidth: window.innerWidth,
+          clientWidth: vw,
+          scrollWidth: doc.scrollWidth,
+          scale: window.visualViewport ? window.visualViewport.scale : 1,
+          offenders: offenders.slice(0, 10),
+          offenderCount: offenders.length,
+          tabs: document.querySelectorAll('.day-tabs button').length,
+          cards: document.querySelectorAll('main .xtrack .xcard').length,
+          chipsLoadSameRow: cr && lr ? lr.top < cr.bottom && lr.bottom > cr.top : null,
+        };
+      })()`);
+      if (layout.scrollWidth > layout.innerWidth) {
+        issues.push(`desborde horizontal: scrollWidth=${layout.scrollWidth} innerWidth=${layout.innerWidth} (${(layout.scrollWidth / layout.innerWidth).toFixed(2)}x)`);
+      }
+      if (layout.scrollWidth > layout.clientWidth) {
+        issues.push(`desborde horizontal del viewport: scrollWidth=${layout.scrollWidth} clientWidth=${layout.clientWidth} (${(layout.scrollWidth / layout.clientWidth).toFixed(2)}x)`);
+      }
+      if (layout.scale !== 1) issues.push(`visualViewport.scale=${layout.scale}`);
+      if (layout.offenderCount > 0) {
+        issues.push(
+          `elementos fuera del viewport (${layout.offenderCount}): ` +
+            layout.offenders
+              .map((o) => `<${o.tag} class="${o.cls}"> right=${o.right} width=${o.width} "${o.text}"`)
+              .join('; '),
+        );
+      }
+      if (layout.tabs !== 6) issues.push(`pestañas de día=${layout.tabs} (esperaba 6)`);
+      if (layout.cards < 6) issues.push(`tarjetas del día=${layout.cards} (esperaba 6+)`);
+      if (!rootFont && metrics.width === 411 && layout.chipsLoadSameRow === false) {
+        issues.push('el campo de kg quedó en otra fila que las marcas de series');
+      }
+      visited.push(name);
+      if (issues.length) {
+        failures.push({ name, issues });
+        console.log(`FAIL ${name}`);
+        for (const issue of issues) console.log(`     - ${issue}`);
+      } else {
+        console.log(`OK   ${name}  scrollWidth=${layout.scrollWidth} innerWidth=${layout.innerWidth} clientWidth=${layout.clientWidth} scale=${layout.scale}`);
+      }
+    }
+
+    // ---------- Meta viewport ----------
+    const viewport = await evaluate(
+      `document.querySelector('meta[name="viewport"]')?.getAttribute('content') || ''`,
+    );
+    if (/user-scalable\s*=\s*no|maximum-scale\s*=\s*1(\.0+)?\b/i.test(viewport)) {
+      failures.push({ name: 'Viewport', issues: [`zoom bloqueado: ${viewport}`] });
+      console.log(`FAIL Viewport\n     - zoom bloqueado: ${viewport}`);
+    } else {
+      console.log(`OK   Viewport permite zoom  "${viewport}"`);
+    }
+  } catch (err) {
+    failures.push({ name: 'Ejecución', issues: [String(err.stack || err)] });
+    console.log(`FAIL ejecución\n     - ${err.stack || err}`);
+  } finally {
+    cdp.close();
+    chrome.kill();
+    server.close();
+    try {
+      rmSync(userDataDir, { recursive: true, force: true });
+    } catch (_) {}
+  }
+
+  if (screenshots.length) {
+    console.log('Capturas: ' + screenshots.join('\n'));
+  }
+  console.log(`\nPantallas comprobadas: ${visited.length}`);
+  if (failures.length) {
+    console.log(`RESULTADO: ${failures.reduce((n, f) => n + f.issues.length, 0)} problema(s) en ${failures.length} bloque(s)`);
+    process.exit(1);
+  }
+  console.log('RESULTADO: accesibilidad OK');
+}
+
+main();

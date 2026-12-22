@@ -1,0 +1,27 @@
+/target/
+/ui/dist/
+/src-tauri/gen/android/app/build/
+/src-tauri/gen/android/build/
+/src-tauri/gen/android/buildSrc/build/
+/src-tauri/gen/android/.gradle/
+/src-tauri/gen/android/buildSrc/.gradle/
+/src-tauri/gen/android/buildSrc/.kotlin/
+/src-tauri/gen/android/.kotlin/
+/src-tauri/gen/android/.tauri/
+/src-tauri/gen/android/local.properties
+/src-tauri/gen/android/app/src/main/jniLibs/
+/src-tauri/gen/android/app/libs/
+/src-tauri/gen/android/app/src/main/assets/
+/src-tauri/gen/schemas/
+/.impeccable/mocks/
+/.impeccable/questions/
+/.impeccable/review/
+/.impeccable/hook.cache.json
+/.atl/
+
+# Especificación viva: solo local
+/odd/
+
+__pycache__/
+*.pyc
+*.jsonl

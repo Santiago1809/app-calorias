@@ -1,0 +1,66 @@
+[package]
+name = "soma-ui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[features]
+default = ["dictation"]
+# Dictado de voz (S15/S18/S19) activo por defecto.
+dictation = []
+
+[dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+leptos = { version = "0.8", features = ["csr"] }
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "AudioBuffer",
+    "AudioDestinationNode",
+    "AudioParam",
+    "BlobPropertyBag",
+    "AudioContext",
+    "AudioContextOptions",
+    "AudioContextState",
+    "AudioNode",
+    "AudioProcessingEvent",
+    "AudioWorklet",
+    "AudioWorkletNode",
+    "AudioWorkletNodeOptions",
+    "BaseAudioContext",
+    "GainNode",
+    "MediaStreamAudioSourceNode",
+    "MessagePort",
+    "ScriptProcessorNode",
+    "Url",
+    "Worklet",
+    "CanvasRenderingContext2d",
+    "DataTransfer",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "FileReader",
+    "HtmlButtonElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlImageElement",
+    "HtmlInputElement",
+    "HtmlMediaElement",
+    "HtmlSelectElement",
+    "HtmlTextAreaElement",
+    "HtmlVideoElement",
+    "History",
+    "KeyboardEvent",
+    "MediaStream",
+    "MediaStreamTrack",
+    "Navigator",
+    "Node",
+    "Window",
+] }

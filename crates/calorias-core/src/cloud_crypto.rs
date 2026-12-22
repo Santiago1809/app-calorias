@@ -22,8 +22,9 @@ use chacha20poly1305::{
     },
 };
 use hkdf::Hkdf;
-use serde::{Deserialize, Serialize};
+use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
@@ -75,6 +76,7 @@ pub enum CryptoError {
 pub enum KeyPurpose {
     Data,
     AuthBinding,
+    RecordId,
 }
 
 impl KeyPurpose {
@@ -82,6 +84,7 @@ impl KeyPurpose {
         match self {
             KeyPurpose::Data => "data",
             KeyPurpose::AuthBinding => "auth-binding",
+            KeyPurpose::RecordId => "record-id",
         }
     }
 }
@@ -192,6 +195,23 @@ pub struct AuthBindingKey {
     bytes: [u8; KEY_LEN],
 }
 
+/// Key dedicated to deriving opaque server record ids (purpose `record-id`).
+/// Zeroized on drop; no Debug/Display/Serialize/Clone.
+///
+/// ```compile_fail
+/// fn needs_debug<T: std::fmt::Debug>() {}
+/// needs_debug::<calorias_core::cloud_crypto::RecordIdKey>();
+/// ```
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct RecordIdKey {
+    bytes: [u8; KEY_LEN],
+}
+
+#[cfg(test)]
+pub(crate) fn test_master_key(bytes: [u8; KEY_LEN], account_salt: [u8; SALT_LEN]) -> MasterKey {
+    MasterKey { bytes, account_salt }
+}
+
 impl MasterKey {
     /// Derives the purpose-bound sub-key for `purpose` via HKDF-SHA256.
     fn derive_subkey(&self, purpose: KeyPurpose) -> [u8; KEY_LEN] {
@@ -219,6 +239,18 @@ impl MasterKey {
             bytes: self.derive_subkey(KeyPurpose::AuthBinding),
         }
     }
+
+    /// Sub-key for opaque record identifiers; must only be used for that purpose.
+    pub fn record_id_key(&self) -> RecordIdKey {
+        RecordIdKey {
+            bytes: self.derive_subkey(KeyPurpose::RecordId),
+        }
+    }
+
+    /// Returns the per-account KDF salt embedded in the master key.
+    pub fn account_salt(&self) -> [u8; SALT_LEN] {
+        self.account_salt
+    }
 }
 
 impl DataKey {
@@ -232,6 +264,31 @@ impl AuthBindingKey {
     /// Constant-time equality for key comparison.
     pub fn ct_eq(&self, other: &Self) -> bool {
         bool::from(self.bytes.ct_eq(&other.bytes))
+    }
+}
+
+impl RecordIdKey {
+    /// Constant-time equality for key comparison.
+    pub fn ct_eq(&self, other: &Self) -> bool {
+        bool::from(self.bytes.ct_eq(&other.bytes))
+    }
+
+    /// Derives the opaque server record id: HMAC-SHA256 over
+    /// `kind || 0x00 || local_id`, returned as lowercase hex.
+    pub fn record_id(&self, kind: &str, local_id: &str) -> String {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.bytes)
+            .expect("HMAC accepts any key length");
+        mac.update(kind.as_bytes());
+        mac.update(&[0u8]);
+        mac.update(local_id.as_bytes());
+        let digest = mac.finalize().into_bytes();
+        let mut out = String::with_capacity(digest.len() * 2);
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for b in digest {
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        out
     }
 }
 

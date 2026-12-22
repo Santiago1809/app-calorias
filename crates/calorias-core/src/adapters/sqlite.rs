@@ -112,6 +112,27 @@ CREATE TABLE IF NOT EXISTS goal_history (
     date TEXT PRIMARY KEY,
     kcal REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sync_state (
+    kind TEXT NOT NULL,
+    local_id TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    fingerprint TEXT,
+    seq INTEGER,
+    edited_at_ms INTEGER NOT NULL DEFAULT 0,
+    device_id TEXT NOT NULL,
+    pending INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    schema_version INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (kind, local_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_state_record_id ON sync_state(record_id);
+
+CREATE TABLE IF NOT EXISTS sync_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 ";
 
 pub struct MealLog {

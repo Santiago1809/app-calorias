@@ -17,10 +17,14 @@ solo ve texto cifrado y metadatos mínimos.
      (`generate_account_salt`, generada en el dispositivo; no es secreta y se guarda con la
      cuenta).
    - La salida es la **clave maestra** (32 bytes).
-3. **Separación de subclaves** (`MasterKey::data_key`, `MasterKey::auth_binding_key`):
+3. **Separación de subclaves** (`MasterKey::data_key`, `MasterKey::auth_binding_key`,
+   `MasterKey::record_id_key`):
    HKDF-SHA256 con `ikm = clave maestra`, `salt = sal de 16 bytes de la cuenta`,
-   `info = "soma/cloud/v1/data"` o `"soma/cloud/v1/auth-binding"`, salida de 32 bytes.
-   `DataKey` y `AuthBindingKey` son tipos distintos: una clave nunca se usa para dos propósitos.
+   `info = "soma/cloud/v1/data"`, `"soma/cloud/v1/auth-binding"` o
+   `"soma/cloud/v1/record-id"`, salida de 32 bytes.
+   `DataKey`, `AuthBindingKey` y `RecordIdKey` son tipos distintos: una clave nunca se usa para
+   dos propósitos. `RecordIdKey::record_id(kind, local_id)` calcula
+   `HMAC-SHA256(kind || 0x00 || local_id)` en hexadecimal (S41): el servidor solo ve un id opaco.
 4. **Sobre cifrado** (`encrypt_record` / `decrypt_record`):
    - AEAD XChaCha20-Poly1305 con una nonce aleatoria nueva de 24 bytes por mensaje (CSPRNG).
    - Datos asociados (AAD): `record_id || ":" || schema_version || ":" || user_id` (decimal).
@@ -47,7 +51,7 @@ errores nunca contienen texto plano, claves ni la frase.
 
 ## Higiene de secretos
 
-- `MasterKey`, `DataKey`, `AuthBindingKey` y `RecoveryPhrase` se borran con `Zeroize` al
+- `MasterKey`, `DataKey`, `AuthBindingKey`, `RecordIdKey` y `RecoveryPhrase` se borran con `Zeroize` al
   destruirse (`ZeroizeOnDrop`); la semilla y las salidas intermedias usan `Zeroizing`.
   La limpieza en memoria es de mejor esfuerzo: el sistema operativo, el asignador o una
   volcada de memoria/swap pueden conservar copias.

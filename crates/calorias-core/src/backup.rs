@@ -7,7 +7,7 @@
 //! (1 MiB chunks, header bound as AAD) defined in `cloud_crypto`.
 //! Import runs in one SQLite transaction with crash-safe photo swap recovery.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -421,6 +421,89 @@ fn validate_item_strict(item: &FoodItem) -> Result<(), BackupError> {
     Ok(())
 }
 
+pub(crate) fn validate_meal_record(meal: &BackupMeal) -> Result<(), BackupError> {
+    validate_date(&meal.date, "fecha de comida")?;
+    if !validate_meal_id(&meal.id) {
+        return Err(BackupError::BadData("identificador de comida inválido".into()));
+    }
+    if !(0..=4_102_444_800).contains(&meal.eaten_at_unix) {
+        return Err(BackupError::BadData("hora de comida inválida".into()));
+    }
+    if meal.items.len() > MAX_ITEMS_PER_MEAL {
+        return Err(BackupError::BadData(
+            "una comida tiene demasiados alimentos".into(),
+        ));
+    }
+    for item in &meal.items {
+        validate_item_strict(item)?;
+    }
+    if let Some(photo) = &meal.photo
+        && !valid_photo_entry_name(photo)
+    {
+        return Err(BackupError::BadPhoto);
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_measurement_record(m: &Measurement) -> Result<(), BackupError> {
+    m.validate()
+        .map_err(|e| BackupError::BadData(e.to_string()))
+}
+
+pub(crate) fn validate_goal_record(g: &GoalEntry) -> Result<(), BackupError> {
+    validate_date(&g.date, "fecha de meta")?;
+    if !g.kcal.is_finite() || g.kcal <= 0.0 || g.kcal > 100_000.0 {
+        return Err(BackupError::BadData("meta calórica inválida".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_exercise_record(log: &ExerciseLog) -> Result<String, BackupError> {
+    validate_exercise_log(
+        &log.date,
+        log.day_index,
+        &log.exercise_name,
+        log.kg,
+        log.sets_mask,
+    )
+    .map_err(|e| BackupError::BadData(e.to_string()))
+}
+
+pub(crate) fn validate_custom_product_record(
+    cp: &BackupCustomProduct,
+) -> Result<(), BackupError> {
+    if !cp.product.is_valid() || !cp.product.has_nutrition() {
+        return Err(BackupError::BadData("producto propio inválido".into()));
+    }
+    if cp.updated_at < 0 || cp.updated_at > 4_102_444_800 {
+        return Err(BackupError::BadData(
+            "fecha de producto propio inválida".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_setting_record(key: &str, value: &str) -> Result<(), BackupError> {
+    if key.is_empty() || key.len() > 100 {
+        return Err(BackupError::BadData("ajuste inválido".into()));
+    }
+    if value.len() > MAX_SETTING_VALUE_BYTES || value.contains('\0') {
+        return Err(BackupError::BadData("valor de ajuste inválido".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn canonicalize_meal_record(meal: &BackupMeal) -> Result<BackupMeal, BackupError> {
+    validate_meal_record(meal)?;
+    Ok(BackupMeal {
+        id: meal.id.clone(),
+        date: meal.date.clone(),
+        eaten_at_unix: meal.eaten_at_unix,
+        items: meal.items.iter().map(normalize_export_item).collect(),
+        photo: None,
+    })
+}
+
 fn validate_data(data: &BackupData) -> Result<BackupData, BackupError> {
     if data.meals.len() > MAX_ROWS_PER_KIND
         || data.measurements.len() > MAX_ROWS_PER_KIND
@@ -437,46 +520,23 @@ fn validate_data(data: &BackupData) -> Result<BackupData, BackupError> {
     }
     let mut meal_ids = HashSet::new();
     for meal in &data.meals {
-        validate_date(&meal.date, "fecha de comida")?;
-        if !validate_meal_id(&meal.id) {
-            return Err(BackupError::BadData("identificador de comida inválido".into()));
-        }
+        validate_meal_record(meal)?;
         if !meal_ids.insert(meal.id.clone()) {
             return Err(BackupError::BadData(
                 "identificador de comida duplicado".into(),
             ));
         }
-        if !(0..=4_102_444_800).contains(&meal.eaten_at_unix) {
-            return Err(BackupError::BadData("hora de comida inválida".into()));
-        }
-        if meal.items.len() > MAX_ITEMS_PER_MEAL {
-            return Err(BackupError::BadData(
-                "una comida tiene demasiados alimentos".into(),
-            ));
-        }
-        for item in &meal.items {
-            validate_item_strict(item)?;
-        }
-        if let Some(photo) = &meal.photo
-            && !valid_photo_entry_name(photo)
-        {
-            return Err(BackupError::BadPhoto);
-        }
     }
     let mut measurement_dates = HashSet::new();
     for m in &data.measurements {
-        m.validate()
-            .map_err(|e| BackupError::BadData(e.to_string()))?;
+        validate_measurement_record(m)?;
         if !measurement_dates.insert(m.date.clone()) {
             return Err(BackupError::BadData("medición duplicada".into()));
         }
     }
     let mut goal_dates = HashSet::new();
     for g in &data.goal_history {
-        validate_date(&g.date, "fecha de meta")?;
-        if !g.kcal.is_finite() || g.kcal <= 0.0 || g.kcal > 100_000.0 {
-            return Err(BackupError::BadData("meta calórica inválida".into()));
-        }
+        validate_goal_record(g)?;
         if !goal_dates.insert(g.date.clone()) {
             return Err(BackupError::BadData("meta duplicada".into()));
         }
@@ -488,14 +548,7 @@ fn validate_data(data: &BackupData) -> Result<BackupData, BackupError> {
     }
     let mut log_keys = HashSet::new();
     for log in &data.exercise_logs {
-        let normalized = validate_exercise_log(
-            &log.date,
-            log.day_index,
-            &log.exercise_name,
-            log.kg,
-            log.sets_mask,
-        )
-        .map_err(|e| BackupError::BadData(e.to_string()))?;
+        let normalized = validate_exercise_record(log)?;
         if !log_keys.insert((log.date.clone(), log.day_index, normalized)) {
             return Err(BackupError::BadData(
                 "registro de rutina duplicado".into(),
@@ -504,25 +557,13 @@ fn validate_data(data: &BackupData) -> Result<BackupData, BackupError> {
     }
     let mut barcodes = HashSet::new();
     for cp in &data.custom_products {
-        if !cp.product.is_valid() || !cp.product.has_nutrition() {
-            return Err(BackupError::BadData("producto propio inválido".into()));
-        }
-        if cp.updated_at < 0 || cp.updated_at > 4_102_444_800 {
-            return Err(BackupError::BadData(
-                "fecha de producto propio inválida".into(),
-            ));
-        }
+        validate_custom_product_record(cp)?;
         if !barcodes.insert(cp.product.barcode.clone()) {
             return Err(BackupError::BadData("producto propio duplicado".into()));
         }
     }
     for (key, value) in &data.settings {
-        if key.is_empty() || key.len() > 100 {
-            return Err(BackupError::BadData("ajuste inválido".into()));
-        }
-        if value.len() > MAX_SETTING_VALUE_BYTES || value.contains('\0') {
-            return Err(BackupError::BadData("valor de ajuste inválido".into()));
-        }
+        validate_setting_record(key, value)?;
     }
     Ok(data.clone())
 }
@@ -578,7 +619,7 @@ fn normalize_export_number(value: f64, max: f64) -> f64 {
     }
 }
 
-fn normalize_export_item(item: &FoodItem) -> FoodItem {
+pub(crate) fn normalize_export_item(item: &FoodItem) -> FoodItem {
     FoodItem {
         name: sanitize_export_name(&item.name),
         grams: normalize_export_number(item.grams, 1_000_000.0),
@@ -1548,7 +1589,7 @@ pub fn preview_backup_file(
 // Export
 // ---------------------------------------------------------------------------
 
-fn export_settings(log: &MealLog) -> Result<BTreeMap<String, String>, BackupError> {
+pub(crate) fn export_settings(log: &MealLog) -> Result<BTreeMap<String, String>, BackupError> {
     let mut stmt = log
         .conn
         .prepare("SELECT key, value FROM settings ORDER BY key")?;
@@ -1566,15 +1607,48 @@ fn export_settings(log: &MealLog) -> Result<BTreeMap<String, String>, BackupErro
     Ok(out)
 }
 
-struct ExportMealRow {
-    local_id: i64,
-    backup_id: String,
-    date: String,
-    eaten_at_unix: i64,
-    items: Vec<FoodItem>,
+pub(crate) struct ExportMealRow {
+    pub(crate) local_id: i64,
+    pub(crate) backup_id: String,
+    pub(crate) date: String,
+    pub(crate) eaten_at_unix: i64,
+    pub(crate) items: Vec<FoodItem>,
 }
 
-fn export_meals(log: &MealLog) -> Result<Vec<ExportMealRow>, BackupError> {
+pub(crate) fn export_meals(log: &MealLog) -> Result<Vec<ExportMealRow>, BackupError> {
+    let mut items_by_meal: HashMap<i64, Vec<FoodItem>> = HashMap::new();
+    {
+        let mut items_stmt = log.conn.prepare(
+            "SELECT meal_id, name, grams, kcal, protein_g, carbs_g, fat_g, unit
+             FROM meal_items ORDER BY meal_id, position, id",
+        )?;
+        let item_rows = items_stmt.query_map([], |row| {
+            let meal_id: i64 = row.get(0)?;
+            let unit: String = row.get(7)?;
+            Ok((
+                meal_id,
+                FoodItem {
+                    name: row.get(1)?,
+                    grams: row.get(2)?,
+                    nutrients: Nutrients {
+                        kcal: row.get(3)?,
+                        protein_g: row.get(4)?,
+                        carbs_g: row.get(5)?,
+                        fat_g: row.get(6)?,
+                    },
+                    unit: PortionUnit::from_str_lossy(&unit),
+                    source: None,
+                },
+            ))
+        })?;
+        for item in item_rows {
+            let (meal_id, item) = item?;
+            items_by_meal
+                .entry(meal_id)
+                .or_default()
+                .push(normalize_export_item(&item));
+        }
+    }
     let mut meals_stmt = log.conn.prepare(
         "SELECT id, date, eaten_at_unix, COALESCE(backup_id, '') FROM meals ORDER BY date, eaten_at_unix, id",
     )?;
@@ -1594,31 +1668,9 @@ fn export_meals(log: &MealLog) -> Result<Vec<ExportMealRow>, BackupError> {
                 "una comida no tiene identificador estable".into(),
             ));
         }
-        let mut items = Vec::new();
-        let mut items_stmt = log.conn.prepare(
-            "SELECT name, grams, kcal, protein_g, carbs_g, fat_g, unit
-             FROM meal_items WHERE meal_id = ?1 ORDER BY position, id",
-        )?;
-        let item_rows = items_stmt.query_map(params![id], |row| {
-            let unit: String = row.get(6)?;
-            Ok(FoodItem {
-                name: row.get(0)?,
-                grams: row.get(1)?,
-                nutrients: Nutrients {
-                    kcal: row.get(2)?,
-                    protein_g: row.get(3)?,
-                    carbs_g: row.get(4)?,
-                    fat_g: row.get(5)?,
-                },
-                unit: PortionUnit::from_str_lossy(&unit),
-                source: None,
-            })
-        })?;
-        for item in item_rows {
-            items.push(normalize_export_item(&item?));
-            if items.len() >= MAX_ITEMS_PER_MEAL {
-                break;
-            }
+        let mut items = items_by_meal.remove(&id).unwrap_or_default();
+        if items.len() > MAX_ITEMS_PER_MEAL {
+            items.truncate(MAX_ITEMS_PER_MEAL);
         }
         let date = if crate::routine::is_valid_date(&raw_date) {
             raw_date
@@ -1637,7 +1689,7 @@ fn export_meals(log: &MealLog) -> Result<Vec<ExportMealRow>, BackupError> {
     Ok(out)
 }
 
-fn export_measurements(log: &MealLog) -> Result<(Vec<Measurement>, u64), BackupError> {
+pub(crate) fn export_measurements(log: &MealLog) -> Result<(Vec<Measurement>, u64), BackupError> {
     let mut stmt = log.conn.prepare(
         "SELECT date, weight_kg, waist_cm, neck_cm, hip_cm FROM measurements ORDER BY date",
     )?;
@@ -1655,7 +1707,7 @@ fn export_measurements(log: &MealLog) -> Result<(Vec<Measurement>, u64), BackupE
     let mut seen = HashSet::new();
     for row in rows {
         let m = row?;
-        if m.validate().is_err() || !seen.insert(m.date.clone()) {
+        if validate_measurement_record(&m).is_err() || !seen.insert(m.date.clone()) {
             skipped += 1;
             continue;
         }
@@ -1664,7 +1716,7 @@ fn export_measurements(log: &MealLog) -> Result<(Vec<Measurement>, u64), BackupE
     Ok((out, skipped))
 }
 
-fn export_goals(log: &MealLog) -> Result<(Vec<GoalEntry>, u64), BackupError> {
+pub(crate) fn export_goals(log: &MealLog) -> Result<(Vec<GoalEntry>, u64), BackupError> {
     let mut stmt = log
         .conn
         .prepare("SELECT date, kcal FROM goal_history ORDER BY date")?;
@@ -1679,12 +1731,7 @@ fn export_goals(log: &MealLog) -> Result<(Vec<GoalEntry>, u64), BackupError> {
     let mut seen = HashSet::new();
     for row in rows {
         let g = row?;
-        if !crate::routine::is_valid_date(&g.date)
-            || !g.kcal.is_finite()
-            || g.kcal <= 0.0
-            || g.kcal > 100_000.0
-            || !seen.insert(g.date.clone())
-        {
+        if validate_goal_record(&g).is_err() || !seen.insert(g.date.clone()) {
             skipped += 1;
             continue;
         }
@@ -1693,7 +1740,7 @@ fn export_goals(log: &MealLog) -> Result<(Vec<GoalEntry>, u64), BackupError> {
     Ok((out, skipped))
 }
 
-fn export_logs(log: &MealLog) -> Result<(Vec<ExerciseLog>, u64), BackupError> {
+pub(crate) fn export_logs(log: &MealLog) -> Result<(Vec<ExerciseLog>, u64), BackupError> {
     let mut stmt = log.conn.prepare(
         "SELECT date, day_index, exercise_name, kg, sets_mask FROM exercise_logs ORDER BY date, day_index, exercise_name",
     )?;
@@ -1738,7 +1785,9 @@ fn export_logs(log: &MealLog) -> Result<(Vec<ExerciseLog>, u64), BackupError> {
     Ok((out, skipped))
 }
 
-fn export_custom_products(log: &MealLog) -> Result<(Vec<BackupCustomProduct>, u64), BackupError> {
+pub(crate) fn export_custom_products(
+    log: &MealLog,
+) -> Result<(Vec<BackupCustomProduct>, u64), BackupError> {
     let mut stmt = log
         .conn
         .prepare("SELECT product_json, updated_at, unit FROM custom_products ORDER BY barcode")?;
@@ -1759,18 +1808,17 @@ fn export_custom_products(log: &MealLog) -> Result<(Vec<BackupCustomProduct>, u6
             continue;
         };
         product.unit = PortionUnit::from_str_lossy(&unit);
-        if !product.is_valid()
-            || !product.has_nutrition()
-            || !(0..=4_102_444_800).contains(&updated_at)
-            || !seen.insert(product.barcode.clone())
+        let cp = BackupCustomProduct {
+            product,
+            updated_at,
+        };
+        if validate_custom_product_record(&cp).is_err()
+            || !seen.insert(cp.product.barcode.clone())
         {
             skipped += 1;
             continue;
         }
-        out.push(BackupCustomProduct {
-            product,
-            updated_at,
-        });
+        out.push(cp);
     }
     Ok((out, skipped))
 }
@@ -2070,6 +2118,32 @@ fn set_setting_if_missing(
     Ok(changed > 0)
 }
 
+fn insert_meal_items(
+    tx: &rusqlite::Transaction<'_>,
+    meal_id: i64,
+    items: &[FoodItem],
+) -> Result<(), BackupError> {
+    for (position, item) in items.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO meal_items
+             (meal_id, position, name, grams, kcal, protein_g, carbs_g, fat_g, unit)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                meal_id,
+                position as i64,
+                item.name.trim(),
+                item.grams,
+                item.nutrients.kcal,
+                item.nutrients.protein_g,
+                item.nutrients.carbs_g,
+                item.nutrients.fat_g,
+                item.unit.as_str(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn insert_meal_rows(
     tx: &rusqlite::Transaction<'_>,
     meal: &BackupMeal,
@@ -2092,25 +2166,204 @@ fn insert_meal_rows(
         params![meal.date, meal.eaten_at_unix, meal.id],
     )?;
     let id = tx.last_insert_rowid();
-    for (position, item) in meal.items.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO meal_items
-             (meal_id, position, name, grams, kcal, protein_g, carbs_g, fat_g, unit)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                id,
-                position as i64,
-                item.name.trim(),
-                item.grams,
-                item.nutrients.kcal,
-                item.nutrients.protein_g,
-                item.nutrients.carbs_g,
-                item.nutrients.fat_g,
-                item.unit.as_str(),
-            ],
-        )?;
-    }
+    insert_meal_items(tx, id, &meal.items)?;
     Ok(Some(id))
+}
+
+pub(crate) fn write_meal_record(
+    tx: &rusqlite::Transaction<'_>,
+    existing_id: Option<i64>,
+    meal: &BackupMeal,
+) -> Result<i64, BackupError> {
+    if let Some(id) = existing_id {
+        tx.execute(
+            "UPDATE meals SET date = ?1, eaten_at_unix = ?2, backup_id = ?3 WHERE id = ?4",
+            params![meal.date, meal.eaten_at_unix, meal.id, id],
+        )?;
+        tx.execute("DELETE FROM meal_items WHERE meal_id = ?1", params![id])?;
+        insert_meal_items(tx, id, &meal.items)?;
+        Ok(id)
+    } else {
+        insert_meal_rows(tx, meal, false)?
+            .ok_or_else(|| BackupError::Store("no se insertó la comida".into()))
+    }
+}
+
+pub(crate) fn delete_meal_record_by_backup_id(
+    tx: &rusqlite::Transaction<'_>,
+    backup_id: &str,
+) -> Result<Option<i64>, BackupError> {
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM meals WHERE backup_id = ?1",
+            params![backup_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        tx.execute("DELETE FROM meal_items WHERE meal_id = ?1", params![id])?;
+        tx.execute("DELETE FROM meals WHERE id = ?1", params![id])?;
+    }
+    Ok(existing)
+}
+
+pub(crate) fn write_measurement_record(
+    tx: &rusqlite::Transaction<'_>,
+    m: &Measurement,
+) -> Result<(), BackupError> {
+    tx.execute(
+        "INSERT INTO measurements (date, weight_kg, waist_cm, neck_cm, hip_cm)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(date) DO UPDATE SET
+            weight_kg = excluded.weight_kg,
+            waist_cm = excluded.waist_cm,
+            neck_cm = excluded.neck_cm,
+            hip_cm = excluded.hip_cm",
+        params![
+            m.date,
+            m.weight_kg,
+            m.waist_cm,
+            m.neck_cm,
+            m.hip_cm
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_goal_record(
+    tx: &rusqlite::Transaction<'_>,
+    g: &GoalEntry,
+) -> Result<(), BackupError> {
+    tx.execute(
+        "INSERT INTO goal_history (date, kcal) VALUES (?1, ?2)
+         ON CONFLICT(date) DO UPDATE SET kcal = excluded.kcal",
+        params![g.date, g.kcal],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_exercise_log_record(
+    tx: &rusqlite::Transaction<'_>,
+    l: &ExerciseLog,
+    normalized_name: &str,
+) -> Result<(), BackupError> {
+    tx.execute(
+        "INSERT INTO exercise_logs (date, day_index, exercise_name, kg, sets_mask)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(date, day_index, exercise_name) DO UPDATE SET
+            kg = excluded.kg,
+            sets_mask = excluded.sets_mask",
+        params![
+            l.date,
+            i64::from(l.day_index),
+            normalized_name,
+            l.kg,
+            i64::from(l.sets_mask)
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_custom_product_record(
+    tx: &rusqlite::Transaction<'_>,
+    cp: &BackupCustomProduct,
+) -> Result<(), BackupError> {
+    let json = serde_json::to_string(&cp.product)
+        .map_err(|e| BackupError::BadData(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO custom_products (barcode, product_json, updated_at, unit)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(barcode) DO UPDATE SET
+            product_json = excluded.product_json,
+            updated_at = excluded.updated_at,
+            unit = excluded.unit",
+        params![
+            cp.product.barcode,
+            json,
+            cp.updated_at,
+            cp.product.unit.as_str()
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_setting_record(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    value: &str,
+) -> Result<(), BackupError> {
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn write_profile_record(
+    tx: &rusqlite::Transaction<'_>,
+    profile: &Profile,
+) -> Result<(), BackupError> {
+    let json = serde_json::to_string(profile)
+        .map_err(|e| BackupError::BadData(e.to_string()))?;
+    write_setting_record(tx, "profile", &json)
+}
+
+pub(crate) fn write_routine_record(
+    tx: &rusqlite::Transaction<'_>,
+    record: &RoutineRecord,
+) -> Result<(), BackupError> {
+    let json = serde_json::to_string(&record.normalized())
+        .map_err(|e| BackupError::BadData(e.to_string()))?;
+    write_setting_record(tx, "routine", &json)
+}
+
+pub(crate) fn delete_measurement_record(
+    tx: &rusqlite::Transaction<'_>,
+    date: &str,
+) -> Result<(), BackupError> {
+    tx.execute("DELETE FROM measurements WHERE date = ?1", params![date])?;
+    Ok(())
+}
+
+pub(crate) fn delete_goal_record(
+    tx: &rusqlite::Transaction<'_>,
+    date: &str,
+) -> Result<(), BackupError> {
+    tx.execute("DELETE FROM goal_history WHERE date = ?1", params![date])?;
+    Ok(())
+}
+
+pub(crate) fn delete_exercise_log_record(
+    tx: &rusqlite::Transaction<'_>,
+    date: &str,
+    day_index: u8,
+    exercise_name: &str,
+) -> Result<(), BackupError> {
+    tx.execute(
+        "DELETE FROM exercise_logs WHERE date = ?1 AND day_index = ?2 AND exercise_name = ?3",
+        params![date, i64::from(day_index), exercise_name],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn delete_custom_product_record(
+    tx: &rusqlite::Transaction<'_>,
+    barcode: &str,
+) -> Result<(), BackupError> {
+    tx.execute(
+        "DELETE FROM custom_products WHERE barcode = ?1",
+        params![barcode],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn delete_setting_record(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+) -> Result<(), BackupError> {
+    tx.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
+    Ok(())
 }
 
 fn stage_photo_from_zip(

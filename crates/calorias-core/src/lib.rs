@@ -3,6 +3,7 @@ pub mod backup;
 pub mod barcode;
 pub mod barcode_decode;
 pub mod cloud_crypto;
+pub mod cloud_sync;
 pub mod domain;
 pub mod exercise_image;
 pub mod exercise_index;

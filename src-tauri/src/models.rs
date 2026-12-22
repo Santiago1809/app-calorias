@@ -992,6 +992,12 @@ mod tests {
 
     static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+    /// The active download is process-wide: tests that touch it must not overlap.
+    fn download_state_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: StdMutex<()> = StdMutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -1395,6 +1401,7 @@ mod tests {
 
     #[test]
     fn concurrent_download_of_same_id_is_rejected() {
+        let _serial = download_state_lock();
         let _first = begin_download("concurrent-test").unwrap();
         assert_eq!(
             begin_download("concurrent-test").unwrap_err(),
@@ -1408,6 +1415,7 @@ mod tests {
 
     #[test]
     fn delete_selected_clears_selection_and_select_requires_installed() {
+        let _serial = download_state_lock();
         let dir = TempDir::new();
         let store = ModelStore::new(dir.path().join("models"));
         let mut log = MealLog::open_in_memory().unwrap();
@@ -1449,6 +1457,7 @@ mod tests {
 
     #[test]
     fn list_reports_downloading_progress() {
+        let _serial = download_state_lock();
         let dir = TempDir::new();
         let store = ModelStore::new(dir.path().join("models"));
         let log = MealLog::open_in_memory().unwrap();

@@ -32,7 +32,7 @@
 |---|---|
 | **Sitio web** | [aioniq-soma.vercel.app](https://aioniq-soma.vercel.app/) |
 | **Última versión** | [Releases · última versión](https://github.com/Santiago1809/soma/releases/latest) |
-| **APK directo (v0.5.2)** | [soma-0.5.2.apk](https://github.com/Santiago1809/soma/releases/download/v0.5.2/soma-0.5.2.apk) · 290 MB |
+| **APK directo (v0.5.3)** | [soma-0.5.3.apk](https://github.com/Santiago1809/soma/releases/download/v0.5.3/soma-0.5.3.apk) · 290 MB |
 | **Todas las versiones** | [github.com/Santiago1809/soma/releases](https://github.com/Santiago1809/soma/releases) |
 
 **Instalación**
@@ -77,6 +77,7 @@ Gemini, OpenAI o Anthropic, con el modelo elegido desde una lista que puedes act
 
 **Entrenar**
 - **Rutina de gimnasio generada** según tus días, nivel, equipo y limitaciones.
+- **Máquinas por foto:** fotografía las máquinas de tu gimnasio, la IA las identifica en español y la rutina usa solo esa lista más ejercicios de peso corporal; puedes corregirla, agregar o quitar máquinas antes de crear la rutina.
 - Un **ejercicio por tarjeta**, con deslizar o botones, **imágenes de referencia** de cómo se hace, marcas de series y registro de pesos (solo donde tiene sentido: el cardio y el peso corporal no piden kilos).
 - **Foto de la comida a pantalla completa**, para guardarla en la galería o compartirla.
 
@@ -96,6 +97,7 @@ Gemini, OpenAI o Anthropic, con el modelo elegido desde una lista que puedes act
 - **Qué sale del teléfono, y solo cuando lo pides:**
   - la foto o el texto de una comida, a tu proveedor de IA;
   - tu perfil, meta, medidas y preferencias, al mismo proveedor, si generas una rutina;
+  - las fotos de las máquinas de gimnasio, al mismo proveedor, para identificarlas; no se guardan en el teléfono;
   - nombres de alimentos, para buscar sus calorías en la web;
   - el código de barras, a Open Food Facts.
 - Las descargas (actualizaciones, modelos de voz, imágenes de ejercicios) solo se aceptan desde orígenes permitidos, con tamaño máximo y verificación de contenido.

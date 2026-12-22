@@ -409,12 +409,20 @@ function mockScript() {
       overview.plan.adaptive_days = 0;
     }
 
+    const machineLongName =
+      'Máquina de remo profesional con asiento deslizante, respaldo ajustable y pantalla de entrenamiento';
     const prefs = {
       days_per_week: scenario === 'rutina-mobile-ancha' ? 6 : 4,
       level: 'intermediate',
       session_minutes: scenario === 'rutina-90' ? 90 : 60,
       equipment: 'full_gym',
       limitations: null,
+      machines:
+        scenario === 'rutina-maquinas-lista'
+          ? ['Prensa de piernas', machineLongName]
+          : scenario === 'rutina-maquinas-error'
+            ? ['Prensa de piernas']
+            : [],
     };
 
     function routineFor(name) {
@@ -860,6 +868,28 @@ function mockScript() {
           return routineFor('Rutina nueva de prueba');
         case 'save_routine':
           return p.record;
+        case 'recognize_machines': {
+          const images = Array.isArray(p.images) ? p.images : [];
+          window.__recognizeMachinesCalls = window.__recognizeMachinesCalls || [];
+          window.__recognizeMachinesCalls.push({ count: images.length });
+          if (scenario === 'rutina-maquinas-cargando') {
+            await delay(1800);
+            return ['Polea alta'];
+          }
+          if (scenario === 'rutina-maquinas-error') {
+            await delay(120);
+            if (window.__recognizeMachinesCalls.length === 1) {
+              throw { kind: 'api', message: 'HTTP 429: saturado' };
+            }
+            return ['Polea alta', 'Prensa de piernas'];
+          }
+          if (scenario === 'rutina-maquinas-sin-resultados') {
+            await delay(150);
+            return [];
+          }
+          await delay(150);
+          return ['Polea alta', 'Mancuernas'];
+        }
         case 'resolve_routine_references':
           window.__resolveRoutineCalls = (window.__resolveRoutineCalls || 0) + 1;
           if (scenario === 'rutina-resolve-fail') {
@@ -1666,6 +1696,26 @@ async function main() {
         const file = new File([bytes], 'etiqueta.png', { type: 'image/png' });
         const dt = new DataTransfer();
         dt.items.add(file);
+        el.files = dt.files;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`,
+    );
+    if (!ok) throw new Error(`No encontré input de archivo ${selector}`);
+  };
+
+  const setFiles = async (selector, count) => {
+    const b64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=';
+    const ok = await evaluate(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        const bytes = Uint8Array.from(atob(${JSON.stringify(b64)}), (c) => c.charCodeAt(0));
+        const dt = new DataTransfer();
+        for (let i = 0; i < ${count}; i++) {
+          dt.items.add(new File([bytes], 'maquina-' + i + '.png', { type: 'image/png' }));
+        }
         el.files = dt.files;
         el.dispatchEvent(new Event('change', { bubbles: true }));
         return true;
@@ -4476,6 +4526,222 @@ async function main() {
         console.log(`FAIL Rutina duración personalizada\n     - ${issues.join('\n     - ')}`);
       } else {
         console.log('OK   Rutina duración personalizada  preset→custom enfoca, error inválido y edición lo limpia');
+      }
+    }
+
+    // ---------- Rutina: máquinas disponibles con fotos ----------
+    {
+      const issues = [];
+      const machineLongName =
+        'Máquina de remo profesional con asiento deslizante, respaldo ajustable y pantalla de entrenamiento';
+      const openRoutine = async (scenario) => {
+        await load(scenario);
+        await waitH1('Hoy');
+        await clickSelector('button[aria-label="Rutina"]');
+        await waitDocTitle('Rutina');
+      };
+      const leaveDirtyRoutine = async (name) => {
+        await clickText('Volver a Hoy');
+        await expectDialog(name, '¿Descartar la rutina nueva?', 'Seguir aquí', 'Sí, descartar');
+        await clickText('Sí, descartar');
+        await waitH1('Hoy');
+      };
+
+      // Vacío: ayuda, botones y sin lista.
+      await openRoutine('rutina-maquinas-vacio');
+      await waitFor(`document.querySelector('#r-machines-label') !== null`, 3000);
+      await check('Rutina máquinas vacío');
+      const vacio = await evaluate(`(() => ({
+        help: document.querySelector('#r-machines-help')?.textContent.trim() || '',
+        buttons: Array.from(document.querySelectorAll('.machines-field button')).map((b) => b.textContent.replace(/\\s+/g, ' ').trim()),
+        rows: document.querySelectorAll('.machine-row').length,
+        hasQuitarTodas: Array.from(document.querySelectorAll('.machines-field button')).some((b) => b.textContent.includes('Quitar todas')),
+      }))()`);
+      if (vacio.help !== 'Opcional. Toma fotos de las máquinas y la rutina usará solo esas.') issues.push(`ayuda vacía inesperada: ${JSON.stringify(vacio.help)}`);
+      if (!vacio.buttons.includes('Tomar foto') || !vacio.buttons.includes('Elegir fotos') || !vacio.buttons.includes('Agregar máquina')) issues.push(`botones vacíos inesperados: ${JSON.stringify(vacio.buttons)}`);
+      if (vacio.rows !== 0 || vacio.hasQuitarTodas) issues.push(`estado vacío inesperado: ${JSON.stringify(vacio)}`);
+      await goBackHoy();
+
+      // An unreadable file must leave the loading state and must not offer a retry that does nothing.
+      await openRoutine('rutina-maquinas-vacio');
+      await waitFor(`document.querySelector('#r-machines-label') !== null`, 3000);
+      await evaluate(`(() => {
+        const RealReader = window.FileReader;
+        window.FileReader = class extends RealReader {
+          readAsDataURL() { setTimeout(() => this.onerror && this.onerror(new Event('error')), 300); }
+        };
+        const input = document.querySelector('.machines-field input[multiple]');
+        const dt = new DataTransfer();
+        dt.items.add(new File(['x'], 'rota.jpg', { type: 'image/jpeg' }));
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      if (!(await waitFor(`!!document.querySelector('.machine-busy')`, 250))) issues.push('preparar fotos no muestra progreso');
+      if (!(await waitFor(`(document.querySelector('.machines-field [role="alert"]')?.textContent || '').includes('No pude')`, 2500))) issues.push('foto ilegible sin aviso');
+      const unreadable = await evaluate(`({
+        busy: !!document.querySelector('.machine-busy'),
+        retry: Array.from(document.querySelectorAll('.machines-field [role="alert"] button')).length,
+      })`);
+      if (unreadable.busy || unreadable.retry !== 0) issues.push(`foto ilegible: ${JSON.stringify(unreadable)}`);
+      await goBackHoy();
+
+      // Lista con nombres largos, edición, agregar, borrar, ocultar con peso corporal y confirmar Quitar todas.
+      await openRoutine('rutina-maquinas-lista');
+      await waitFor(`document.querySelectorAll('.machine-row').length === 2`, 3000);
+      await check('Rutina máquinas lista');
+      const lista = await evaluate(`(() => ({
+        values: Array.from(document.querySelectorAll('.machine-row input')).map((i) => i.value),
+        deletes: Array.from(document.querySelectorAll('.machine-row .machine-remove')).map((b) => b.getAttribute('aria-label')),
+        help: !!document.querySelector('#r-machines-help'),
+      }))()`);
+      if (lista.values[0] !== 'Prensa de piernas' || !lista.values[1]?.includes('Máquina de remo profesional')) issues.push(`valores inesperados: ${JSON.stringify(lista.values)}`);
+      if (lista.deletes[0] !== 'Quitar Prensa de piernas') issues.push(`aria de borrar inesperado: ${JSON.stringify(lista.deletes)}`);
+      if (lista.help) issues.push('la ayuda se muestra con la lista llena');
+
+      // Ocultar con peso corporal conserva la lista.
+      await evaluate(`(() => { const s = document.querySelector('#r-equipment'); s.value = 'bodyweight'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      await waitFor(`document.querySelector('#r-machines-label') === null`, 2000);
+      await evaluate(`(() => { const s = document.querySelector('#r-equipment'); s.value = 'full_gym'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      await waitFor(`document.querySelectorAll('.machine-row').length === 2`, 2000);
+
+      // Agregar máquina a mano enfoca el nuevo campo; editar no lo desenfoca.
+      await clickText('Agregar máquina');
+      await waitFor(`document.querySelectorAll('.machine-row').length === 3`, 2000);
+      await waitFor(`document.activeElement && document.activeElement.id === 'r-machine-2'`, 2000);
+      await fill('#r-machine-2', 'Mi máquina');
+      const editState = await evaluate(`(() => ({
+        value: document.querySelector('#r-machine-2')?.value,
+        focused: document.activeElement?.id,
+        pending: !!Array.from(document.querySelectorAll('main [role="status"]')).find((e) => e.textContent.includes('Cambios sin aplicar')),
+      }))()`);
+      if (editState.value !== 'Mi máquina' || editState.focused !== 'r-machine-2') issues.push(`edición perdió valor o foco: ${JSON.stringify(editState)}`);
+      if (!editState.pending) issues.push('editar máquinas no marcó cambios sin aplicar');
+
+      // Borrar una fila mueve el foco a la siguiente.
+      await clickSelector('button[aria-label="Quitar Prensa de piernas"]');
+      await waitFor(`document.querySelectorAll('.machine-row').length === 2`, 2000);
+      await waitFor(`document.activeElement && document.activeElement.id === 'r-machine-0'`, 2000);
+      const afterDelete = await evaluate(`Array.from(document.querySelectorAll('.machine-row input')).map((i) => i.value)`);
+      if (afterDelete[0] !== machineLongName || afterDelete[1] !== 'Mi máquina') issues.push(`borrar fila inesperado: ${JSON.stringify(afterDelete)}`);
+
+      // Quitar todas pide confirmación con la opción segura primero.
+      await clickText('Quitar todas');
+      await expectDialog('Rutina máquinas confirmar', '¿Quitar todas las máquinas?', 'Conservar', 'Sí, quitar todas');
+      await clickText('Conservar');
+      await waitFor(`document.querySelectorAll('.machine-row').length === 2`, 2000);
+      await clickText('Quitar todas');
+      await expectDialog('Rutina máquinas confirmar 2', '¿Quitar todas las máquinas?', 'Conservar', 'Sí, quitar todas');
+      await clickText('Sí, quitar todas');
+      await waitFor(`document.querySelectorAll('.machine-row').length === 0`, 2000);
+      await waitFor(`document.querySelector('#r-machines-help') !== null`, 2000);
+      await waitFor(`document.activeElement && document.activeElement.id === 'r-machine-add'`, 2000);
+
+      // 320 px: sin desborde horizontal y tozos de al menos 44 px.
+      await evaluate(`(() => { const s = document.querySelector('#r-equipment'); return true; })()`);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 2, mobile: true });
+      await evaluate(`(() => {
+        const add = document.querySelector('#r-machine-add');
+        if (add) add.click();
+        return true;
+      })()`);
+      await waitFor(`document.querySelectorAll('.machine-row').length === 1`, 2000);
+      await fill('#r-machine-0', machineLongName);
+      await sleep(120);
+      const mobile = await evaluate(`(() => {
+        const doc = document.documentElement;
+        const targets = Array.from(document.querySelectorAll('.machines-field .btn, .machine-remove')).map((b) => {
+          const r = b.getBoundingClientRect();
+          return { w: Math.round(r.width), h: Math.round(r.height), text: b.textContent.trim() || b.getAttribute('aria-label') || '' };
+        });
+        const small = targets.filter((t) => t.w < 44 || t.h < 44);
+        const rowInput = document.querySelector('.machine-row input');
+        return {
+          scrollWidth: doc.scrollWidth,
+          innerWidth: window.innerWidth,
+          clientWidth: doc.clientWidth || window.innerWidth,
+          rowWidth: Math.round(document.querySelector('.machine-row')?.getBoundingClientRect().width || 0),
+          inputScroll: rowInput ? rowInput.scrollWidth : 0,
+          inputClient: rowInput ? rowInput.clientWidth : 0,
+          small,
+        };
+      })()`);
+      if (mobile.scrollWidth > mobile.innerWidth + 1 || mobile.scrollWidth > mobile.clientWidth + 1) {
+        issues.push(`desborde horizontal 320px: scrollWidth=${mobile.scrollWidth} innerWidth=${mobile.innerWidth}`);
+      }
+      if (mobile.small.length) issues.push(`objetivos táctiles pequeños: ${JSON.stringify(mobile.small)}`);
+      if (mobile.inputClient > 0 && mobile.inputScroll < mobile.inputClient) issues.push(`input sin espacio para desplazar nombre largo: ${JSON.stringify(mobile)}`);
+      await evaluate(`document.querySelector('main h1')?.focus(); true`);
+      await check('Rutina máquinas 320');
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 2, mobile: true });
+      await leaveDirtyRoutine('Rutina máquinas salir con cambios');
+
+      // Cargando: Cancelar ignora un resultado tardío.
+      await openRoutine('rutina-maquinas-cargando');
+      await waitFor(`document.querySelector('#r-machines-label') !== null`, 3000);
+      await setFiles('input[aria-label="Elegir fotos de máquinas"]', 1);
+      const sawLoading = await waitFor(`document.querySelector('.machine-busy')?.textContent.includes('Identificando máquinas…')`, 2500);
+      if (!sawLoading) issues.push('no apareció Identificando máquinas…');
+      const loadingOk = await waitFor(`!!Array.from(document.querySelectorAll('.machine-busy button')).find((b) => b.textContent.trim() === 'Cancelar')`, 1500);
+      if (!loadingOk) issues.push('no apareció el botón Cancelar durante el análisis');
+      await check('Rutina máquinas cargando');
+      await clickText('Cancelar');
+      await waitFor(`document.querySelector('.machine-busy') === null`, 1500);
+      await sleep(2000);
+      const afterCancel = await evaluate(`({
+        rows: document.querySelectorAll('.machine-row').length,
+        calls: (window.__recognizeMachinesCalls || []).length,
+      })`);
+      if (afterCancel.rows !== 0) issues.push(`resultado tardío tras cancelar alteró la lista: ${JSON.stringify(afterCancel)}`);
+      if (afterCancel.calls < 1) issues.push('no se llamó recognize_machines');
+      await goBackHoy();
+
+      // Error: mensaje amigable, conserva lista y reintenta sin perderla.
+      await openRoutine('rutina-maquinas-error');
+      await waitFor(`document.querySelectorAll('.machine-row').length === 1`, 3000);
+      await setFiles('input[aria-label="Elegir fotos de máquinas"]', 1);
+      await waitFor(`!!document.querySelector('.machines-field [role="alert"]')`, 3000);
+      const errorState = await evaluate(`(() => ({
+        text: document.querySelector('.machines-field [role="alert"]')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        rows: Array.from(document.querySelectorAll('.machine-row input')).map((i) => i.value),
+        retry: !!Array.from(document.querySelectorAll('.machines-field button')).find((b) => b.textContent.trim() === 'Reintentar'),
+      }))()`);
+      if (!errorState.retry) issues.push('error de máquinas sin Reintentar');
+      if (errorState.rows.length !== 1 || errorState.rows[0] !== 'Prensa de piernas') issues.push(`error perdió la lista: ${JSON.stringify(errorState.rows)}`);
+      if (!/rechaz|saturad/i.test(errorState.text)) issues.push(`mensaje de error inesperado: ${JSON.stringify(errorState.text)}`);
+      await check('Rutina máquinas error');
+      await clickText('Reintentar');
+      await waitFor(`Array.from(document.querySelectorAll('main [role="status"]')).some((e) => e.textContent.includes('Encontramos 2 máquinas. Revisa la lista antes de crear la rutina.'))`, 3000);
+      const retried = await evaluate(`({
+        values: Array.from(document.querySelectorAll('.machine-row input')).map((i) => i.value),
+        calls: (window.__recognizeMachinesCalls || []).length,
+        alert: !!document.querySelector('.machines-field [role="alert"]'),
+      })`);
+      if (JSON.stringify(retried.values) !== JSON.stringify(['Prensa de piernas', 'Polea alta'])) issues.push(`reintento no fusionó sin duplicar: ${JSON.stringify(retried.values)}`);
+      if (retried.calls !== 2 || retried.alert) issues.push(`reintento inesperado: ${JSON.stringify(retried)}`);
+      await leaveDirtyRoutine('Rutina máquinas salir tras reintento');
+
+      // Sin resultados: mensaje exacto y aviso de más de 6 fotos.
+      await openRoutine('rutina-maquinas-sin-resultados');
+      await waitFor(`document.querySelector('#r-machines-label') !== null`, 3000);
+      await setFiles('input[aria-label="Elegir fotos de máquinas"]', 7);
+      const emptyOk = await waitFor(`Array.from(document.querySelectorAll('main [role="status"]')).some((e) => e.textContent.includes('No reconocimos máquinas en esas fotos. Prueba con más luz o escríbelas a mano.'))`, 3000);
+      if (!emptyOk) issues.push('no apareció el mensaje de sin resultados');
+      const noteOk = await waitFor(`Array.from(document.querySelectorAll('main [role="status"]')).some((e) => e.textContent.includes('Solo usamos las primeras 6 fotos.'))`, 2000);
+      if (!noteOk) issues.push('no avisó que solo usa las primeras 6 fotos');
+      const noResults = await evaluate(`({
+        rows: document.querySelectorAll('.machine-row').length,
+        lastCount: (window.__recognizeMachinesCalls || []).slice(-1)[0]?.count ?? -1,
+        help: !!document.querySelector('#r-machines-help'),
+      })`);
+      if (noResults.rows !== 0 || noResults.lastCount !== 6 || !noResults.help) issues.push(`sin resultados inesperado: ${JSON.stringify(noResults)}`);
+      await check('Rutina máquinas sin resultados');
+      await goBackHoy();
+
+      if (issues.length) {
+        failures.push({ name: 'Rutina máquinas disponibles', issues });
+        console.log(`FAIL Rutina máquinas disponibles\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   Rutina máquinas disponibles  vacío, lista larga, foco, confirmación, cargando/cancelar, error/reintento y sin resultados');
       }
     }
 

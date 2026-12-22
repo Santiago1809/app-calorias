@@ -45,6 +45,9 @@ use logic::{
     carousel_index_from_scroll, carousel_step,
     level_label, normalize_exercise_name_ui, parse_kg_input, parse_routine_minutes,
     request_result_is_stale, routine_duration_changed, routine_duration_edit_text,
+    merge_machine_names, normalize_machine_names, machine_found_status, machine_batch_note,
+    MACHINE_ANALYZING_LABEL, MACHINE_EMPTY_RESULT, MACHINE_HELP, MACHINE_MAX_COUNT,
+    MACHINE_MAX_PHOTOS,
     routine_duration_from_saved, routine_duration_select_custom, routine_duration_select_preset,
     RoutineDurationForm,
     routine_context_line, routine_day_is_today,
@@ -679,6 +682,13 @@ struct Ctx {
     form_initial: RwSignal<SettingsForm>,
     update_seq: RwSignal<u64>,
     routine_gen_seq: RwSignal<u64>,
+    machine_busy: RwSignal<bool>,
+    machine_seq: RwSignal<u64>,
+    machine_count: RwSignal<usize>,
+    machine_error: RwSignal<Option<AnalyzeErrorDto>>,
+    machine_status: RwSignal<Option<String>>,
+    machine_notice: RwSignal<Option<String>>,
+    machine_retry_photos: RwSignal<Vec<String>>,
     loaded: RwSignal<bool>,
     today: RwSignal<TodayDto>,
     source: RwSignal<Option<MealSource>>,
@@ -843,6 +853,7 @@ struct RoutineForm {
     duration: RoutineDurationForm,
     equipment: String,
     limitations: String,
+    machines: Vec<String>,
     session_error: Option<String>,
     error: Option<String>,
 }
@@ -855,6 +866,7 @@ impl RoutineForm {
             duration: routine_duration_from_saved(prefs.session_minutes),
             equipment: prefs.equipment.clone(),
             limitations: prefs.limitations.clone().unwrap_or_default(),
+            machines: normalize_machine_names(&prefs.machines),
             session_error: None,
             error: None,
         }
@@ -871,6 +883,7 @@ impl RoutineForm {
             } else {
                 Some(self.limitations.clone())
             },
+            machines: normalize_machine_names(&self.machines),
         }
     }
 
@@ -881,6 +894,7 @@ impl RoutineForm {
             session_minutes: prefs.session_minutes,
             equipment: prefs.equipment.clone(),
             limitations: prefs.limitations.clone(),
+            machines: prefs.machines.clone(),
         }
     }
 }
@@ -1117,6 +1131,7 @@ enum ConfirmAction {
     DeleteSavedProduct,
     CancelUpdateDownload,
     CancelRoutineGenerationStay,
+    RemoveAllMachines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1172,6 +1187,9 @@ fn restore_current_history(stack: &NavStack<Screen>) -> bool {
 }
 
 fn apply_screen(ctx: Ctx, screen: Screen) {
+    if screen != Screen::Rutina && ctx.machine_busy.get_untracked() {
+        cancel_machine_analysis(ctx);
+    }
     let next_epoch = ctx.nav_epoch.get_untracked().wrapping_add(1);
     ctx.nav_epoch.set(next_epoch);
     if let Some(meta) = ctx.confirm_meta.get_untracked()
@@ -1353,6 +1371,7 @@ fn routine_prefs_dirty(ctx: Ctx) -> bool {
         session_minutes: state.preferences.session_minutes,
         equipment: state.preferences.equipment.clone(),
         limitations: state.preferences.limitations.clone(),
+        machines: state.preferences.machines.clone(),
     };
     let form = ctx.routine_form.get_untracked();
     routine_prefs_changed(&generated, &form.to_prefs())
@@ -1551,7 +1570,7 @@ fn apply_leave_confirmation(ctx: Ctx, reason: ConfirmReason) {
             cancel_routine_generation(ctx);
         }
         ConfirmReason::DeleteMeal | ConfirmReason::DeleteSavedProduct => {}
-        ConfirmReason::CancelUpdateDownload => {}
+        ConfirmReason::CancelUpdateDownload | ConfirmReason::RemoveAllMachines => {}
     }
     perform_back(ctx);
 }
@@ -1582,6 +1601,7 @@ fn confirm_danger(ctx: Ctx) {
         ConfirmAction::DeleteSavedProduct => delete_manual_product_confirmed(ctx),
         ConfirmAction::CancelUpdateDownload => cancel_update_download(ctx),
         ConfirmAction::CancelRoutineGenerationStay => cancel_routine_generation(ctx),
+        ConfirmAction::RemoveAllMachines => remove_all_machines(ctx),
     }
 }
 
@@ -1898,8 +1918,24 @@ fn routine_tab_index(prefs: &RoutinePreferencesDto) -> usize {
     routine_today_tab(prefs.days_per_week, &today).index
 }
 
+fn set_routine_form(ctx: Ctx, form: RoutineForm) {
+    ctx.machine_count.set(form.machines.len());
+    ctx.routine_form.set(form);
+}
+
+fn reset_machine_analysis(ctx: Ctx) {
+    let seq = ctx.machine_seq.get_untracked().wrapping_add(1);
+    ctx.machine_seq.set(seq);
+    ctx.machine_busy.set(false);
+    ctx.machine_error.set(None);
+    ctx.machine_status.set(None);
+    ctx.machine_notice.set(None);
+    ctx.machine_retry_photos.set(Vec::new());
+}
+
 fn apply_routine_state(ctx: Ctx, state: RoutineStateDto) {
-    ctx.routine_form.set(RoutineForm::from_prefs(&state.preferences));
+    reset_machine_analysis(ctx);
+    set_routine_form(ctx, RoutineForm::from_prefs(&state.preferences));
     ctx.routine_draft.set(None);
     ctx.routine_day_tab.set(routine_tab_index(&state.preferences));
     ctx.routine_card_index.set(0);
@@ -1930,7 +1966,7 @@ fn discard_routine_draft(ctx: Ctx) {
     ctx.routine_card_index.set(0);
     ctx.routine_scroll_target.set(None);
     if let Some(state) = ctx.routine_state.get_untracked() {
-        ctx.routine_form.set(RoutineForm::from_prefs(&state.preferences));
+        set_routine_form(ctx, RoutineForm::from_prefs(&state.preferences));
         ctx.routine_day_tab.set(routine_tab_index(&state.preferences));
     }
 }
@@ -1963,7 +1999,7 @@ fn apply_routine_draft(ctx: Ctx) {
                         });
                     }
                 });
-                ctx.routine_form.set(RoutineForm::from_prefs(&saved.preferences));
+                set_routine_form(ctx, RoutineForm::from_prefs(&saved.preferences));
                 ctx.routine_draft.set(None);
                 ctx.routine_day_tab.set(routine_tab_index(&saved.preferences));
                 ctx.routine_card_index.set(0);
@@ -2238,7 +2274,7 @@ fn open_routine(ctx: Ctx) {
 }
 
 fn generate_routine(ctx: Ctx) {
-    if ctx.routine_busy.get_untracked() {
+    if ctx.routine_busy.get_untracked() || ctx.machine_busy.get_untracked() {
         return;
     }
     let allowed = ctx.routine_state.with(|state| {
@@ -2320,9 +2356,7 @@ fn generate_routine(ctx: Ctx) {
                                     });
                                 }
                             });
-                            ctx.routine_form.update(|f| {
-                                *f = RoutineForm::from_prefs(&saved.preferences);
-                            });
+                            set_routine_form(ctx, RoutineForm::from_prefs(&saved.preferences));
                             ctx.routine_draft.set(None);
                             ctx.routine_day_tab.set(routine_tab_index(&saved.preferences));
                             ctx.routine_error.set(None);
@@ -7533,6 +7567,7 @@ fn routine_screen(ctx: Ctx) -> AnyView {
         .into_any();
     }
 
+    let hide_machines = Memo::new(move |_| ctx.routine_form.with(|f| f.equipment == "bodyweight"));
     let equipment_change = move |ev: web_sys::Event| {
         let value = event_select_value(&ev);
         ctx.routine_form.update(|f| {
@@ -7574,7 +7609,7 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                                 <button
                                     class="btn btn-secondary"
                                     type="button"
-                                    disabled=move || ctx.routine_busy.get()
+                                    disabled=move || ctx.routine_busy.get() || ctx.machine_busy.get()
                                     on:click=move |_| generate_routine(ctx)
                                 >
                                     {ROUTINE_RETRY_LABEL}
@@ -7596,6 +7631,7 @@ fn routine_screen(ctx: Ctx) -> AnyView {
             session_minutes: record.preferences.session_minutes,
             equipment: record.preferences.equipment.clone(),
             limitations: record.preferences.limitations.clone(),
+            machines: record.preferences.machines.clone(),
         };
         let form = ctx.routine_form.get();
         let current = form.to_prefs();
@@ -7769,6 +7805,7 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                         <svg class="chev" aria-hidden="true" focusable="false"><use href="#i-chevron"></use></svg>
                     </div>
                 </div>
+                {move || (!hide_machines.get()).then(|| routine_machines_field(ctx))}
                 <div class="field">
                     <label for="r-limits">"Limitaciones o lesiones"</label>
                     <textarea
@@ -7800,9 +7837,9 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                 <button
                     class="btn btn-primary"
                     type="button"
-                    class:loading=move || ctx.routine_busy.get() || ctx.routine_saving.get()
-                    disabled=move || ctx.routine_busy.get() || ctx.routine_saving.get()
-                    aria-busy=move || if ctx.routine_busy.get() || ctx.routine_saving.get() { "true" } else { "false" }
+                    class:loading=move || ctx.routine_busy.get() || ctx.routine_saving.get() || ctx.machine_busy.get()
+                    disabled=move || ctx.routine_busy.get() || ctx.routine_saving.get() || ctx.machine_busy.get()
+                    aria-busy=move || if ctx.routine_busy.get() || ctx.routine_saving.get() || ctx.machine_busy.get() { "true" } else { "false" }
                     on:click=move |_| generate_routine(ctx)
                 >
                     {move || if ctx.routine_busy.get() || ctx.routine_saving.get() {
@@ -7960,6 +7997,366 @@ fn classify_js_scan_error(err: &JsValue) -> ScannerFailReason {
         .and_then(|v| v.as_string())
         .unwrap_or_default();
     classify_scan_error(&name, &message)
+}
+
+fn next_machine_seq(ctx: Ctx) -> u64 {
+    let seq = ctx.machine_seq.get_untracked().wrapping_add(1);
+    ctx.machine_seq.set(seq);
+    seq
+}
+
+fn cancel_machine_analysis(ctx: Ctx) {
+    next_machine_seq(ctx);
+    ctx.machine_busy.set(false);
+    ctx.machine_error.set(None);
+    ctx.machine_retry_photos.set(Vec::new());
+}
+
+fn focus_machine(selector: String) {
+    spawn_local(async move {
+        sleep_ms(0).await;
+        let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+            return;
+        };
+        if let Ok(Some(el)) = doc.query_selector(&selector)
+            && let Some(input) = el.dyn_ref::<web_sys::HtmlElement>()
+        {
+            let _ = input.focus();
+        }
+    });
+}
+
+fn update_machine_row(ctx: Ctx, index: usize, value: String) {
+    ctx.routine_form.update(|f| {
+        if let Some(slot) = f.machines.get_mut(index) {
+            *slot = value;
+        }
+        f.error = None;
+    });
+    ctx.machine_error.set(None);
+}
+
+fn add_machine_row(ctx: Ctx) {
+    let mut added = None;
+    ctx.routine_form.update(|f| {
+        if f.machines.len() >= MACHINE_MAX_COUNT {
+            f.error = Some(format!("No puedes agregar más de {MACHINE_MAX_COUNT} máquinas"));
+            return;
+        }
+        f.machines.push(String::new());
+        f.error = None;
+        added = Some(f.machines.len() - 1);
+    });
+    let len = ctx.routine_form.with(|f| f.machines.len());
+    ctx.machine_count.set(len);
+    ctx.machine_error.set(None);
+    if let Some(idx) = added {
+        focus_machine(format!("#r-machine-{idx}"));
+    }
+}
+
+fn delete_machine_row(ctx: Ctx, index: usize) {
+    ctx.routine_form.update(|f| {
+        if index < f.machines.len() {
+            f.machines.remove(index);
+        }
+        f.error = None;
+    });
+    let len = ctx.routine_form.with(|f| f.machines.len());
+    ctx.machine_count.set(len);
+    ctx.machine_error.set(None);
+    if len == 0 {
+        focus_machine("#r-machine-add".into());
+    } else {
+        focus_machine(format!("#r-machine-{}", index.min(len - 1)));
+    }
+}
+
+fn remove_all_machines(ctx: Ctx) {
+    ctx.routine_form.update(|f| {
+        f.machines.clear();
+        f.error = None;
+    });
+    ctx.machine_count.set(0);
+    ctx.machine_error.set(None);
+    ctx.machine_status.set(None);
+    focus_machine("#r-machine-add".into());
+}
+
+fn start_machine_analysis(ctx: Ctx, images: Vec<String>, note: Option<String>) {
+    if images.is_empty() || ctx.machine_busy.get_untracked() || ctx.routine_busy.get_untracked() {
+        return;
+    }
+    let seq = next_machine_seq(ctx);
+    let epoch = ctx.nav_epoch.get_untracked();
+    ctx.machine_busy.set(true);
+    ctx.machine_error.set(None);
+    ctx.machine_status.set(None);
+    ctx.machine_notice.set(note);
+    ctx.machine_retry_photos.set(images.clone());
+    spawn_local(async move {
+        let outcome = bridge::recognize_machines(&images).await;
+        let stale = request_result_is_stale(seq, ctx.machine_seq.get_untracked())
+            || ctx.screen.get_untracked() != Screen::Rutina
+            || ctx.nav_epoch.get_untracked() != epoch;
+        if stale {
+            if !request_result_is_stale(seq, ctx.machine_seq.get_untracked()) {
+                ctx.machine_busy.set(false);
+            }
+            return;
+        }
+        ctx.machine_busy.set(false);
+        match outcome {
+            Ok(names) => {
+                ctx.machine_error.set(None);
+                ctx.machine_retry_photos.set(Vec::new());
+                let found = normalize_machine_names(&names);
+                if found.is_empty() {
+                    ctx.machine_status.set(Some(MACHINE_EMPTY_RESULT.into()));
+                } else {
+                    let count = found.len();
+                    ctx.routine_form.update(|f| {
+                        f.machines = merge_machine_names(&f.machines, &found);
+                        f.error = None;
+                    });
+                    let len = ctx.routine_form.with(|f| f.machines.len());
+                    ctx.machine_count.set(len);
+                    ctx.machine_status.set(Some(machine_found_status(count)));
+                }
+            }
+            Err(err) => {
+                ctx.machine_status.set(None);
+                ctx.machine_error.set(Some(err));
+            }
+        }
+    });
+}
+
+fn retry_machine_analysis(ctx: Ctx) {
+    let photos = ctx.machine_retry_photos.get_untracked();
+    if photos.is_empty() {
+        return;
+    }
+    let note = ctx.machine_notice.get_untracked();
+    start_machine_analysis(ctx, photos, note);
+}
+
+fn start_machine_from_input(ctx: Ctx, input: web_sys::HtmlInputElement) {
+    if ctx.machine_busy.get_untracked() || ctx.routine_busy.get_untracked() {
+        return;
+    }
+    let total = input.files().map(|files| files.length() as usize).unwrap_or(0);
+    if total == 0 {
+        return;
+    }
+    // Preparing several photos takes seconds on a phone: show progress and allow cancelling.
+    let seq = next_machine_seq(ctx);
+    ctx.machine_busy.set(true);
+    ctx.machine_error.set(None);
+    ctx.machine_status.set(None);
+    ctx.machine_notice.set(None);
+    ctx.machine_retry_photos.set(Vec::new());
+    spawn_local(async move {
+        let images = bridge::read_file_data_urls_sized(
+            &input,
+            logic::MAX_PHOTO_SIDE,
+            logic::PHOTO_JPEG_QUALITY,
+            MACHINE_MAX_PHOTOS as u32,
+        )
+        .await;
+        if request_result_is_stale(seq, ctx.machine_seq.get_untracked()) {
+            return;
+        }
+        ctx.machine_busy.set(false);
+        if ctx.screen.get_untracked() != Screen::Rutina {
+            return;
+        }
+        if images.is_empty() {
+            ctx.machine_error.set(Some(AnalyzeErrorDto {
+                kind: "invalidImage".into(),
+                message: "No pude leer la foto.".into(),
+            }));
+            return;
+        }
+        let note = machine_batch_note(total);
+        start_machine_analysis(ctx, images, note);
+    });
+}
+
+fn routine_machines_field(ctx: Ctx) -> AnyView {
+    let cam_ref = NodeRef::<html::Input>::new();
+    let gal_ref = NodeRef::<html::Input>::new();
+    let busy_or_routine = move || ctx.machine_busy.get() || ctx.routine_busy.get();
+    let open_camera = move |_| {
+        if ctx.machine_busy.get_untracked() || ctx.routine_busy.get_untracked() {
+            return;
+        }
+        if let Some(input) = cam_ref.get() {
+            input.click();
+        }
+    };
+    let open_gallery = move |_| {
+        if ctx.machine_busy.get_untracked() || ctx.routine_busy.get_untracked() {
+            return;
+        }
+        if let Some(input) = gal_ref.get() {
+            input.click();
+        }
+    };
+    let on_camera = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            start_machine_from_input(ctx, input);
+        }
+    };
+    let on_gallery = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            start_machine_from_input(ctx, input);
+        }
+    };
+    let row = move |idx: usize| -> AnyView {
+        let remove_label = move || {
+            ctx.routine_form.with(|f| {
+                f.machines
+                    .get(idx)
+                    .map(|name| name.trim())
+                    .filter(|name| !name.is_empty())
+                    .map(|name| format!("Quitar {name}"))
+                    .unwrap_or_else(|| format!("Quitar máquina {}", idx + 1))
+            })
+        };
+        view! {
+            <div class="machine-row" role="listitem">
+                <div class="input">
+                    <input
+                        type="text"
+                        id=format!("r-machine-{idx}")
+                        autocomplete="off"
+                        aria-label=move || format!("Máquina {}", idx + 1)
+                        prop:value=move || ctx.routine_form.with(|f| f.machines.get(idx).cloned().unwrap_or_default())
+                        on:input=move |ev| update_machine_row(ctx, idx, event_value(&ev))
+                    />
+                </div>
+                <button
+                    type="button"
+                    class="icon-btn machine-remove"
+                    aria-label=remove_label
+                    on:click=move |_| delete_machine_row(ctx, idx)
+                >
+                    <svg aria-hidden="true" focusable="false"><use href="#i-trash"></use></svg>
+                </button>
+            </div>
+        }
+        .into_any()
+    };
+    view! {
+        <div class="field machines-field">
+            <span class="field-label" id="r-machines-label">"Máquinas disponibles"</span>
+            {move || (ctx.machine_count.get() == 0).then(|| view! {
+                <p class="help" id="r-machines-help">{MACHINE_HELP}</p>
+            })}
+            <div class="machines-actions">
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled=busy_or_routine
+                    on:click=open_camera
+                >
+                    <svg aria-hidden="true" focusable="false"><use href="#i-camera"></use></svg>"Tomar foto"
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled=busy_or_routine
+                    on:click=open_gallery
+                >
+                    <svg aria-hidden="true" focusable="false"><use href="#i-gallery"></use></svg>"Elegir fotos"
+                </button>
+            </div>
+            <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                class="visually-hidden"
+                aria-label="Tomar foto de máquinas"
+                node_ref=cam_ref
+                on:change=on_camera
+            />
+            <input
+                type="file"
+                accept="image/*"
+                multiple=true
+                class="visually-hidden"
+                aria-label="Elegir fotos de máquinas"
+                node_ref=gal_ref
+                on:change=on_gallery
+            />
+            {move || ctx.machine_busy.get().then(|| view! {
+                <div class="machine-busy" role="status">
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span>{MACHINE_ANALYZING_LABEL}</span>
+                    <button
+                        type="button"
+                        class="btn btn-secondary"
+                        on:click=move |_| cancel_machine_analysis(ctx)
+                    >"Cancelar"</button>
+                </div>
+            })}
+            {move || ctx.machine_error.get().map(|err| {
+                let message = routine_error_message(&err.kind, &err.message);
+                view! {
+                    <div class="notice" role="alert">
+                        <svg aria-hidden="true" focusable="false"><use href="#i-alert"></use></svg>
+                        <div>
+                            <h2>"No pude identificar las máquinas"</h2>
+                            <p>{message}</p>
+                            {move || ctx.machine_retry_photos.with(|p| !p.is_empty()).then(|| view! {
+                                <button
+                                    type="button"
+                                    class="btn btn-secondary"
+                                    disabled=busy_or_routine
+                                    on:click=move |_| retry_machine_analysis(ctx)
+                                >{ROUTINE_RETRY_LABEL}</button>
+                            })}
+                        </div>
+                    </div>
+                }
+            })}
+            {move || ctx.machine_status.get().map(|message| view! {
+                <p class="help machine-status" role="status">{message}</p>
+            })}
+            {move || ctx.machine_notice.get().map(|message| view! {
+                <p class="help machine-notice" role="status">{message}</p>
+            })}
+            <div class="machine-list" role="list">
+                <For
+                    each=move || { (0..ctx.machine_count.get()).collect::<Vec<_>>() }
+                    key=|idx| *idx
+                    children=move |idx| row(idx)
+                />
+            </div>
+            <div class="machines-footer">
+                <button
+                    type="button"
+                    id="r-machine-add"
+                    class="btn btn-secondary"
+                    disabled=busy_or_routine
+                    on:click=move |_| add_machine_row(ctx)
+                >"Agregar máquina"</button>
+                {move || (ctx.machine_count.get() > 0).then(|| view! {
+                    <button
+                        type="button"
+                        class="btn btn-danger-outline"
+                        on:click=move |_| open_confirm(
+                            ctx,
+                            ConfirmReason::RemoveAllMachines,
+                            ConfirmAction::RemoveAllMachines,
+                        )
+                    >"Quitar todas"</button>
+                })}
+            </div>
+        </div>
+    }
+    .into_any()
 }
 
 fn focus_custom_minutes() {
@@ -9804,6 +10201,13 @@ fn App() -> impl IntoView {
         form_initial: RwSignal::new(SettingsForm::default()),
         update_seq: RwSignal::new(0),
         routine_gen_seq: RwSignal::new(0),
+        machine_busy: RwSignal::new(false),
+        machine_seq: RwSignal::new(0),
+        machine_count: RwSignal::new(0),
+        machine_error: RwSignal::new(None),
+        machine_status: RwSignal::new(None),
+        machine_notice: RwSignal::new(None),
+        machine_retry_photos: RwSignal::new(Vec::new()),
         loaded: RwSignal::new(false),
         today: RwSignal::new(TodayDto::default()),
         source: RwSignal::new(None),

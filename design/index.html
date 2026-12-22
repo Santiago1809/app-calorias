@@ -908,6 +908,29 @@ Arreglos: Cálculo del déficit corregido.
       <label for="r-equipment">Equipo</label>
       <div class="input"><select id="r-equipment"><option selected>Gimnasio completo</option><option>Mancuernas y banco</option><option>Casa</option><option>Peso corporal</option></select><svg class="chev" aria-hidden="true"><use href="#i-chevron"/></svg></div>
     </div>
+    <div class="field machines-field" data-field="r-machines">
+      <label id="r-machines-label">Máquinas disponibles</label>
+      <p class="help" id="r-machines-help">Opcional. Toma fotos de las máquinas y la rutina usará solo esas.</p>
+      <div class="machines-actions">
+        <button type="button" class="btn btn-secondary"><svg aria-hidden="true"><use href="#i-camera"/></svg>Tomar foto</button>
+        <button type="button" class="btn btn-secondary"><svg aria-hidden="true"><use href="#i-gallery"/></svg>Elegir fotos</button>
+      </div>
+      <p class="help machine-status" role="status">Encontramos 2 máquinas. Revisa la lista antes de crear la rutina.</p>
+      <div class="machine-list" role="list">
+        <div class="machine-row" role="listitem">
+          <div class="input"><input type="text" aria-label="Máquina 1" value="Prensa de piernas"></div>
+          <button type="button" class="icon-btn machine-remove" aria-label="Quitar Prensa de piernas"><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
+        </div>
+        <div class="machine-row" role="listitem">
+          <div class="input"><input type="text" aria-label="Máquina 2" value="Máquina de remo profesional con asiento deslizante"></div>
+          <button type="button" class="icon-btn machine-remove" aria-label="Quitar Máquina de remo profesional con asiento deslizante"><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
+        </div>
+      </div>
+      <div class="machines-footer">
+        <button type="button" class="btn btn-secondary" id="r-machine-add">Agregar máquina</button>
+        <button type="button" class="btn btn-danger-outline">Quitar todas</button>
+      </div>
+    </div>
     <div class="field">
       <label for="r-limits">Limitaciones o lesiones</label>
       <textarea id="r-limits" class="textarea" rows="3" placeholder="Opcional: molestias o lesiones que deba respetar."></textarea>

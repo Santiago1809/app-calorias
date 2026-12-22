@@ -255,6 +255,8 @@ pub struct RoutinePreferencesDto {
     pub equipment: String,
     #[serde(default)]
     pub limitations: Option<String>,
+    #[serde(default)]
+    pub machines: Vec<String>,
 }
 
 impl Default for RoutinePreferencesDto {
@@ -265,6 +267,7 @@ impl Default for RoutinePreferencesDto {
             session_minutes: 60,
             equipment: "full_gym".into(),
             limitations: None,
+            machines: Vec::new(),
         }
     }
 }
@@ -398,6 +401,11 @@ struct AnalyzePayload<'a> {
 #[derive(Serialize)]
 struct AnalyzeTextPayload<'a> {
     description: &'a str,
+}
+
+#[derive(Serialize)]
+struct RecognizeMachinesPayload<'a> {
+    images: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -890,6 +898,15 @@ pub async fn analyze_text(description: &str) -> Result<Vec<FoodItemDto>, Analyze
     .await
 }
 
+pub async fn recognize_machines(images: &[String]) -> Result<Vec<String>, AnalyzeErrorDto> {
+    invoke_error_command(
+        "recognize_machines",
+        payload_of(&RecognizeMachinesPayload { images }),
+        "No pude preparar las fotos.",
+    )
+    .await
+}
+
 async fn invoke_error_command<T: DeserializeOwned>(
     cmd: &str,
     payload: Result<JsValue, String>,
@@ -1098,9 +1115,49 @@ pub async fn read_file_data_url_sized(
     max_side: u32,
     quality: f64,
 ) -> Option<String> {
-    let files = input.files()?;
-    let file = files.get(0)?;
+    read_file_data_urls_sized(input, max_side, quality, 1)
+        .await
+        .into_iter()
+        .next()
+}
+
+/// Reads up to `max_files` chosen images, compressing each one. Skips unreadable files.
+pub async fn read_file_data_urls_sized(
+    input: &web_sys::HtmlInputElement,
+    max_side: u32,
+    quality: f64,
+    max_files: u32,
+) -> Vec<String> {
+    let out = read_files_data_urls_sized_uncompressed(input, max_files).await;
+    let mut compressed = Vec::new();
+    for raw in out {
+        compressed.push(compress_image_data_url(&raw, max_side, quality).await.unwrap_or(raw));
+    }
+    compressed
+}
+
+async fn read_files_data_urls_sized_uncompressed(
+    input: &web_sys::HtmlInputElement,
+    max_files: u32,
+) -> Vec<String> {
+    let Some(files) = input.files() else {
+        return Vec::new();
+    };
+    let count = files.length().min(max_files);
+    let mut out = Vec::new();
+    for index in 0..count {
+        let Some(file) = files.get(index) else {
+            continue;
+        };
+        if let Some(data_url) = read_one_file_data_url(&file).await {
+            out.push(data_url);
+        }
+    }
     input.set_value("");
+    out
+}
+
+async fn read_one_file_data_url(file: &web_sys::File) -> Option<String> {
     let reader = web_sys::FileReader::new().ok()?;
     let reader_for_promise = reader.clone();
     let promise = js_sys::Promise::new(&mut move |resolve, reject| {
@@ -1121,10 +1178,10 @@ pub async fn read_file_data_url_sized(
         });
         reader_for_promise.set_onload(Some(onload.unchecked_ref()));
         reader_for_promise.set_onerror(Some(onerror.unchecked_ref()));
-        let _ = reader_for_promise.read_as_data_url(&file);
+        let _ = reader_for_promise.read_as_data_url(file);
     });
     let raw = JsFuture::from(promise).await.ok()?.as_string()?;
-    Some(compress_image_data_url(&raw, max_side, quality).await.unwrap_or(raw))
+    Some(raw)
 }
 
 fn local_now() -> js_sys::Date {

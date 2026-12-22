@@ -4011,4 +4011,71 @@ mod tests {
         let zip = ZipFileReader::open(File::open(&file).unwrap()).unwrap();
         assert!(!zip.entry_names().iter().any(|k| k.starts_with("fotos/")));
     }
+
+    #[test]
+    fn routine_machines_survive_backup_roundtrip_and_old_backups_load_empty() {
+        use crate::routine::{Exercise, Routine, RoutineDay, RoutinePreferences, RoutineRecord};
+        let work = TestDir::new("routine-machines");
+        let photos = work.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let base = RoutineRecord {
+            routine: Routine {
+                name: "Fuerza total".into(),
+                summary: "Rutina de dos días".into(),
+                goal: "lose".into(),
+                days_per_week: 2,
+                days: (1..=2)
+                    .map(|day| RoutineDay {
+                        label: format!("Día {day}"),
+                        focus: "Fuerza".into(),
+                        warmup: Some("Movilidad 5 minutos".into()),
+                        exercises: vec![Exercise {
+                            name: "Prensa de piernas".into(),
+                            sets: 4,
+                            reps: "8-12".into(),
+                            kind: None,
+                            reference_id: None,
+                            rest_seconds: Some(90),
+                            notes: None,
+                        }],
+                    })
+                    .collect(),
+                progression: "Sube carga".into(),
+                notes: None,
+            },
+            preferences: RoutinePreferences {
+                days_per_week: 2,
+                machines: vec!["Prensa de piernas".into(), "Polea alta".into()],
+                ..RoutinePreferences::default()
+            },
+            generated_at: "2026-12-21".into(),
+        };
+        base.validate().unwrap();
+        let mut log = MealLog::open_in_memory().unwrap();
+        log.save_routine(&base).unwrap();
+        let (file, _) = export_file(&log, &photos, work.path(), "maquinas.soma", false, None);
+        let mut target = MealLog::open_in_memory().unwrap();
+        let target_photos = work.path().join("photos-dst");
+        import_backup_file_in(&mut target, &target_photos, &file, None, ImportMode::Merge, work.path())
+            .unwrap();
+        assert_eq!(target.load_routine().unwrap(), Some(base.clone()));
+
+        let mut without = base.clone();
+        without.preferences.machines.clear();
+        let mut log2 = MealLog::open_in_memory().unwrap();
+        log2.save_routine(&without).unwrap();
+        let (file2, _) = export_file(&log2, &photos, work.path(), "sin-maquinas.soma", false, None);
+        let mut target2 = MealLog::open_in_memory().unwrap();
+        import_backup_file_in(&mut target2, &target_photos, &file2, None, ImportMode::Merge, work.path())
+            .unwrap();
+        let loaded = target2.load_routine().unwrap().unwrap();
+        assert!(loaded.preferences.machines.is_empty());
+
+        let old = serde_json::to_value(&base).unwrap();
+        let mut old_json = old.clone();
+        old_json["preferences"].as_object_mut().unwrap().remove("machines");
+        let old_record: RoutineRecord = serde_json::from_value(old_json).unwrap();
+        assert!(old_record.preferences.machines.is_empty());
+    }
+
 }

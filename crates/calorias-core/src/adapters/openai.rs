@@ -6,11 +6,12 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::adapters::gemini::{
-    check_routine_against_preferences, council_prompt,
-    council_response_schema, label_prompt, label_response_schema, meal_photo_prompt,
-    meal_response_schema, meal_text_prompt, parse_council_text, parse_items_text,
-    parse_label_text, parse_resolution_text, parse_routine_text, resolution_prompt,
-    resolution_response_schema, routine_prompt, routine_response_schema,
+    MACHINES_PROMPT, check_routine_against_preferences, council_prompt,
+    council_response_schema, label_prompt, label_response_schema, machines_response_schema,
+    meal_photo_prompt, meal_response_schema, meal_text_prompt, parse_council_text,
+    parse_items_text, parse_label_text, parse_machines_text, parse_resolution_text,
+    parse_routine_text, resolution_prompt, resolution_response_schema, routine_prompt,
+    routine_response_schema,
 };
 use crate::domain::{FoodItem, FoodSource};
 use crate::recognition::{
@@ -174,18 +175,29 @@ pub fn build_chat_request(
     image: Option<(&[u8], &str)>,
     schema: Option<Value>,
 ) -> Value {
-    let content = match image {
-        Some((bytes, mime)) => {
+    let images: Vec<(&[u8], &str)> = image.into_iter().collect();
+    build_chat_request_with_images(model, prompt, &images, schema)
+}
+
+/// Builds a Chat Completions request with zero or more images and optional JSON-schema output.
+pub fn build_chat_request_with_images(
+    model: &str,
+    prompt: &str,
+    images: &[(&[u8], &str)],
+    schema: Option<Value>,
+) -> Value {
+    let content = if images.is_empty() {
+        json!(prompt)
+    } else {
+        let mut parts = vec![json!({ "type": "text", "text": prompt })];
+        for (bytes, mime) in images {
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-            json!([
-                { "type": "text", "text": prompt },
-                {
-                    "type": "image_url",
-                    "image_url": { "url": format!("data:{mime};base64,{data}") }
-                }
-            ])
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{mime};base64,{data}") }
+            }));
         }
-        None => json!(prompt),
+        Value::Array(parts)
     };
     let mut request = json!({
         "model": model,
@@ -316,6 +328,26 @@ impl AiPort for OpenAiRecognizer {
         mime_type: &str,
     ) -> Result<LabelReading, RecognizeError> {
         OpenAiRecognizer::read_label(self, image, mime_type).await
+    }
+
+    async fn recognize_machines(
+        &self,
+        images: &[(&[u8], &str)],
+    ) -> Result<Vec<String>, RecognizeError> {
+        if images.is_empty() {
+            return Err(RecognizeError::BadResponse("no images provided".into()));
+        }
+        let request = build_chat_request_with_images(
+            &self.model,
+            MACHINES_PROMPT,
+            images,
+            Some(machines_response_schema()),
+        );
+        let (_, body_result) = self.post_json(&request).await;
+        match body_result {
+            Ok(body) => parse_chat_content(&body).and_then(|text| parse_machines_text(&text)),
+            Err(err) => Err(err),
+        }
     }
 
     async fn generate_routine_plan(
@@ -801,4 +833,62 @@ mod tests {
             assert!(!matches!(err, RecognizeError::Network(_)), "{raw}: {err:?}");
         }
     }
+
+    #[test]
+    fn machines_request_and_errors_follow_chat_completions() {
+        let req = build_chat_request_with_images(
+            "gpt-6-luna",
+            MACHINES_PROMPT,
+            &[(&b"abc"[..], "image/jpeg"), (&b"def"[..], "image/png")],
+            Some(machines_response_schema()),
+        );
+        let parts = req.pointer("/messages/0/content").unwrap().as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].get("type").unwrap(), "text");
+        assert!(parts[1].pointer("/image_url/url").unwrap().as_str().unwrap().contains("data:image/jpeg;base64,YWJj"));
+        assert!(parts[2].pointer("/image_url/url").unwrap().as_str().unwrap().contains("data:image/png;base64,ZGVm"));
+        assert!(req.pointer("/response_format/json_schema/schema/properties/machines").is_some());
+    }
+
+    #[tokio::test]
+    async fn machines_openai_http_errors_and_success() {
+        for status in [401u16, 429, 500] {
+            let server = MockServer::start(move |_| (status, r#"{"error":{"message":"boom"}}"#.to_string()));
+            let rec = server.recognizer(false);
+            let err = <OpenAiRecognizer as AiPort>::recognize_machines(&rec, &[(&b"abc"[..], "image/jpeg")]).await.unwrap_err();
+            assert!(matches!(err, RecognizeError::Api(_)), "{status}: {err:?}");
+            assert!(err.to_string().contains(&status.to_string()), "{status}: {err}");
+        }
+        let server = MockServer::start(|_| (200, chat_reply(json!({"machines":["Polea alta"]}))));
+        let rec = server.recognizer(false);
+        let out = <OpenAiRecognizer as AiPort>::recognize_machines(&rec, &[(&b"abc"[..], "image/jpeg")]).await.unwrap();
+        assert_eq!(out, vec!["Polea alta"]);
+        let body = &server.requests()[0].body;
+        assert!(body.to_string().contains("data:image/jpeg;base64,YWJj"));
+    }
+
+    #[tokio::test]
+    async fn routine_request_openai_carries_machine_names() {
+        let mut request = sample_routine_request();
+        request.preferences.machines = vec!["Prensa de piernas".into()];
+        let server = MockServer::start(|_| (200, chat_reply(json!({
+            "name":"Rutina","summary":"Resumen","goal":"lose",
+            "days":[
+                {"label":"Día 1","focus":"Fuerza","exercises":[
+                    {"name":"Prensa de piernas","sets":3,"reps":"8-12","kind":"strength","reference_id":null}
+                ]},
+                {"label":"Día 2","focus":"Fuerza","exercises":[
+                    {"name":"Prensa de piernas","sets":3,"reps":"8-12","kind":"strength","reference_id":null}
+                ]}
+            ],
+            "progression":"Sube carga"
+        }))));
+        let rec = server.recognizer(false);
+        let routine = <OpenAiRecognizer as AiPort>::generate_routine_plan(&rec, &request).await.unwrap();
+        assert_eq!(routine.days.len(), 2);
+        let body = server.requests()[0].body.to_string();
+        assert!(body.contains("Prensa de piernas"));
+        assert!(body.contains("Use ONLY the machines"));
+    }
+
 }

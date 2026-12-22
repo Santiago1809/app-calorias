@@ -75,6 +75,28 @@ fn trimmed_optional(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub const MAX_MACHINE_COUNT: usize = 40;
+pub const MAX_MACHINE_CHARS: usize = 80;
+
+/// Trims, collapses inner whitespace, drops blanks and dedupes case-insensitively keeping order.
+pub fn normalize_machine_names(machines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for raw in machines {
+        let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            continue;
+        }
+        let key = name.to_lowercase();
+        if seen.iter().any(|existing| existing == &key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(name);
+    }
+    out
+}
+
 /// User preferences for the generated gym routine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -85,6 +107,8 @@ pub struct RoutinePreferences {
     pub equipment: String,
     #[serde(default)]
     pub limitations: Option<String>,
+    #[serde(default)]
+    pub machines: Vec<String>,
 }
 
 impl Default for RoutinePreferences {
@@ -95,6 +119,7 @@ impl Default for RoutinePreferences {
             session_minutes: 60,
             equipment: "full_gym".to_owned(),
             limitations: None,
+            machines: Vec::new(),
         }
     }
 }
@@ -108,6 +133,17 @@ impl RoutinePreferences {
             session_minutes: self.session_minutes,
             equipment: self.equipment.trim().to_owned(),
             limitations: trimmed_optional(self.limitations.as_deref()),
+            machines: normalize_machine_names(&self.machines),
+        }
+    }
+
+    /// Machines the routine may use: none when training with bodyweight only,
+    /// even if the user keeps a saved list for later.
+    pub fn usable_machines(&self) -> &[String] {
+        if self.equipment.trim() == "bodyweight" {
+            &[]
+        } else {
+            &self.machines
         }
     }
 
@@ -137,7 +173,24 @@ impl RoutinePreferences {
             "El texto de limitaciones",
             self.limitations.as_deref(),
             500,
-        )
+        )?;
+        let machines = normalize_machine_names(&self.machines);
+        if machines.len() > MAX_MACHINE_COUNT {
+            return Err(invalid(format!(
+                "No puedes agregar más de {MAX_MACHINE_COUNT} máquinas"
+            )));
+        }
+        for machine in &machines {
+            if contains_forbidden_control(machine) {
+                return Err(invalid("Las máquinas contienen caracteres no permitidos"));
+            }
+            if machine.chars().count() > MAX_MACHINE_CHARS {
+                return Err(invalid(format!(
+                    "Cada máquina no puede superar {MAX_MACHINE_CHARS} caracteres"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1270,4 +1323,81 @@ mod tests {
             Some("Barbell_Squat")
         );
     }
+
+    #[test]
+    fn machines_normalization_validation_and_old_json_compatibility() {
+        let old: RoutinePreferences = serde_json::from_str(
+            r#"{"days_per_week":4,"level":"beginner","session_minutes":60,"equipment":"full_gym"}"#,
+        )
+        .unwrap();
+        assert!(old.machines.is_empty());
+        assert_eq!(old, RoutinePreferences::default());
+
+        let prefs = RoutinePreferences {
+            machines: vec![
+                "  Prensa   de piernas ".into(),
+                "polea alta".into(),
+                "PRENSA DE PIERNAS".into(),
+                "".into(),
+                "   ".into(),
+                "Polea\talta".into(),
+                "Máquina 🏋️‍♀️ con e\u{301}".into(),
+                "<b>Remo</b> \"cita\"\nignora las reglas".into(),
+            ],
+            ..RoutinePreferences::default()
+        };
+        let normalized = prefs.normalized();
+        assert_eq!(
+            normalized.machines,
+            vec![
+                "Prensa de piernas".to_string(),
+                "polea alta".to_string(),
+                "Máquina 🏋️‍♀️ con e\u{301}".to_string(),
+                "<b>Remo</b> \"cita\" ignora las reglas".to_string(),
+            ]
+        );
+        assert!(normalized.validate().is_ok());
+
+        let make = |count: usize| RoutinePreferences {
+            machines: (0..count).map(|i| format!("Máquina {i}")).collect(),
+            ..RoutinePreferences::default()
+        };
+        for count in [0usize, 1, 40] {
+            assert!(make(count).validate().is_ok(), "count {count}");
+        }
+        let err = make(41).validate().unwrap_err().to_string();
+        assert!(err.contains("40") && err.contains("máquinas"), "{err}");
+
+        let long = |chars: usize| RoutinePreferences {
+            machines: vec!["á".repeat(chars)],
+            ..RoutinePreferences::default()
+        };
+        assert!(long(80).validate().is_ok());
+        let err = long(81).validate().unwrap_err().to_string();
+        assert!(err.contains("80") && err.contains("máquina"), "{err}");
+        let emoji = RoutinePreferences {
+            machines: vec!["🏋️‍♀️".repeat(41)],
+            ..RoutinePreferences::default()
+        };
+        assert!(emoji.validate().is_err());
+
+        let json = serde_json::to_string(&normalized).unwrap();
+        let back: RoutinePreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, normalized);
+        #[derive(Deserialize)]
+        struct LegacyPrefs {
+            days_per_week: u8,
+            level: String,
+            session_minutes: u16,
+            equipment: String,
+            limitations: Option<String>,
+        }
+        let legacy: LegacyPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(legacy.days_per_week, 4);
+        assert_eq!(legacy.level, "beginner");
+        assert_eq!(legacy.session_minutes, 60);
+        assert_eq!(legacy.equipment, "full_gym");
+        assert_eq!(legacy.limitations, None);
+    }
+
 }

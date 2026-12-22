@@ -543,3 +543,20 @@ svg { display: block; }
 .routine-day .day-head .warmup { margin-top: var(--s-1); }
 .routine-day .xbar { padding-bottom: var(--s-2); }
 .routine-day { overflow-x: clip; }
+
+/* ---------- rutina: máquinas disponibles ---------- */
+.machines-field { min-width: 0; }
+.machines-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+.machines-actions .btn { flex: 1 1 auto; min-width: 0; white-space: normal; }
+.machines-field .btn svg { width: 18px; height: 18px; }
+.machine-busy { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); padding: var(--s-3); border: 1px solid var(--seam); border-radius: var(--r-sm); background: var(--surface); }
+.machine-busy .btn { margin-left: auto; min-width: 0; }
+.machine-list { display: grid; gap: var(--s-2); margin-top: var(--s-3); min-width: 0; }
+.machine-row { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+.machine-row .input { flex: 1; min-width: 0; }
+.machine-row .input input { overflow-x: auto; text-overflow: ellipsis; }
+.machine-remove { flex: none; width: 48px; height: 48px; }
+.machines-footer { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+.machines-footer .btn { flex: 1 1 auto; min-width: 0; white-space: normal; }
+.machines-field .notice { margin: var(--s-3) 0 0; }
+.machine-status, .machine-notice { overflow-wrap: anywhere; }

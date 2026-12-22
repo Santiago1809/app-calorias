@@ -403,6 +403,11 @@ pub trait AiPort {
         mime_type: &str,
     ) -> impl Future<Output = Result<LabelReading, RecognizeError>>;
 
+    fn recognize_machines(
+        &self,
+        images: &[(&[u8], &str)],
+    ) -> impl Future<Output = Result<Vec<String>, RecognizeError>>;
+
     fn generate_routine_plan(
         &self,
         request: &RoutineRequest,

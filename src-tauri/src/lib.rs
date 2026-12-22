@@ -41,7 +41,7 @@ use backend::{
     PROVIDER_SETTING, default_adaptive, default_web_research,
     effective_goal_kcal, is_configured_key, is_valid_date, map_recognize_error,
     map_routine_error, missing_provider_key_message,
-    normalize_text_description, parse_barcode_input, parse_image_data_url,
+    normalize_text_description, parse_barcode_input, parse_image_data_url, parse_machine_images,
     parse_stored_goal, provider_key_setting, provider_model_setting, provider_models_setting,
     provider_models_and_source,
     resolve_failed_barcode_lookup, resolve_saved_model, resolve_stored_barcode_lookup,
@@ -69,6 +69,11 @@ struct AnalyzePayload {
 #[derive(Deserialize)]
 struct AnalyzeTextPayload {
     description: String,
+}
+
+#[derive(Deserialize)]
+struct RecognizeMachinesPayload {
+    images: Vec<String>,
 }
 
 fn default_provider() -> String {
@@ -1204,6 +1209,29 @@ async fn analyze_photo(
 }
 
 #[tauri::command]
+async fn recognize_machines(
+    state: State<'_, AppState>,
+    payload: RecognizeMachinesPayload,
+) -> Result<Vec<String>, AnalyzeError> {
+    let images = parse_machine_images(&payload.images)?;
+    let settings = recognizer_settings(&state)?;
+    let recognizer = build_recognizer(
+        settings.provider,
+        settings.api_key,
+        settings.model,
+        settings.web_research,
+    );
+    let refs: Vec<(&[u8], &str)> = images
+        .iter()
+        .map(|(bytes, mime)| (bytes.as_slice(), mime.as_str()))
+        .collect();
+    recognizer
+        .recognize_machines(&refs)
+        .await
+        .map_err(map_recognize_error)
+}
+
+#[tauri::command]
 async fn analyze_text(
     state: State<'_, AppState>,
     payload: AnalyzeTextPayload,
@@ -1835,6 +1863,7 @@ pub fn run() {
             refresh_ai_models,
             analyze_photo,
             analyze_text,
+            recognize_machines,
             save_meal,
             delete_meal,
             save_photo,

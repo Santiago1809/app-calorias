@@ -99,6 +99,20 @@ pub fn parse_image_data_url(data_url: &str) -> Result<(Vec<u8>, String), Analyze
     Ok((bytes, mime.to_string()))
 }
 
+/// Decodes 1 to 6 machine photos from data URLs; nothing is written to disk.
+pub fn parse_machine_images(images: &[String]) -> Result<Vec<(Vec<u8>, String)>, AnalyzeError> {
+    if images.is_empty() || images.len() > 6 {
+        return Err(AnalyzeError::new(
+            "validation",
+            "Envía entre 1 y 6 fotos de máquinas.",
+        ));
+    }
+    images
+        .iter()
+        .map(|data_url| parse_image_data_url(data_url))
+        .collect()
+}
+
 pub fn normalize_text_description(description: &str) -> Result<String, AnalyzeError> {
     let trimmed = description.trim();
     if trimmed.is_empty() {
@@ -3248,4 +3262,75 @@ mod s31_tests {
         assert_eq!(AiProvider::Anthropic.default_model(), "claude-sonnet-5-5");
         assert_eq!(AiProvider::OpenAi.default_model(), "gpt-6-luna");
     }
+
+    #[test]
+    fn machine_images_validate_count_and_data_urls() {
+        let ok = "data:image/jpeg;base64,YWJj".to_string();
+        for count in [1usize, 6] {
+            let urls = vec![ok.clone(); count];
+            assert_eq!(parse_machine_images(&urls).unwrap().len(), count);
+        }
+        for urls in [vec![], vec![ok.clone(); 7]] {
+            let err = parse_machine_images(&urls).unwrap_err();
+            assert_eq!(err.kind, "validation");
+            assert!(err.message.contains("1 y 6"));
+        }
+        for bad in [
+            "not a data url".to_string(),
+            "data:image/jpeg;base64,".to_string(),
+            "data:text/plain;base64,YWJj".to_string(),
+            "data:image/jpeg;base64,***".to_string(),
+        ] {
+            assert_eq!(parse_machine_images(std::slice::from_ref(&bad)).unwrap_err().kind, "badResponse");
+        }
+        let oversized = format!("data:image/jpeg;base64,{}", "A".repeat(MAX_DATA_URL_BYTES));
+        let err = parse_machine_images(&[oversized]).unwrap_err();
+        assert_eq!(err.kind, "badResponse");
+        assert!(err.message.contains("demasiado grande"));
+    }
+
+    #[test]
+    fn machine_photo_processing_does_not_touch_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "soma-machines-nofs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let before: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let parsed = parse_machine_images(&["data:image/jpeg;base64,YWJj".to_string()]).unwrap();
+        assert_eq!(parsed[0].0, b"abc");
+        let after: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn routine_preferences_machines_validate_and_normalize() {
+        let prefs = RoutinePreferences {
+            machines: vec![
+                "  Prensa   de piernas ".into(),
+                "PRENSA DE PIERNAS".into(),
+                "".into(),
+                "Polea alta".into(),
+            ],
+            ..RoutinePreferences::default()
+        };
+        let normalized = validate_routine_preferences(&prefs).unwrap();
+        assert_eq!(normalized.machines, vec!["Prensa de piernas", "Polea alta"]);
+        let too_many = RoutinePreferences {
+            machines: (0..41).map(|i| format!("Máquina {i}")).collect(),
+            ..RoutinePreferences::default()
+        };
+        assert_eq!(validate_routine_preferences(&too_many).unwrap_err().kind, "validation");
+        let too_long = RoutinePreferences {
+            machines: vec!["x".repeat(81)],
+            ..RoutinePreferences::default()
+        };
+        assert_eq!(validate_routine_preferences(&too_long).unwrap_err().kind, "validation");
+    }
+
 }

@@ -1111,6 +1111,7 @@ pub struct RoutinePrefs {
     pub session_minutes: u16,
     pub equipment: String,
     pub limitations: Option<String>,
+    pub machines: Vec<String>,
 }
 
 impl Default for RoutinePrefs {
@@ -1121,6 +1122,7 @@ impl Default for RoutinePrefs {
             session_minutes: 60,
             equipment: "full_gym".into(),
             limitations: None,
+            machines: Vec::new(),
         }
     }
 }
@@ -1129,6 +1131,61 @@ pub const ROUTINE_DURATION_PRESETS: [u16; 4] = [30, 45, 60, 75];
 pub const ROUTINE_MINUTES_MIN: u16 = 30;
 pub const ROUTINE_MINUTES_MAX: u16 = 180;
 pub const ROUTINE_CUSTOM_DURATION_ERROR: &str = "Escribe entre 30 y 180 minutos.";
+pub const MACHINE_MAX_COUNT: usize = 40;
+pub const MACHINE_MAX_CHARS: usize = 80;
+pub const MACHINE_MAX_PHOTOS: usize = 6;
+pub const MACHINE_ANALYZING_LABEL: &str = "Identificando máquinas…";
+pub const MACHINE_HELP: &str =
+    "Opcional. Toma fotos de las máquinas y la rutina usará solo esas.";
+pub const MACHINE_EMPTY_RESULT: &str =
+    "No reconocimos máquinas en esas fotos. Prueba con más luz o escríbelas a mano.";
+
+/// Trims, collapses inner whitespace, drops blanks and dedupes case-insensitively keeping order.
+pub fn normalize_machine_names(machines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for raw in machines {
+        let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            continue;
+        }
+        let key = name.to_lowercase();
+        if seen.iter().any(|existing| existing == &key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(name);
+    }
+    out
+}
+
+/// Appends recognized machines to the current list without replacing or duplicating entries.
+pub fn merge_machine_names(existing: &[String], found: &[String]) -> Vec<String> {
+    let mut out = normalize_machine_names(existing);
+    for name in normalize_machine_names(found) {
+        let key = name.to_lowercase();
+        if out.iter().any(|entry| entry.to_lowercase() == key) {
+            continue;
+        }
+        if out.len() >= MACHINE_MAX_COUNT {
+            break;
+        }
+        out.push(name);
+    }
+    out
+}
+
+pub fn machine_found_status(count: usize) -> String {
+    if count == 1 {
+        "Encontramos 1 máquina. Revisa la lista antes de crear la rutina.".into()
+    } else {
+        format!("Encontramos {count} máquinas. Revisa la lista antes de crear la rutina.")
+    }
+}
+
+pub fn machine_batch_note(chosen: usize) -> Option<String> {
+    (chosen > MACHINE_MAX_PHOTOS).then(|| "Solo usamos las primeras 6 fotos.".into())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutineDurationForm {
@@ -1902,6 +1959,7 @@ fn normalize_prefs_for_compare(prefs: &RoutinePrefs) -> RoutinePrefs {
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .map(str::to_owned),
+        machines: normalize_machine_names(&prefs.machines),
     }
 }
 
@@ -1969,12 +2027,14 @@ pub fn validate_routine_prefs(prefs: &RoutinePrefs) -> Result<RoutinePrefs, Stri
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned);
+    let machines = normalize_machine_names(&prefs.machines);
     let normalized = RoutinePrefs {
         days_per_week: prefs.days_per_week,
         level: prefs.level.trim().to_string(),
         session_minutes: prefs.session_minutes,
         equipment: prefs.equipment.trim().to_string(),
         limitations: trimmed_limitations,
+        machines,
     };
     if !(2..=6).contains(&normalized.days_per_week) {
         return Err("Los días por semana deben estar entre 2 y 6".into());
@@ -1993,6 +2053,21 @@ pub fn validate_routine_prefs(prefs: &RoutinePrefs) -> Result<RoutinePrefs, Stri
         "full_gym" | "dumbbells" | "home" | "bodyweight"
     ) {
         return Err("El equipo debe ser full_gym, dumbbells, home o bodyweight".into());
+    }
+    if normalized.machines.len() > MACHINE_MAX_COUNT {
+        return Err(format!(
+            "No puedes agregar más de {MACHINE_MAX_COUNT} máquinas"
+        ));
+    }
+    for machine in &normalized.machines {
+        if machine.chars().any(char::is_control) {
+            return Err("Las máquinas contienen caracteres no permitidos".into());
+        }
+        if machine.chars().count() > MACHINE_MAX_CHARS {
+            return Err(format!(
+                "Cada máquina no puede superar {MACHINE_MAX_CHARS} caracteres"
+            ));
+        }
     }
     if let Some(limitations) = &normalized.limitations {
         if limitations
@@ -5054,6 +5129,7 @@ mod tests {
             session_minutes: 60,
             equipment: "full_gym".into(),
             limitations: Some("dolor de rodilla".into()),
+            machines: vec!["Prensa de piernas".into()],
         };
         let padded = RoutinePrefs {
             days_per_week: 4,
@@ -5061,6 +5137,7 @@ mod tests {
             session_minutes: 60,
             equipment: "\tfull_gym ".into(),
             limitations: Some("  dolor de rodilla  ".into()),
+            machines: vec!["  Prensa   de piernas ".into()],
         };
         assert!(!routine_prefs_changed(&base, &padded));
         assert!(!routine_prefs_changed(&padded, &base));
@@ -6864,6 +6941,7 @@ pub enum ConfirmReason {
     DeleteMeal,
     DeleteSavedProduct,
     CancelUpdateDownload,
+    RemoveAllMachines,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6967,6 +7045,12 @@ pub fn confirm_copy(reason: ConfirmReason) -> ConfirmCopy {
             "Si cancelas, esta actualización no se instalará.",
             "Seguir descargando",
             "Sí, cancelar",
+        ),
+        ConfirmReason::RemoveAllMachines => (
+            "¿Quitar todas las máquinas?",
+            "Se borra la lista de máquinas disponibles para la rutina.",
+            "Conservar",
+            "Sí, quitar todas",
         ),
     };
     ConfirmCopy {
@@ -7382,6 +7466,7 @@ mod nav_tests {
             ConfirmReason::DeleteMeal,
             ConfirmReason::DeleteSavedProduct,
             ConfirmReason::CancelUpdateDownload,
+            ConfirmReason::RemoveAllMachines,
         ];
         for reason in reasons {
             let copy = confirm_copy(reason);
@@ -7398,6 +7483,9 @@ mod nav_tests {
                     copy.danger_label == "Sí, borrar",
                     "{reason:?}"
                 ),
+                ConfirmReason::RemoveAllMachines => {
+                    assert_eq!(copy.danger_label, "Sí, quitar todas", "{reason:?}")
+                }
                 ConfirmReason::CancelAnalysisPhoto
                 | ConfirmReason::CancelAnalysisText
                 | ConfirmReason::CancelLookup
@@ -8025,4 +8113,85 @@ mod backup_ui_tests {
             Some("clave-segura")
         );
     }
+
+    #[test]
+    fn machine_helpers_normalize_merge_and_validate() {
+        assert_eq!(
+            normalize_machine_names(&[
+                "  Prensa   de piernas ".into(),
+                "polea alta".into(),
+                "PRENSA DE PIERNAS".into(),
+                "".into(),
+                "Polea\talta".into(),
+                "Máquina 🏋️‍♀️ con e\u{301}".into(),
+            ]),
+            vec![
+                "Prensa de piernas".to_string(),
+                "polea alta".to_string(),
+                "Máquina 🏋️‍♀️ con e\u{301}".to_string(),
+            ]
+        );
+        let merged = merge_machine_names(
+            &["Mi prensa editada".into(), "Polea alta".into()],
+            &["polea ALTA".into(), "Prensa de piernas".into(), "  ".into()],
+        );
+        assert_eq!(
+            merged,
+            vec!["Mi prensa editada", "Polea alta", "Prensa de piernas"]
+        );
+        let capped = merge_machine_names(
+            &(0..40).map(|i| format!("Máquina {i}")).collect::<Vec<_>>(),
+            &["Nueva".into()],
+        );
+        assert_eq!(capped.len(), 40);
+        assert!(!capped.iter().any(|m| m == "Nueva"));
+        assert_eq!(
+            machine_found_status(5),
+            "Encontramos 5 máquinas. Revisa la lista antes de crear la rutina."
+        );
+        assert_eq!(
+            machine_found_status(1),
+            "Encontramos 1 máquina. Revisa la lista antes de crear la rutina."
+        );
+        assert_eq!(machine_batch_note(6), None);
+        assert_eq!(
+            machine_batch_note(7).as_deref(),
+            Some("Solo usamos las primeras 6 fotos.")
+        );
+
+        let base = RoutinePrefs::default();
+        let prefs = RoutinePrefs {
+            machines: vec!["  Prensa   de piernas ".into(), "PRENSA DE PIERNAS".into()],
+            ..base.clone()
+        };
+        let normalized = validate_routine_prefs(&prefs).unwrap();
+        assert_eq!(normalized.machines, vec!["Prensa de piernas"]);
+        assert!(routine_prefs_changed(&base, &normalized));
+        assert!(!routine_prefs_changed(
+            &RoutinePrefs { machines: vec!["Prensa de piernas".into()], ..base.clone() },
+            &RoutinePrefs { machines: vec!["  Prensa   de piernas ".into()], ..base.clone() }
+        ));
+        for bad in [
+            RoutinePrefs { machines: (0..41).map(|i| format!("Máquina {i}")).collect(), ..base.clone() },
+            RoutinePrefs { machines: vec!["x".repeat(81)], ..base.clone() },
+        ] {
+            let err = validate_routine_prefs(&bad).unwrap_err();
+            assert!(err.contains("40") || err.contains("80"), "{err}");
+        }
+        assert!(validate_routine_prefs(&RoutinePrefs {
+            machines: vec!["á".repeat(80)],
+            ..base.clone()
+        }).is_ok());
+        let control = RoutinePrefs { machines: vec!["Prensa\u{7}".into()], ..base };
+        assert!(validate_routine_prefs(&control).is_err());
+    }
+
+    #[test]
+    fn machine_confirm_copy_keeps_safe_option_first() {
+        let copy = confirm_copy(ConfirmReason::RemoveAllMachines);
+        assert_eq!(copy.title, "¿Quitar todas las máquinas?");
+        assert_eq!(copy.safe_label, "Conservar");
+        assert_eq!(copy.danger_label, "Sí, quitar todas");
+    }
+
 }

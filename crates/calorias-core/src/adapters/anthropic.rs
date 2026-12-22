@@ -6,11 +6,12 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::adapters::gemini::{
-    check_routine_against_preferences, council_prompt,
-    council_response_schema, label_prompt, label_response_schema, meal_photo_prompt,
-    meal_response_schema, meal_text_prompt, parse_council_text, parse_items_text,
-    parse_label_text, parse_resolution_text, parse_routine_text, resolution_prompt,
-    resolution_response_schema, routine_prompt, routine_response_schema,
+    MACHINES_PROMPT, check_routine_against_preferences, council_prompt,
+    council_response_schema, label_prompt, label_response_schema, machines_response_schema,
+    meal_photo_prompt, meal_response_schema, meal_text_prompt, parse_council_text,
+    parse_items_text, parse_label_text, parse_machines_text, parse_resolution_text,
+    parse_routine_text, resolution_prompt, resolution_response_schema, routine_prompt,
+    routine_response_schema,
 };
 use crate::domain::{FoodItem, FoodSource};
 use crate::recognition::{
@@ -246,8 +247,19 @@ pub fn build_messages_request(
     image: Option<(&[u8], &str)>,
     schema: Value,
 ) -> Value {
+    let images: Vec<(&[u8], &str)> = image.into_iter().collect();
+    build_messages_request_with_images(model, prompt, &images, schema)
+}
+
+/// Builds a Messages request with zero or more images and structured JSON output.
+pub fn build_messages_request_with_images(
+    model: &str,
+    prompt: &str,
+    images: &[(&[u8], &str)],
+    schema: Value,
+) -> Value {
     let mut content = Vec::new();
-    if let Some((bytes, mime)) = image {
+    for (bytes, mime) in images {
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         content.push(json!({
             "type": "image",
@@ -372,6 +384,26 @@ impl AiPort for AnthropicRecognizer {
         mime_type: &str,
     ) -> Result<LabelReading, RecognizeError> {
         AnthropicRecognizer::read_label(self, image, mime_type).await
+    }
+
+    async fn recognize_machines(
+        &self,
+        images: &[(&[u8], &str)],
+    ) -> Result<Vec<String>, RecognizeError> {
+        if images.is_empty() {
+            return Err(RecognizeError::BadResponse("no images provided".into()));
+        }
+        let request = build_messages_request_with_images(
+            &self.model,
+            MACHINES_PROMPT,
+            images,
+            machines_response_schema(),
+        );
+        let (_, body_result) = self.post_json(&request).await;
+        match body_result {
+            Ok(body) => parse_messages_content(&body).and_then(|text| parse_machines_text(&text)),
+            Err(err) => Err(err),
+        }
     }
 
     async fn generate_routine_plan(
@@ -986,4 +1018,61 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn machines_request_and_errors_follow_messages() {
+        let req = build_messages_request_with_images(
+            "claude-sonnet-5-5",
+            MACHINES_PROMPT,
+            &[(&b"abc"[..], "image/jpeg"), (&b"def"[..], "image/png")],
+            machines_response_schema(),
+        );
+        let parts = req.pointer("/messages/0/content").unwrap().as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].get("type").unwrap(), "image");
+        assert_eq!(parts[0].pointer("/source/data").unwrap(), "YWJj");
+        assert_eq!(parts[1].pointer("/source/media_type").unwrap(), "image/png");
+        assert_eq!(parts[2].get("type").unwrap(), "text");
+    }
+
+    #[tokio::test]
+    async fn machines_anthropic_http_errors_and_success() {
+        for status in [401u16, 429, 500] {
+            let server = MockServer::start(move |_| (status, r#"{"error":{"message":"boom"}}"#.to_string()));
+            let rec = server.recognizer(false);
+            let err = <AnthropicRecognizer as AiPort>::recognize_machines(&rec, &[(&b"abc"[..], "image/jpeg")]).await.unwrap_err();
+            assert!(matches!(err, RecognizeError::Api(_)), "{status}: {err:?}");
+            assert!(err.to_string().contains(&status.to_string()), "{status}: {err}");
+        }
+        let server = MockServer::start(|_| (200, text_reply(json!({"machines":["Mancuernas"]}))));
+        let rec = server.recognizer(false);
+        let out = <AnthropicRecognizer as AiPort>::recognize_machines(&rec, &[(&b"abc"[..], "image/jpeg")]).await.unwrap();
+        assert_eq!(out, vec!["Mancuernas"]);
+        let body = server.requests()[0].body.to_string();
+        assert!(body.contains("YWJj"));
+    }
+
+    #[tokio::test]
+    async fn routine_request_anthropic_carries_machine_names() {
+        let mut request = sample_routine_request();
+        request.preferences.machines = vec!["Polea alta".into()];
+        let server = MockServer::start(|_| (200, text_reply(json!({
+            "name":"Rutina","summary":"Resumen","goal":"lose",
+            "days":[
+                {"label":"Día 1","focus":"Fuerza","exercises":[
+                    {"name":"Polea alta","sets":3,"reps":"8-12","kind":"strength","reference_id":null}
+                ]},
+                {"label":"Día 2","focus":"Fuerza","exercises":[
+                    {"name":"Polea alta","sets":3,"reps":"8-12","kind":"strength","reference_id":null}
+                ]}
+            ],
+            "progression":"Sube carga"
+        }))));
+        let rec = server.recognizer(false);
+        <AnthropicRecognizer as AiPort>::generate_routine_plan(&rec, &request).await.unwrap();
+        let body = server.requests()[0].body.to_string();
+        assert!(body.contains("Polea alta"));
+        assert!(body.contains("Use ONLY the machines"));
+    }
+
 }

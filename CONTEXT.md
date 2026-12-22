@@ -1,6 +1,6 @@
 # CONTEXT.md — what sôma is and where it stands
 
-Snapshot: **v0.5.2** published (Gemini, OpenAI and Anthropic with a model selector; local backup export/import). Update this file when features ship or decisions change. Detail per feature: `odd/tasks/calorie-tracker.md` (local only, git-ignored; specs `S1…S30`, tasks `T1…T58`, chronological `## Log`).
+Snapshot: **v0.5.3** published (Gemini, OpenAI and Anthropic with a model selector; local backup export/import). Update this file when features ship or decisions change. Detail per feature: `odd/tasks/calorie-tracker.md` (local only, git-ignored; specs `S1…S30`, tasks `T1…T58`, chronological `## Log`).
 
 ## Product
 
@@ -16,7 +16,7 @@ Target platform: Android 10+. Performance and APK/model sizes matter.
 - **Daily balance:** remaining calories vs goal, macros, home-screen widget.
 - **Plan (S4, S24):** Mifflin-St Jeor × activity factor = formula TDEE; **adaptive TDEE** blends in the observed expenditure (logged intake vs smoothed weight trend, 7700 kcal/kg, ≥3 weigh-ins and ≥10 logged days in a 14–28 day window, clamped 0.7–1.3× formula, switch in Ajustes). Loss deficit is capped at 25 % of TDEE and 1 % body weight per week, plus a safety floor.
 - **History & progress (S29):** Historial screen (7/14/30/90/all days): days in/over goal, average, streak, bar chart with the goal line; each day is compared with the goal in force that day (`goal_history` table). Progreso has weight/waist charts with period selector.
-- **Routine (S10, S22, S23, S27, S28):** Gemini-generated gym routine; one exercise per swipeable card with reference images (free-exercise-db, fetched at run time and cached, not bundled), set checkboxes, kg only for strength exercises, last-time weights.
+- **Routine (S10, S22, S23, S27, S28):** Gemini-generated gym routine; one exercise per swipeable card with reference images (free-exercise-db, fetched at run time and cached, not bundled), set checkboxes, kg only for strength exercises, last-time weights. Routine preferences include an optional list of available gym machines (`machines`, max 40 × 80 chars) that can be photographed in the routine form (1–6 photos, sent to the configured AI provider only, never stored) and are merged into an editable list; the prompt restricts the routine to those machines plus bodyweight exercises.
 - **Meal photos (S26):** open a meal's photo full screen, save to gallery or share.
 - **Voice dictation (S15/S18/S19):** on-device sherpa-onnx; models (Moonshine base es recommended, Whisper small, Parakeet v3 experimental) are downloaded on demand. Native libs are fetched by `scripts/fetch-sherpa-libs.sh` (pinned sha256, gitignored).
 - **Updater (S12):** in-app update from GitHub Releases.

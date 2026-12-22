@@ -87,6 +87,23 @@ impl AiRecognizer {
         }
     }
 
+    pub async fn recognize_machines(
+        &self,
+        images: &[(&[u8], &str)],
+    ) -> Result<Vec<String>, RecognizeError> {
+        match self {
+            Self::Gemini(client) => {
+                <GeminiRecognizer as AiPort>::recognize_machines(client, images).await
+            }
+            Self::OpenAi(client) => {
+                <OpenAiRecognizer as AiPort>::recognize_machines(client, images).await
+            }
+            Self::Anthropic(client) => {
+                <AnthropicRecognizer as AiPort>::recognize_machines(client, images).await
+            }
+        }
+    }
+
     pub async fn read_label(
         &self,
         image: &[u8],

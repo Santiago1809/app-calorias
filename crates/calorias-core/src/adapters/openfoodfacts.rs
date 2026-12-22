@@ -23,6 +23,7 @@ pub const USER_AGENT: &str =
 
 pub struct OpenFoodFactsLookup {
     client: reqwest::Client,
+    base_url: String,
 }
 
 impl Default for OpenFoodFactsLookup {
@@ -33,24 +34,38 @@ impl Default for OpenFoodFactsLookup {
 
 impl OpenFoodFactsLookup {
     pub fn new() -> Self {
+        Self::with_base_url(BASE_URL)
+    }
+
+    pub fn with_base_url(base_url: impl Into<String>) -> Self {
         let client = crate::http::client_builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("failed to build Open Food Facts HTTP client");
-        Self { client }
+        Self {
+            client,
+            base_url: base_url.into(),
+        }
     }
 
     pub async fn fetch(&self, barcode: &Barcode) -> Result<LookupOutcome, LookupError> {
         let response = self
             .client
-            .get(product_url(barcode))
+            .get(format!(
+                "{}/{}.json?fields={FIELDS}",
+                self.base_url.trim_end_matches('/'),
+                barcode.as_str()
+            ))
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
             .map_err(map_request_error)?;
         let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(LookupOutcome::NotFound);
+        }
         if status.as_u16() == 429 {
             return Err(LookupError::RateLimited);
         }
@@ -814,6 +829,61 @@ mod tests {
             panic!("expected Found");
         };
         assert_eq!(product.unit, PortionUnit::G);
+    }
+
+    fn serve_once(status: &'static str, content_type: &'static str, body: &'static str) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn http_404_is_not_found_for_any_body() {
+        let body = r#"{"code":"7709027046062","status":0,"status_verbose":"product not found"}"#;
+        for (content_type, body) in [
+            ("application/json", body),
+            ("text/html", "<html><body>404 Not Found</body></html>"),
+            ("text/plain", ""),
+        ] {
+            let lookup = OpenFoodFactsLookup::with_base_url(serve_once("404 Not Found", content_type, body));
+            let outcome = lookup.lookup(&barcode()).await.unwrap();
+            assert_eq!(outcome, LookupOutcome::NotFound, "body {body:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn other_http_errors_keep_their_existing_errors() {
+        let lookup = OpenFoodFactsLookup::with_base_url(serve_once(
+            "429 Too Many Requests",
+            "text/plain",
+            "slow down",
+        ));
+        assert!(matches!(lookup.lookup(&barcode()).await, Err(LookupError::RateLimited)));
+
+        for (status_line, code) in [("500 Internal Server Error", 500), ("403 Forbidden", 403)] {
+            let lookup = OpenFoodFactsLookup::with_base_url(serve_once(
+                status_line,
+                "text/plain",
+                "nope",
+            ));
+            assert!(
+                matches!(lookup.lookup(&barcode()).await, Err(LookupError::Api(status)) if status == code),
+                "status {code}"
+            );
+        }
     }
 
 }

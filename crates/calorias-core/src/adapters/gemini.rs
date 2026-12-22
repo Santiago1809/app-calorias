@@ -934,7 +934,10 @@ latest weight, weight change, average weekly change and trend), and the exact ro
 (days_per_week, level, session_minutes, equipment and optional limitations).\n\n\
 Rules:\n\
 - Produce EXACTLY preferences.days_per_week training days. Each day must fit within \
-preferences.session_minutes and use only the available preferences.equipment.\n\
+preferences.session_minutes and use only the available preferences.equipment. \
+preferences.session_minutes is the TOTAL time in the gym, including warm-up, every set and all \
+rest between sets and exercises. Choose the number of exercises and sets so the day realistically \
+fills that time without exceeding it, and do not shorten recommended rests to fit more exercises.\n\
 - Include a warm-up for every day, then exercises with Spanish names, sets, reps as a string range \
 (such as \"8-12\"), kind, reference_id, rest_seconds, and optional concise technique notes. Set kind to \"cardio\" \
 for any machine or aerobic work such as stationary bike, treadmill, elliptical, rowing machine or \
@@ -1609,6 +1612,10 @@ mod tests {
             "EXACTLY",
             "days_per_week",
             "session_minutes",
+            "TOTAL time in the gym",
+            "including warm-up, every set and all rest between sets and exercises",
+            "realistically fills that time without exceeding it",
+            "do not shorten recommended rests to fit more exercises",
             "equipment",
             "warm-up",
             "kind",

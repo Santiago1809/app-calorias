@@ -44,7 +44,7 @@ pub fn fmt_number(n: f64) -> String {
 }
 
 pub fn fmt_debit(kcal: f64) -> String {
-    format!("−{}", fmt_number(kcal.abs()))
+    fmt_number(kcal.abs())
 }
 
 pub fn fmt_plain(n: f64) -> String {
@@ -255,6 +255,92 @@ pub fn plan_error_field(message: &str) -> PlanField {
         PlanField::Weight
     } else {
         PlanField::Form
+    }
+}
+
+pub const BIRTH_DATE_EMPTY_ERROR: &str = "Escribe tu fecha de nacimiento.";
+pub const BIRTH_DATE_INVALID_ERROR: &str = "Escribe una fecha de nacimiento válida.";
+pub const BIRTH_DATE_FUTURE_ERROR: &str = "La fecha de nacimiento no puede estar en el futuro.";
+pub const BIRTH_DATE_AGE_ERROR: &str = "La edad debe estar entre 13 y 100 años.";
+
+fn month_days(year: i32, month: u32) -> u32 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Allowed birth-date range `(min, max)` for the core's 13..=100 age rule at `today`.
+pub fn birth_date_bounds(today: &str) -> Option<(String, String)> {
+    let (ty, tm, td) = parse_valid_ymd(today)?;
+    let min_year = ty - 101;
+    let max_year = ty - 13;
+    if min_year < 1 || max_year < 1 {
+        return None;
+    }
+    let min_day = td.min(month_days(min_year, tm));
+    let (mut min_y, mut min_m, mut min_d) = (min_year, tm, min_day);
+    if min_d < month_days(min_y, min_m) {
+        min_d += 1;
+    } else {
+        min_d = 1;
+        if min_m == 12 {
+            min_m = 1;
+            min_y += 1;
+        } else {
+            min_m += 1;
+        }
+    }
+    let max_day = td.min(month_days(max_year, tm));
+    Some((
+        format_ymd(min_y, min_m, min_d),
+        format_ymd(max_year, tm, max_day),
+    ))
+}
+
+/// Validates a birth date against the core's 13..=100 age rule and clear Spanish copy.
+pub fn validate_birth_date(text: &str, today: &str) -> Result<(), &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(BIRTH_DATE_EMPTY_ERROR);
+    }
+    let Some((by, bm, bd)) = parse_valid_ymd(trimmed) else {
+        return Err(BIRTH_DATE_INVALID_ERROR);
+    };
+    let Some((ty, tm, td)) = parse_valid_ymd(today) else {
+        return Err(BIRTH_DATE_INVALID_ERROR);
+    };
+    if (by, bm, bd) > (ty, tm, td) {
+        return Err(BIRTH_DATE_FUTURE_ERROR);
+    }
+    let mut age = ty - by;
+    if (tm, td) < (bm, bd) {
+        age -= 1;
+    }
+    if !(13..=100).contains(&age) {
+        return Err(BIRTH_DATE_AGE_ERROR);
+    }
+    Ok(())
+}
+
+/// Help copy under the pace control, adapting to the goal and selected pace.
+pub fn pace_help(goal: &str, pace: f64) -> String {
+    match goal {
+        "maintain" => "Para mantener tu peso no necesitas elegir un ritmo.".into(),
+        "gain" => format!(
+            "Subir cerca de {} kg por semana (unos {} kg al mes).",
+            fmt_decimal(pace, 2),
+            fmt_decimal(pace * 4.0, 2)
+        ),
+        _ => format!(
+            "Bajar cerca de {} kg por semana (unos {} kg al mes).",
+            fmt_decimal(pace, 2),
+            fmt_decimal(pace * 4.0, 2)
+        ),
     }
 }
 
@@ -929,12 +1015,27 @@ pub fn format_update_size(size_bytes: Option<u64>) -> Option<String> {
 }
 
 pub fn update_card_body(notes: Option<&str>, size_bytes: Option<u64>) -> String {
-    let trimmed = notes.map(str::trim).unwrap_or_default();
-    let base = if trimmed.is_empty() {
+    let normalized = notes
+        .map(|text| {
+            text.replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .split('\n')
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let has_lines = normalized.contains('\n');
+    let base = if normalized.is_empty() {
         UPDATE_FALLBACK_BODY.to_string()
     } else {
-        let mut chars: String = trimmed.chars().take(280).collect();
-        if trimmed.chars().count() > 280 {
+        let mut chars: String = normalized.chars().take(280).collect();
+        let truncated = normalized.chars().count() > 280;
+        if truncated {
+            while chars.ends_with('\n') {
+                chars.pop();
+            }
             chars.push('…');
         }
         let last = chars.chars().last();
@@ -944,6 +1045,7 @@ pub fn update_card_body(notes: Option<&str>, size_bytes: Option<u64>) -> String 
         chars
     };
     match format_update_size(size_bytes) {
+        Some(size) if has_lines => format!("{base}\n{size}."),
         Some(size) => format!("{base} {size}."),
         None => base,
     }
@@ -1021,6 +1123,86 @@ impl Default for RoutinePrefs {
             limitations: None,
         }
     }
+}
+
+pub const ROUTINE_DURATION_PRESETS: [u16; 4] = [30, 45, 60, 75];
+pub const ROUTINE_MINUTES_MIN: u16 = 30;
+pub const ROUTINE_MINUTES_MAX: u16 = 180;
+pub const ROUTINE_CUSTOM_DURATION_ERROR: &str = "Escribe entre 30 y 180 minutos.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutineDurationForm {
+    pub custom: bool,
+    pub minutes: u16,
+    pub text: String,
+}
+
+impl Default for RoutineDurationForm {
+    fn default() -> Self {
+        routine_duration_from_saved(60)
+    }
+}
+
+pub fn routine_duration_is_preset(minutes: u16) -> bool {
+    ROUTINE_DURATION_PRESETS.contains(&minutes)
+}
+
+pub fn routine_duration_from_saved(minutes: u16) -> RoutineDurationForm {
+    RoutineDurationForm {
+        custom: !routine_duration_is_preset(minutes),
+        minutes,
+        text: minutes.to_string(),
+    }
+}
+
+pub fn routine_duration_select_preset(minutes: u16) -> RoutineDurationForm {
+    RoutineDurationForm {
+        custom: false,
+        minutes,
+        text: minutes.to_string(),
+    }
+}
+
+pub fn routine_duration_select_custom(current: &RoutineDurationForm) -> RoutineDurationForm {
+    if current.custom {
+        current.clone()
+    } else {
+        RoutineDurationForm {
+            custom: true,
+            minutes: current.minutes,
+            text: current.minutes.to_string(),
+        }
+    }
+}
+
+pub fn routine_duration_edit_text(current: &RoutineDurationForm, text: String) -> RoutineDurationForm {
+    let minutes = parse_routine_minutes(&text).unwrap_or(current.minutes);
+    RoutineDurationForm {
+        custom: true,
+        minutes,
+        text,
+    }
+}
+
+pub fn parse_routine_minutes(text: &str) -> Result<u16, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ROUTINE_CUSTOM_DURATION_ERROR.into());
+    }
+    let minutes: u16 = trimmed
+        .parse()
+        .map_err(|_| ROUTINE_CUSTOM_DURATION_ERROR.to_string())?;
+    if !(ROUTINE_MINUTES_MIN..=ROUTINE_MINUTES_MAX).contains(&minutes) {
+        return Err(ROUTINE_CUSTOM_DURATION_ERROR.into());
+    }
+    Ok(minutes)
+}
+
+pub fn routine_duration_changed(saved_minutes: u16, current: &RoutineDurationForm) -> bool {
+    let saved = routine_duration_from_saved(saved_minutes);
+    saved.custom != current.custom
+        || saved.minutes != current.minutes
+        || saved.text != current.text
 }
 
 pub const ROUTINE_TITLE: &str = "Rutina";
@@ -1803,8 +1985,8 @@ pub fn validate_routine_prefs(prefs: &RoutinePrefs) -> Result<RoutinePrefs, Stri
     ) {
         return Err("El nivel debe ser beginner, intermediate o advanced".into());
     }
-    if !(30..=120).contains(&normalized.session_minutes) {
-        return Err("La duración por sesión debe estar entre 30 y 120 minutos".into());
+    if !(ROUTINE_MINUTES_MIN..=ROUTINE_MINUTES_MAX).contains(&normalized.session_minutes) {
+        return Err("La duración por sesión debe estar entre 30 y 180 minutos".into());
     }
     if !matches!(
         normalized.equipment.as_str(),
@@ -3826,9 +4008,12 @@ mod tests {
     }
 
     #[test]
-    fn debit_is_always_prefixed_with_minus_sign() {
-        assert_eq!(fmt_debit(455.0), "−455");
-        assert_eq!(fmt_debit(1255.0), "−1.255");
+    fn debit_is_grouped_without_minus_sign() {
+        assert_eq!(fmt_debit(455.0), "455");
+        assert_eq!(fmt_debit(1255.0), "1.255");
+        assert_eq!(fmt_debit(0.0), "0");
+        assert_eq!(fmt_debit(454.6), "455");
+        assert_eq!(fmt_debit(454.4), "454");
     }
 
     #[test]
@@ -4063,6 +4248,89 @@ mod tests {
         assert_eq!(adaptive_basis_line(14, 0.0), "Basado en tus últimos 14 días · confianza 0 %");
         assert_eq!(adaptive_basis_line(21, 1.7), "Basado en tus últimos 21 días · confianza 100 %");
         assert_eq!(adaptive_basis_line(14, f64::NAN), "Basado en tus últimos 14 días · confianza 0 %");
+    }
+
+    #[test]
+    fn birth_date_validation_and_bounds_cover_calendar_and_age_edges() {
+        let today = "2026-12-18";
+        assert_eq!(
+            birth_date_bounds(today),
+            Some(("1925-12-19".into(), "2013-12-18".into()))
+        );
+        assert_eq!(validate_birth_date("2013-12-18", today), Ok(()));
+        assert_eq!(
+            validate_birth_date("2013-12-19", today),
+            Err(BIRTH_DATE_AGE_ERROR)
+        );
+        assert_eq!(validate_birth_date("1925-12-19", today), Ok(()));
+        assert_eq!(
+            validate_birth_date("1925-12-18", today),
+            Err(BIRTH_DATE_AGE_ERROR)
+        );
+        assert_eq!(validate_birth_date("1990-05-15", today), Ok(()));
+        assert_eq!(validate_birth_date("", today), Err(BIRTH_DATE_EMPTY_ERROR));
+        assert_eq!(validate_birth_date("   ", today), Err(BIRTH_DATE_EMPTY_ERROR));
+        assert_eq!(
+            validate_birth_date("2026-12-19", today),
+            Err(BIRTH_DATE_FUTURE_ERROR)
+        );
+        assert_eq!(
+            validate_birth_date("2026-12-18", today),
+            Err(BIRTH_DATE_AGE_ERROR)
+        );
+        assert_eq!(
+            validate_birth_date("2024-02-29", "2024-02-29"),
+            Err(BIRTH_DATE_AGE_ERROR)
+        );
+        assert_eq!(validate_birth_date("2012-02-29", "2026-02-28"), Ok(()));
+        assert_eq!(validate_birth_date("2012-02-29", "2026-03-01"), Ok(()));
+        assert_eq!(
+            validate_birth_date("2011-02-29", "2026-03-01"),
+            Err(BIRTH_DATE_INVALID_ERROR)
+        );
+        assert_eq!(
+            validate_birth_date("0001-01-01", today),
+            Err(BIRTH_DATE_AGE_ERROR)
+        );
+        assert_eq!(
+            validate_birth_date("9999-12-31", today),
+            Err(BIRTH_DATE_FUTURE_ERROR)
+        );
+        assert_eq!(
+            birth_date_bounds("2024-02-29"),
+            Some(("1923-03-01".into(), "2011-02-28".into()))
+        );
+    }
+
+    #[test]
+    fn pace_help_covers_every_goal_and_pace_pair() {
+        assert_eq!(pace_help("maintain", 0.25), "Para mantener tu peso no necesitas elegir un ritmo.");
+        assert_eq!(pace_help("maintain", 0.5), "Para mantener tu peso no necesitas elegir un ritmo.");
+        assert_eq!(pace_help("maintain", 0.75), "Para mantener tu peso no necesitas elegir un ritmo.");
+        assert_eq!(
+            pace_help("lose", 0.25),
+            "Bajar cerca de 0,25 kg por semana (unos 1 kg al mes)."
+        );
+        assert_eq!(
+            pace_help("lose", 0.5),
+            "Bajar cerca de 0,5 kg por semana (unos 2 kg al mes)."
+        );
+        assert_eq!(
+            pace_help("lose", 0.75),
+            "Bajar cerca de 0,75 kg por semana (unos 3 kg al mes)."
+        );
+        assert_eq!(
+            pace_help("gain", 0.25),
+            "Subir cerca de 0,25 kg por semana (unos 1 kg al mes)."
+        );
+        assert_eq!(
+            pace_help("gain", 0.5),
+            "Subir cerca de 0,5 kg por semana (unos 2 kg al mes)."
+        );
+        assert_eq!(
+            pace_help("gain", 0.75),
+            "Subir cerca de 0,75 kg por semana (unos 3 kg al mes)."
+        );
     }
 
     #[test]
@@ -4356,6 +4624,52 @@ mod tests {
         assert_eq!(update_card_body(Some("¿Listo?"), None), "¿Listo?");
         assert_eq!(update_card_body(Some("¡Hecho!"), None), "¡Hecho!");
 
+        assert_eq!(
+            update_card_body(Some("Nuevo: A\nMejoras: B\nArreglos: C."), Some(12_345_678)),
+            "Nuevo: A\nMejoras: B\nArreglos: C.\n12 MB."
+        );
+        assert_eq!(
+            update_card_body(Some("Nuevo: A\nMejoras: B\nArreglos: C."), None),
+            "Nuevo: A\nMejoras: B\nArreglos: C."
+        );
+        assert_eq!(
+            update_card_body(Some("Nuevo: A\r\nMejoras: B\r\nArreglos: C."), Some(12_345_678)),
+            "Nuevo: A\nMejoras: B\nArreglos: C.\n12 MB."
+        );
+        assert_eq!(
+            update_card_body(Some("Nuevo: A\rMejoras: B\rArreglos: C."), None),
+            "Nuevo: A\nMejoras: B\nArreglos: C."
+        );
+        let breaks_only = "\r\n".repeat(100);
+        let breaks_body = update_card_body(Some(&breaks_only), Some(12_345_678));
+        assert_eq!(breaks_body, "Hay una actualización disponible. 12 MB.");
+        assert!(!breaks_body.contains('\n'));
+        assert_eq!(
+            update_card_body(Some("Nuevo: A\r\n\r\n \nMejoras: B"), Some(12_345_678)),
+            "Nuevo: A\nMejoras: B.\n12 MB."
+        );
+        assert_eq!(update_card_body(Some(" \r\n \n "), None), UPDATE_FALLBACK_BODY);
+
+        let line1 = format!("Nuevo: {}", "a".repeat(100));
+        let mid_cut = format!("{line1}\nMejoras: {}\nArreglos: fin.", "b".repeat(300));
+        let cut_body = update_card_body(Some(&mid_cut), Some(12_345_678));
+        let before_size = cut_body.strip_suffix("\n12 MB.").unwrap();
+        assert!(before_size.chars().count() <= 281);
+        assert!(before_size.contains('…'));
+        assert_eq!(before_size.lines().next(), Some(line1.as_str()));
+        assert_eq!(before_size.lines().count(), 2);
+        assert!(cut_body.ends_with("…\n12 MB."));
+
+        let html = "<b>Nuevo</b> <script>alert(1)</script>.";
+        assert_eq!(
+            update_card_body(Some(html), None),
+            "<b>Nuevo</b> <script>alert(1)</script>."
+        );
+        assert_eq!(
+            update_card_body(Some("<b>Nuevo</b>\n<img src=x onerror=alert(1)>."), Some(12_345_678)),
+            "<b>Nuevo</b>\n<img src=x onerror=alert(1)>.\n12 MB."
+        );
+
         let huge = "x".repeat(5000);
         let body = update_card_body(Some(&huge), Some(190_840_832));
         assert!(body.chars().count() <= 289);
@@ -4499,14 +4813,14 @@ mod tests {
             assert!(validate_routine_prefs(&prefs).is_ok());
         }
 
-        for minutes in [0u16, 29, 121, 65535] {
+        for minutes in [0u16, 29, 181, 65535] {
             let prefs = RoutinePrefs { session_minutes: minutes, ..default.clone() };
             assert_eq!(
                 validate_routine_prefs(&prefs).unwrap_err(),
-                "La duración por sesión debe estar entre 30 y 120 minutos"
+                "La duración por sesión debe estar entre 30 y 180 minutos"
             );
         }
-        for minutes in [30u16, 45, 60, 75, 120] {
+        for minutes in [30u16, 45, 60, 75, 120, 180] {
             let prefs = RoutinePrefs { session_minutes: minutes, ..default.clone() };
             assert!(validate_routine_prefs(&prefs).is_ok());
         }
@@ -4935,6 +5249,70 @@ mod tests {
         assert_eq!(negative.goal, "Mantener");
         assert_eq!(negative.weight, "—");
         assert_eq!(negative.pace, "—");
+    }
+
+    #[test]
+    fn routine_duration_parses_and_selects_with_adversarial_edges() {
+        for text in ["90", " 90 ", "090"] {
+            assert_eq!(parse_routine_minutes(text), Ok(90), "text {text:?}");
+        }
+        for text in [
+            "",
+            "  ",
+            "90.5",
+            "90,5",
+            "-90",
+            "1e2",
+            "٩٠",
+            "999999999999",
+            "29",
+            "181",
+            "abc",
+        ] {
+            assert_eq!(
+                parse_routine_minutes(text).unwrap_err(),
+                ROUTINE_CUSTOM_DURATION_ERROR,
+                "text {text:?}"
+            );
+        }
+        for minutes in [29u16, 30, 180, 181] {
+            let result = parse_routine_minutes(&minutes.to_string());
+            if (30..=180).contains(&minutes) {
+                assert_eq!(result, Ok(minutes));
+            } else {
+                assert!(result.is_err(), "minutes {minutes}");
+            }
+        }
+
+        let saved_preset = routine_duration_from_saved(60);
+        assert!(!saved_preset.custom);
+        assert_eq!(saved_preset.text, "60");
+        let saved_custom = routine_duration_from_saved(90);
+        assert!(saved_custom.custom);
+        assert_eq!(saved_custom.minutes, 90);
+        assert_eq!(saved_custom.text, "90");
+
+        let preset = routine_duration_select_preset(60);
+        let custom = routine_duration_select_custom(&preset);
+        assert!(custom.custom);
+        assert_eq!(custom.text, "60");
+        let typed = routine_duration_edit_text(&custom, "60".into());
+        assert!(typed.custom, "typing a preset value stays in custom mode");
+        assert_eq!(typed.minutes, 60);
+        let invalid = routine_duration_edit_text(&typed, "181".into());
+        assert!(invalid.custom);
+        assert_eq!(invalid.minutes, 60, "invalid text keeps last valid minutes");
+        assert_eq!(invalid.text, "181");
+        let back = routine_duration_select_preset(45);
+        assert!(!back.custom);
+        assert_eq!(back.text, "45");
+
+        assert!(!routine_duration_changed(90, &routine_duration_from_saved(90)));
+        assert!(!routine_duration_changed(60, &routine_duration_from_saved(60)));
+        assert!(routine_duration_changed(60, &custom));
+        assert!(routine_duration_changed(90, &typed));
+        assert!(routine_duration_changed(90, &invalid));
+        assert!(routine_duration_changed(30, &saved_custom));
     }
 
     #[test]

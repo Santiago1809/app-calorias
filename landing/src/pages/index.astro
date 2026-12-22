@@ -58,7 +58,7 @@ const vistas = [
                 <Image class="sombra" src={p.img} alt="" widths={[200, 420, 700]} sizes="(max-width: 760px) 32vw, 26vw" loading="eager" />
                 <Image class="foto" src={p.img} alt="" widths={[200, 420, 700]} sizes="(max-width: 760px) 32vw, 26vw" loading="eager" />
               </span>
-              <span class="rotulo">{p.nombre} <b><span class="vh">menos </span><span aria-hidden="true">−</span>{p.kcal}<span class="vh"> kilocalorías</span></b></span>
+              <span class="rotulo">{p.nombre} <b>{p.kcal}<span class="vh"> kilocalorías</span></b></span>
             </button>
           </li>
         ))}

@@ -2896,6 +2896,55 @@ mod tests {
     }
 
     #[test]
+    fn routine_with_180_minutes_survives_export_and_import() {
+        use crate::routine::{Exercise, Routine, RoutineDay, RoutinePreferences, RoutineRecord};
+        let work = TestDir::new("routine-180");
+        let photos = work.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let mut log = MealLog::open_in_memory().unwrap();
+        let record = RoutineRecord {
+            routine: Routine {
+                name: "Fuerza total".into(),
+                summary: "Rutina de dos días".into(),
+                goal: "lose".into(),
+                days_per_week: 2,
+                days: (1..=2)
+                    .map(|day| RoutineDay {
+                        label: format!("Día {day}"),
+                        focus: "Fuerza".into(),
+                        warmup: Some("Movilidad 5 minutos".into()),
+                        exercises: vec![Exercise {
+                            name: "Sentadilla".into(),
+                            sets: 4,
+                            reps: "8-12".into(),
+                            kind: None,
+                            reference_id: None,
+                            rest_seconds: Some(90),
+                            notes: None,
+                        }],
+                    })
+                    .collect(),
+                progression: "Sube carga al completar el rango".into(),
+                notes: None,
+            },
+            preferences: RoutinePreferences {
+                days_per_week: 2,
+                session_minutes: 180,
+                ..RoutinePreferences::default()
+            },
+            generated_at: "2026-12-21".into(),
+        };
+        record.validate().unwrap();
+        log.save_routine(&record).unwrap();
+        let (file, _) = export_file(&log, &photos, work.path(), "rutina.soma", false, None);
+        let mut target = MealLog::open_in_memory().unwrap();
+        let target_photos = work.path().join("photos-dst");
+        import_backup_file_in(&mut target, &target_photos, &file, None, ImportMode::Merge, work.path())
+            .unwrap();
+        assert_eq!(target.load_routine().unwrap(), Some(record));
+    }
+
+    #[test]
     fn export_never_contains_planted_keys_and_roundtrips_with_photos() {
         let work = TestDir::new("export");
         let photos = work.path().join("photos-src");

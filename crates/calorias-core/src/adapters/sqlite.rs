@@ -1133,10 +1133,12 @@ mod tests {
         updated.routine.name = "Nueva rutina".into();
         updated.preferences.days_per_week = 4;
         updated.preferences.level = "intermediate".into();
+        updated.preferences.session_minutes = 180;
         log.save_routine(&updated).unwrap();
         let loaded = log.load_routine().unwrap().unwrap();
         assert_eq!(loaded.routine.name, "Nueva rutina");
         assert_eq!(loaded.preferences.level, "intermediate");
+        assert_eq!(loaded.preferences.session_minutes, 180);
         assert_eq!(loaded.generated_at, "2026-12-20");
     }
 

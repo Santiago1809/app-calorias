@@ -2015,12 +2015,14 @@ mod tests {
 
         let valid_prefs = RoutinePreferences {
             level: " beginner ".into(),
+            session_minutes: 180,
             equipment: " home ".into(),
             limitations: Some("  lesión leve  ".into()),
             ..RoutinePreferences::default()
         };
         let normalized = validate_routine_preferences(&valid_prefs).unwrap();
         assert_eq!(normalized.level, "beginner");
+        assert_eq!(normalized.session_minutes, 180);
         assert_eq!(normalized.equipment, "home");
         assert_eq!(normalized.limitations.as_deref(), Some("lesión leve"));
 
@@ -2431,6 +2433,42 @@ mod tests {
         assert_eq!(none.product, None);
         assert!(!none.from_cache && !none.stale);
         assert_eq!(none.source, "web");
+    }
+
+    #[tokio::test]
+    async fn http_404_from_lookup_yields_not_found_status_and_is_not_cached() {
+        use calorias_core::adapters::openfoodfacts::OpenFoodFactsLookup;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = r#"{"code":"7709027046062","status":0,"status_verbose":"product not found"}"#;
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let response = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        let barcode = Barcode::parse("7709027046062").unwrap();
+        let lookup = OpenFoodFactsLookup::with_base_url(format!("http://{addr}"));
+        let outcome = lookup.fetch(&barcode).await.unwrap();
+        assert_eq!(outcome, LookupOutcome::NotFound);
+
+        let dto = barcode_dto_from_outcome(outcome.clone());
+        assert_eq!(dto.status, "not_found");
+        assert!(dto.product.is_none());
+
+        let mut log = MealLog::open_in_memory().unwrap();
+        if let Some(product) = barcode_product_to_cache(&outcome) {
+            log.cache_product(&product, 1_700_000_000).unwrap();
+        }
+        assert!(log.cached_product(&barcode).unwrap().is_none());
     }
 
     #[test]

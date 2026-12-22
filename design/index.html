@@ -59,12 +59,12 @@
     <li><a class="line" href="#detalle">
       <img class="thumb" src="img/arepa.svg" alt="">
       <div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div>
-      <div class="amounts"><div class="debit">−410</div><div class="after">1.590 <small>quedaban</small></div></div>
+      <div class="amounts"><div class="debit">410</div><div class="after">1.590 <small>quedaban</small></div></div>
     </a></li>
     <li><a class="line" href="#detalle">
       <img class="thumb" src="img/almuerzo.svg" alt="">
       <div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div>
-      <div class="amounts"><div class="debit">−455</div><div class="after">1.135 <small>quedan</small></div></div>
+      <div class="amounts"><div class="debit">455</div><div class="after">1.135 <small>quedan</small></div></div>
     </a></li>
   </ul>
   <p class="ledger-foot" data-bind="foot">La próxima comida saldrá de 1.135</p>
@@ -95,7 +95,10 @@
     <div class="update-head">
       <svg><use href="#i-download"/></svg>
       <div><h2>Nueva versión 0.3.0</h2>
-        <p>Mejoras de velocidad y registro por texto. 182 MB.</p></div>
+        <p class="update-notes" style="white-space: pre-line">Nuevo: Widget con racha semanal.
+Mejoras: Registro de comidas más rápido.
+Arreglos: Cálculo del déficit corregido.
+18 MB.</p></div>
     </div>
     <div class="update-actions">
       <button class="btn btn-primary" type="button" data-action="do-update">Actualizar</button>
@@ -204,9 +207,9 @@
   </section>
   <div class="ledger-head" aria-hidden="true"><span>Comidas</span><span>Resta · saldo</span></div>
   <ul class="ledger">
-    <li><a class="line" href="#detalle"><img class="thumb" src="img/arepa.svg" alt=""><div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div><div class="amounts"><div class="debit">−410</div><div class="after">1.590 <small>quedaban</small></div></div></a></li>
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/arepa.svg" alt=""><div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div><div class="amounts"><div class="debit">410</div><div class="after">1.590 <small>quedaban</small></div></div></a></li>
     <li><a class="line" href="#detalle"><img class="thumb" src="img/almuerzo.svg" alt=""><div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div><div class="amounts"><div class="debit">−455</div><div class="after">1.135 <small>quedaban</small></div></div></a></li>
-    <li><a class="line" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">20:10</div><div class="foods">Pizza hawaiana, gaseosa</div></div><div class="amounts"><div class="debit">−1.255</div><div class="after">−120 <small>quedan</small></div></div></a></li>
+    <li><a class="line" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">20:10</div><div class="foods">Pizza hawaiana, gaseosa</div></div><div class="amounts"><div class="debit">1.255</div><div class="after">−120 <small>quedan</small></div></div></a></li>
   </ul>
   <nav class="dock dense">
     <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
@@ -391,7 +394,7 @@
     <div class="kcal">180</div>
   </div>
   <dl class="summary">
-    <div><dt>Resta</dt><dd class="debit-total">−180</dd></div>
+    <div><dt>Resta</dt><dd class="debit-total">180</dd></div>
     <div><dt>Te quedarán</dt><dd class="after-total"><span>955</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
   </dl>
   <p class="hint">Estimación de Gemini. Puedes corregirla.</p>
@@ -413,7 +416,7 @@
   <div class="items-head" aria-hidden="true"><span>Alimento</span><span>Porción</span><span>kcal</span></div>
   <div data-bind="items"></div>
   <dl class="summary">
-    <div><dt>Resta</dt><dd class="debit-total" data-bind="debit">−665</dd></div>
+    <div><dt>Resta</dt><dd class="debit-total" data-bind="debit">665</dd></div>
     <div><dt>Te quedarán</dt><dd class="after-total"><span data-bind="after">470</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
   </dl>
   <p class="hint" data-bind="hint">Estimación de Gemini. Puedes corregirla.</p>
@@ -431,7 +434,7 @@
   <a class="photo detail-photo photo-open" href="#foto" aria-label="Ver foto a pantalla completa"><img src="img/almuerzo.svg" alt="Foto del almuerzo"></a>
   <section class="detail-head">
     <div class="label" style="color:var(--text-3);font-size:var(--t-sm)">Restó</div>
-    <div class="figure">−455 <span style="font:500 var(--t-md) var(--font-ui);color:var(--text-3)">kcal</span></div>
+    <div class="figure">455 <span style="font:500 var(--t-md) var(--font-ui);color:var(--text-3)">kcal</span></div>
     <p>Proteína 34 g · Carbos 58 g · Grasa 9 g</p>
   </section>
   <div class="item"><div><div class="name">Arroz blanco</div></div><div style="text-align:right;color:var(--text-2)">150 g</div><div class="kcal">195</div></div>
@@ -558,21 +561,24 @@
     </div>
     <div class="field">
       <label for="birth">Fecha de nacimiento</label>
-      <div class="input"><input id="birth" type="date" value="1996-03-14"></div>
+      <div class="input"><input id="birth" type="date" value="1996-03-14" min="1925-12-19" max="2013-12-18"></div>
     </div>
     <div class="field-grid">
       <div class="field"><label for="height">Estatura</label><div class="input"><input id="height" inputmode="decimal" value="178"><span class="suffix">cm</span></div></div>
       <div class="field"><label for="weight">Peso</label><div class="input"><input id="weight" inputmode="decimal" value="88,7"><span class="suffix">kg</span></div></div>
     </div>
     <div class="field-grid">
-      <div class="field"><label for="waist">Cintura</label><div class="input"><input id="waist" inputmode="decimal" value="99"><span class="suffix">cm</span></div></div>
-      <div class="field"><label for="neck">Cuello</label><div class="input"><input id="neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div></div>
-    </div>
-    <div class="field-grid">
-      <div class="field"><label for="hip">Cadera</label><div class="input"><input id="hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div></div>
+      <div class="field"><label for="waist">Cintura al ombligo</label><div class="input"><input id="waist" inputmode="decimal" value="99"><span class="suffix">cm</span></div></div>
       <div class="field"><label for="target">Peso objetivo</label><div class="input"><input id="target" inputmode="decimal" value="82"><span class="suffix">kg</span></div></div>
     </div>
-    <p class="help">Cuello y cadera son opcionales; mejoran la estimación de grasa corporal.</p>
+    <details class="optional-measures" open>
+      <summary>Medidas opcionales</summary>
+      <p class="help">Sirven para estimar tu porcentaje de grasa. Si no las sabes, déjalas vacías.</p>
+      <div class="field-grid">
+        <div class="field"><label for="neck">Cuello</label><div class="input"><input id="neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div><p class="help">Mide justo debajo de la nuez, sin apretar.</p></div>
+        <div class="field"><label for="hip">Cadera</label><div class="input"><input id="hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div><p class="help">Mide la parte más ancha de los glúteos. Solo se usa en mujeres.</p></div>
+      </div>
+    </details>
     <div class="field">
       <label for="activity">Actividad</label>
       <div class="input"><select id="activity">
@@ -585,19 +591,20 @@
     </div>
     <div class="field">
       <label id="goal-label">Objetivo</label>
-      <div class="seg" role="group" aria-labelledby="goal-label">
+      <div class="seg seg-words" role="group" aria-labelledby="goal-label">
         <button type="button" class="on">Perder grasa</button>
         <button type="button">Mantener</button>
         <button type="button">Ganar músculo</button>
       </div>
     </div>
     <div class="field">
-      <label id="pace-label">Ritmo (kg por semana)</label>
-      <div class="seg" role="group" aria-labelledby="pace-label">
-        <button type="button">0,25</button>
-        <button type="button" class="on">0,5</button>
-        <button type="button">0,75</button>
+      <label id="pace-label">¿Qué tan rápido?</label>
+      <div class="seg seg-words" role="group" aria-labelledby="pace-label">
+        <button type="button">Suave</button>
+        <button type="button" class="on">Recomendado</button>
+        <button type="button">Rápido</button>
       </div>
+      <p class="help">Bajar cerca de 0,5 kg por semana (unos 2 kg al mes).</p>
     </div>
   </form>
   <nav class="dock">
@@ -723,10 +730,14 @@
       <div class="field"><label for="m-weight">Peso</label><div class="input"><input id="m-weight" inputmode="decimal" value="88,7"><span class="suffix">kg</span></div></div>
       <div class="field"><label for="m-waist">Cintura</label><div class="input"><input id="m-waist" inputmode="decimal" value="99"><span class="suffix">cm</span></div></div>
     </div>
-    <div class="field-grid">
-      <div class="field"><label for="m-neck">Cuello</label><div class="input"><input id="m-neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div></div>
-      <div class="field"><label for="m-hip">Cadera</label><div class="input"><input id="m-hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div></div>
-    </div>
+    <details class="optional-measures" open>
+      <summary>Medidas opcionales</summary>
+      <p class="help">Sirven para estimar tu porcentaje de grasa. Si no las sabes, déjalas vacías.</p>
+      <div class="field-grid">
+        <div class="field"><label for="m-neck">Cuello</label><div class="input"><input id="m-neck" inputmode="decimal" value="40"><span class="suffix">cm</span></div><p class="help">Mide justo debajo de la nuez, sin apretar.</p></div>
+        <div class="field"><label for="m-hip">Cadera</label><div class="input"><input id="m-hip" inputmode="decimal" placeholder="Opcional"><span class="suffix">cm</span></div><p class="help">Mide la parte más ancha de los glúteos. Solo se usa en mujeres.</p></div>
+      </div>
+    </details>
   </form>
   <nav class="dock">
     <button class="btn btn-primary" data-action="measure-save">Guardar medición</button>
@@ -880,7 +891,18 @@
     </div>
     <div class="field">
       <label id="r-duration-label">Duración por sesión</label>
-      <div class="seg" role="group" aria-labelledby="r-duration-label" data-field="r-duration"><button type="button">30 min</button><button type="button">45 min</button><button type="button" class="on">60 min</button><button type="button">75 min</button></div>
+      <div role="radiogroup" aria-labelledby="r-duration-label" data-field="r-duration">
+        <div class="seg"><button type="button">30 min</button><button type="button">45 min</button><button type="button" class="on">60 min</button><button type="button">75 min</button></div>
+        <div class="seg" style="margin-top:var(--s-2)"><button type="button" data-custom-duration aria-checked="false">Otra duración</button></div>
+      </div>
+      <div class="field" id="r-custom-field" hidden style="margin-top:var(--s-3)">
+        <label for="r-custom-minutes">Minutos por sesión</label>
+        <div class="input">
+          <input id="r-custom-minutes" type="text" inputmode="numeric" value="60">
+          <span class="suffix">min</span>
+        </div>
+        <p class="help" id="r-minutes-help">Entre 30 y 180 minutos, con descansos incluidos.</p>
+      </div>
     </div>
     <div class="field">
       <label for="r-equipment">Equipo</label>
@@ -980,6 +1002,28 @@
   <div class="skeleton"><i style="width:60%"></i><i></i></div>
 </main>
 
+<!-- ============ ESCANEAR · error al buscar ============ -->
+<main data-screen="buscando-error" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Cancelar"><svg><use href="#i-close"/></svg></a>
+    <div class="title">No se pudo buscar</div>
+  </header>
+  <div class="status" role="status" aria-live="polite">
+    <div class="code-chip">7709027046062</div>
+  </div>
+  <div class="notice" role="alert">
+    <svg aria-hidden="true" focusable="false"><use href="#i-alert"/></svg>
+    <div>
+      <h2>No pude buscar el producto</h2>
+      <p>El servicio de productos respondió con error HTTP 404.</p>
+    </div>
+  </div>
+  <nav class="dock">
+    <button class="btn btn-primary" type="button">Reintentar</button>
+    <button class="btn btn-secondary" type="button">Cancelar</button>
+  </nav>
+</main>
+
 <!-- ============ PRODUCTO encontrado ============ -->
 <main data-screen="producto" class="screen">
   <header class="topbar sub">
@@ -1008,7 +1052,7 @@
     </div>
   </div>
   <dl class="summary">
-    <div><dt>Resta</dt><dd class="debit-total">−162</dd></div>
+    <div><dt>Resta</dt><dd class="debit-total">162</dd></div>
     <div><dt>Te quedarán</dt><dd class="after-total">973 <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
   </dl>
   <p class="hint">Datos de Open Food Facts, una base abierta hecha por usuarios. Puede tener errores.</p>
@@ -1279,7 +1323,7 @@ function renderItems() {
       <div class="kcal">${fmt(k)}</div></div>`;
   }).join('');
   const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0);
-  document.querySelector('[data-bind="debit"]').textContent = '−' + fmt(debit);
+  document.querySelector('[data-bind="debit"]').textContent = fmt(debit);
   document.querySelector('[data-bind="after"]').textContent = fmt(goal - eaten - debit);
   document.querySelector('[data-bind="hint"]').textContent = draft.some(i => i.g !== i.g0)
     ? 'Los valores en naranja son tus correcciones; se aplican al guardar.' : 'Estimación de Gemini. Puedes corregirla.';
@@ -1309,10 +1353,35 @@ document.addEventListener('click', e => {
 const rutina = document.querySelector('[data-screen="rutina"]');
 const baseline = { 'r-equipment': 'Gimnasio completo', 'r-limits': '' };
 const segBase = { 'r-days': '4', 'r-duration': '60 min', 'r-level': 'Principiante' };
+const rutinaDuration = document.querySelector('[data-field="r-duration"]');
+const rutinaCustomField = document.getElementById('r-custom-field');
+const rutinaCustomInput = document.getElementById('r-custom-minutes');
+function rutinaDurationValue() {
+  const custom = rutinaDuration.querySelector('[data-custom-duration]');
+  return custom.classList.contains('on') ? `custom:${rutinaCustomInput.value}` : rutinaDuration.querySelector('.on')?.textContent || '';
+}
+rutinaDuration.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const custom = b.hasAttribute('data-custom-duration');
+  rutinaDuration.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  Array.from(rutinaDuration.querySelectorAll('button')).forEach(x => x.setAttribute('aria-checked', String(x === b)));
+  if (custom) {
+    if (rutinaCustomField.hidden) {
+      const selected = rutinaDuration.querySelector('.seg:first-child .on')?.textContent || '60 min';
+      rutinaCustomInput.value = selected.replace(/[^0-9]/g, '');
+      rutinaCustomField.hidden = false;
+    }
+    rutinaCustomInput.focus();
+  } else {
+    rutinaCustomField.hidden = true;
+  }
+  routinePending();
+});
+rutinaCustomInput.addEventListener('input', routinePending);
 function routinePending() {
   const sel = f => rutina.querySelector(`[data-field="${f}"] .on`)?.textContent;
   const diff = Object.entries(baseline).some(([id, v]) => document.getElementById(id).value !== v)
-    || Object.entries(segBase).some(([f, v]) => sel(f) !== v);
+    || Object.entries(segBase).some(([f, v]) => f === 'r-duration' ? rutinaDurationValue() !== '60 min' : sel(f) !== v);
   rutina.querySelector('[data-bind="pending"]').hidden = !diff;
 }
 rutina.addEventListener('change', routinePending); rutina.addEventListener('input', routinePending);
@@ -1334,7 +1403,7 @@ document.addEventListener('click', e => {
   if (a.dataset.action === 'save') {
     const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0), left = goal - eaten - debit;
     const li = document.createElement('li');
-    li.innerHTML = `<a class="line landing" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">19:30</div><div class="foods">${draft.map(i => i.name).join(', ')}</div></div><div class="amounts"><div class="debit">−${fmt(debit)}</div><div class="after">${fmt(left)} <small>quedan</small></div></div></a>`;
+    li.innerHTML = `<a class="line landing" href="#detalle"><img class="thumb" src="img/cena.svg" alt=""><div><div class="time">19:30</div><div class="foods">${draft.map(i => i.name).join(', ')}</div></div><div class="amounts"><div class="debit">${fmt(debit)}</div><div class="after">${fmt(left)} <small>quedan</small></div></div></a>`;
     const ledger = document.querySelector('[data-bind="ledger"]');
     ledger.querySelector('li:last-child small').textContent = 'quedaban';
     ledger.append(li);

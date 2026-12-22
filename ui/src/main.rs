@@ -32,7 +32,8 @@ use logic::{
     needs_confirmation, newest_first, next_meal_foot, parse_decimal_text, parse_optional_decimal_text,
     parse_nav_stack,
     plan_error_field,
-    plan_goal_summary, progress_weight_label, qualifier, retry_source, review_hint,
+    birth_date_bounds, pace_help, plan_goal_summary, progress_weight_label, qualifier,
+    retry_source, review_hint, validate_birth_date,
     can_start_update, install_outcome_view, settings_update_status, short_date,
     should_show_update_card, signed_weight, source_from_photo, source_from_text, today_variant,
     history_average_label, history_chart_layout, history_day_reading,
@@ -42,7 +43,10 @@ use logic::{
     last_load_kg_for, carousel_card_aria_label, carousel_clamp_index,
     carousel_final_aria_label, carousel_image_alt, carousel_image_plan, carousel_index_for_day_change,
     carousel_index_from_scroll, carousel_step,
-    level_label, normalize_exercise_name_ui, parse_kg_input, request_result_is_stale,
+    level_label, normalize_exercise_name_ui, parse_kg_input, parse_routine_minutes,
+    request_result_is_stale, routine_duration_changed, routine_duration_edit_text,
+    routine_duration_from_saved, routine_duration_select_custom, routine_duration_select_preset,
+    RoutineDurationForm,
     routine_context_line, routine_day_is_today,
     routine_day_sublabel, routine_days_minutes_line, routine_dock_label, routine_draft_meta_line,
     routine_error_message, routine_guard, routine_log_error_message, routine_meta_line,
@@ -389,15 +393,37 @@ fn optional_number(text: &str, field: Field) -> Result<Option<f64>, (Field, Stri
     parse_optional_decimal_text(text).map_err(|msg| (field, msg.to_string()))
 }
 
-fn plan_payloads(f: &BodyForm, today: &str) -> Result<(ProfileDto, MeasurementDto), (Field, String)> {
-    if f.birth.trim().is_empty() {
-        return Err((Field::Birth, "Escribe tu fecha de nacimiento.".into()));
+fn validate_optional_measures(
+    waist: Option<f64>,
+    neck: Option<f64>,
+    hip: Option<f64>,
+) -> Result<(), (Field, String)> {
+    if let Some(neck) = neck {
+        if !(20.0..=100.0).contains(&neck) {
+            return Err((Field::Neck, "El cuello debe estar entre 20 y 100 cm.".into()));
+        }
+        if let Some(waist) = waist
+            && neck >= waist
+        {
+            return Err((Field::Neck, "El cuello debe ser menor que la cintura.".into()));
+        }
     }
+    if let Some(hip) = hip
+        && !(50.0..=250.0).contains(&hip)
+    {
+        return Err((Field::Hip, "La cadera debe estar entre 50 y 250 cm.".into()));
+    }
+    Ok(())
+}
+
+fn plan_payloads(f: &BodyForm, today: &str) -> Result<(ProfileDto, MeasurementDto), (Field, String)> {
+    validate_birth_date(&f.birth, today).map_err(|msg| (Field::Birth, msg.to_string()))?;
     let height = required_number(&f.height, Field::Height, "Escribe tu estatura.")?;
     let weight = required_number(&f.weight, Field::Weight, "Escribe tu peso.")?;
     let waist = optional_number(&f.waist, Field::Waist)?;
     let neck = optional_number(&f.neck, Field::Neck)?;
     let hip = optional_number(&f.hip, Field::Hip)?;
+    validate_optional_measures(waist, neck, hip)?;
     let target = optional_number(&f.target, Field::Target)?;
     let pace = if f.goal == "maintain" { 0.0 } else { f.pace };
     Ok((
@@ -422,12 +448,16 @@ fn plan_payloads(f: &BodyForm, today: &str) -> Result<(ProfileDto, MeasurementDt
 
 fn measurement_payload(f: &BodyForm) -> Result<MeasurementDto, (Field, String)> {
     let weight = required_number(&f.weight, Field::Weight, "Escribe tu peso.")?;
+    let waist = optional_number(&f.waist, Field::Waist)?;
+    let neck = optional_number(&f.neck, Field::Neck)?;
+    let hip = optional_number(&f.hip, Field::Hip)?;
+    validate_optional_measures(waist, neck, hip)?;
     Ok(MeasurementDto {
         date: f.date.trim().to_string(),
         weight_kg: weight,
-        waist_cm: optional_number(&f.waist, Field::Waist)?,
-        neck_cm: optional_number(&f.neck, Field::Neck)?,
-        hip_cm: optional_number(&f.hip, Field::Hip)?,
+        waist_cm: waist,
+        neck_cm: neck,
+        hip_cm: hip,
     })
 }
 
@@ -810,9 +840,10 @@ struct RoutineDraft {
 struct RoutineForm {
     days_per_week: u8,
     level: String,
-    session_minutes: u16,
+    duration: RoutineDurationForm,
     equipment: String,
     limitations: String,
+    session_error: Option<String>,
     error: Option<String>,
 }
 
@@ -821,9 +852,10 @@ impl RoutineForm {
         Self {
             days_per_week: prefs.days_per_week,
             level: prefs.level.clone(),
-            session_minutes: prefs.session_minutes,
+            duration: routine_duration_from_saved(prefs.session_minutes),
             equipment: prefs.equipment.clone(),
             limitations: prefs.limitations.clone().unwrap_or_default(),
+            session_error: None,
             error: None,
         }
     }
@@ -832,7 +864,7 @@ impl RoutineForm {
         RoutinePrefs {
             days_per_week: self.days_per_week,
             level: self.level.clone(),
-            session_minutes: self.session_minutes,
+            session_minutes: self.duration.minutes,
             equipment: self.equipment.clone(),
             limitations: if self.limitations.trim().is_empty() {
                 None
@@ -966,7 +998,7 @@ fn update_card_view(ctx: Ctx) -> AnyView {
                 <svg aria-hidden="true" focusable="false"><use href="#i-download"></use></svg>
                 <div>
                     <h2>{move || ctx.update_check.with(|c| c.as_ref().map(|i| update_heading(&i.latest_version)).unwrap_or_default())}</h2>
-                    <p>{move || ctx.update_check.with(|c| c.as_ref().map(|i| update_card_body(i.notes.as_deref(), i.size_bytes)).unwrap_or_default())}</p>
+                    <p class="update-notes" style="white-space: pre-line">{move || ctx.update_check.with(|c| c.as_ref().map(|i| update_card_body(i.notes.as_deref(), i.size_bytes)).unwrap_or_default())}</p>
                 </div>
             </div>
             {move || ctx.update_status.get().map(|msg| view! { <p class="help" role=move || if ctx.update_failed.get() { "alert" } else { "status" }>{msg}</p> })}
@@ -1322,7 +1354,9 @@ fn routine_prefs_dirty(ctx: Ctx) -> bool {
         equipment: state.preferences.equipment.clone(),
         limitations: state.preferences.limitations.clone(),
     };
-    routine_prefs_changed(&generated, &ctx.routine_form.get_untracked().to_prefs())
+    let form = ctx.routine_form.get_untracked();
+    routine_prefs_changed(&generated, &form.to_prefs())
+        || routine_duration_changed(state.preferences.session_minutes, &form.duration)
 }
 
 #[cfg(feature = "dictation")]
@@ -2216,7 +2250,17 @@ fn generate_routine(ctx: Ctx) {
         return;
     }
     let form = ctx.routine_form.get_untracked();
-    let prefs = form.to_prefs();
+    let mut prefs = form.to_prefs();
+    if form.duration.custom {
+        match parse_routine_minutes(&form.duration.text) {
+            Ok(minutes) => prefs.session_minutes = minutes,
+            Err(message) => {
+                ctx.routine_form.update(|f| f.session_error = Some(message));
+                focus_custom_minutes();
+                return;
+            }
+        }
+    }
     let normalized = match validate_routine_prefs(&prefs) {
         Ok(prefs) => prefs,
         Err(message) => {
@@ -2233,7 +2277,10 @@ fn generate_routine(ctx: Ctx) {
     ctx.routine_gen_seq.set(gen_seq);
     ctx.routine_busy.set(true);
     ctx.routine_error.set(None);
-    ctx.routine_form.update(|f| f.error = None);
+    ctx.routine_form.update(|f| {
+        f.error = None;
+        f.session_error = None;
+    });
     spawn_local(async move {
         let outcome = bridge::generate_routine(&today, &dto).await;
         if request_result_is_stale(gen_seq, ctx.routine_gen_seq.get_untracked()) {
@@ -5739,6 +5786,41 @@ fn body_input(
     }
 }
 
+fn optional_measures(ctx: Ctx, neck_id: &'static str, hip_id: &'static str) -> impl IntoView {
+    let has_values = move || ctx.body.with(|f| !f.neck.trim().is_empty() || !f.hip.trim().is_empty());
+    let has_error = move || {
+        ctx.body.with(|f| {
+            field_error(f, Field::Neck).is_some() || field_error(f, Field::Hip).is_some()
+        })
+    };
+    // The group only ever opens by itself: clearing a field to retype it must not hide it.
+    let open = RwSignal::new(untrack(has_values) || untrack(has_error));
+    let has_values = Memo::new(move |_| has_values());
+    Effect::new(move |_| {
+        if has_values.get() {
+            open.set(true);
+        }
+    });
+    Effect::new(move |_| {
+        if has_error() {
+            open.set(true);
+        }
+    });
+    let sync_open = move |ev: web_sys::Event| {
+        open.set(event_target::<web_sys::Element>(&ev).has_attribute("open"));
+    };
+    view! {
+        <details class="optional-measures" prop:open=move || open.get() on:toggle=sync_open>
+            <summary>"Medidas opcionales"</summary>
+            <p class="help">"Sirven para estimar tu porcentaje de grasa. Si no las sabes, déjalas vacías."</p>
+            <div class="field-grid">
+                {body_input(ctx, Field::Neck, neck_id, "Cuello", "Mide justo debajo de la nuez, sin apretar.", "decimal", "cm")}
+                {body_input(ctx, Field::Hip, hip_id, "Cadera", "Mide la parte más ancha de los glúteos. Solo se usa en mujeres.", "decimal", "cm")}
+            </div>
+        </details>
+    }
+}
+
 fn seg_button(
     ctx: Ctx,
     label: &'static str,
@@ -5824,6 +5906,8 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
         })
     };
     let is_maintain = move |f: &BodyForm| f.goal == "maintain";
+    let today = bridge::today_local_ymd();
+    let (birth_min, birth_max) = birth_date_bounds(&today).unwrap_or_default();
 
     view! {
         <main class="screen">
@@ -5866,19 +5950,39 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                         {seg_button(ctx, "Mujer", |f| f.sex == "female", |f| f.sex = "female".into(), |_| false)}
                     </div>
                 </div>
-                {body_input(ctx, Field::Birth, "birth", "Fecha de nacimiento", "Formato AAAA-MM-DD.", "text", "")}
+                <div class="field" class:invalid=move || ctx.body.with(|f| field_error(f, Field::Birth).is_some())>
+                    <label for="birth">"Fecha de nacimiento"</label>
+                    <div class="input">
+                        <input
+                            id="birth"
+                            type="date"
+                            min=birth_min
+                            max=birth_max
+                            aria-describedby="birth-help"
+                            aria-invalid=move || if ctx.body.with(|f| field_error(f, Field::Birth).is_some()) { "true" } else { "false" }
+                            prop:value=move || ctx.body.with(|f| f.birth.clone())
+                            on:input=move |ev| {
+                                let value = event_value(&ev);
+                                ctx.body.update(|f| {
+                                    f.birth = value;
+                                    f.error = None;
+                                });
+                            }
+                        />
+                    </div>
+                    <p class="help" id="birth-help" role=move || if ctx.body.with(|f| field_error(f, Field::Birth).is_some()) { "alert" } else { "" }>
+                        {move || ctx.body.with(|f| field_error(f, Field::Birth)).unwrap_or_default()}
+                    </p>
+                </div>
                 <div class="field-grid">
                     {body_input(ctx, Field::Height, "height", "Estatura", "", "decimal", "cm")}
                     {body_input(ctx, Field::Weight, "weight", "Peso", "", "decimal", "kg")}
                 </div>
                 <div class="field-grid">
                     {body_input(ctx, Field::Waist, "waist", "Cintura al ombligo", "Mide a la altura del ombligo, sin apretar.", "decimal", "cm")}
-                    {body_input(ctx, Field::Neck, "neck", "Cuello", "Opcional; mejora la estimación de grasa.", "decimal", "cm")}
-                </div>
-                <div class="field-grid">
-                    {body_input(ctx, Field::Hip, "hip", "Cadera", "Opcional; solo mejora la estimación en mujeres.", "decimal", "cm")}
                     {body_input(ctx, Field::Target, "target", "Peso objetivo", "Opcional.", "decimal", "kg")}
                 </div>
+                {optional_measures(ctx, "neck", "hip")}
                 <div class="field">
                     <label for="activity">"Actividad"</label>
                     <div class="input">
@@ -5893,20 +5997,20 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                 </div>
                 <div class="field">
                     <span id="goal-label" class="field-label">"Objetivo"</span>
-                    <div class="seg" role="radiogroup" aria-labelledby="goal-label">
+                    <div class="seg seg-words" role="radiogroup" aria-labelledby="goal-label">
                         {seg_button(ctx, "Perder grasa", |f| f.goal == "lose", |f| f.goal = "lose".into(), |_| false)}
                         {seg_button(ctx, "Mantener", |f| f.goal == "maintain", |f| f.goal = "maintain".into(), |_| false)}
                         {seg_button(ctx, "Ganar músculo", |f| f.goal == "gain", |f| f.goal = "gain".into(), |_| false)}
                     </div>
                 </div>
                 <div class="field">
-                    <span id="pace-label" class="field-label">"Ritmo (kg por semana)"</span>
-                    <div class="seg" role="radiogroup" aria-labelledby="pace-label">
-                        {seg_button(ctx, "0,25", |f| f.pace == 0.25, |f| f.pace = 0.25, is_maintain)}
-                        {seg_button(ctx, "0,5", |f| f.pace == 0.5, |f| f.pace = 0.5, is_maintain)}
-                        {seg_button(ctx, "0,75", |f| f.pace == 0.75, |f| f.pace = 0.75, is_maintain)}
+                    <span id="pace-label" class="field-label">"¿Qué tan rápido?"</span>
+                    <div class="seg seg-words" role="radiogroup" aria-labelledby="pace-label">
+                        {seg_button(ctx, "Suave", |f| f.pace == 0.25, |f| f.pace = 0.25, is_maintain)}
+                        {seg_button(ctx, "Recomendado", |f| f.pace == 0.5, |f| f.pace = 0.5, is_maintain)}
+                        {seg_button(ctx, "Rápido", |f| f.pace == 0.75, |f| f.pace = 0.75, is_maintain)}
                     </div>
-                    <p class="help">{move || if ctx.body.with(|f| f.goal == "maintain") { "Mantener no usa ritmo.".to_string() } else { "Ritmo recomendado: 0,5 kg por semana.".to_string() }}</p>
+                    <p class="help">{move || ctx.body.with(|f| pace_help(&f.goal, f.pace))}</p>
                 </div>
             </form>
             <nav class="dock">
@@ -6322,10 +6426,7 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
                     {body_input(ctx, Field::Weight, "m-weight", "Peso", "", "decimal", "kg")}
                     {body_input(ctx, Field::Waist, "m-waist", "Cintura", "", "decimal", "cm")}
                 </div>
-                <div class="field-grid">
-                    {body_input(ctx, Field::Neck, "m-neck", "Cuello", "", "decimal", "cm")}
-                    {body_input(ctx, Field::Hip, "m-hip", "Cadera", "", "decimal", "cm")}
-                </div>
+                {optional_measures(ctx, "m-neck", "m-hip")}
             </form>
             <nav class="dock">
                 <button
@@ -6384,7 +6485,8 @@ fn ensure_routine_images(ctx: Ctx, plan: &[(String, u8)]) {
                 }
                 _ => ExerciseImageEntry::Failed,
             };
-            ctx.routine_images.update_untracked(|images| {
+            // Tracked on purpose: the visible card must redraw when its image arrives.
+            ctx.routine_images.update(|images| {
                 images.insert((reference_id, frame), entry);
             });
         });
@@ -7495,10 +7597,13 @@ fn routine_screen(ctx: Ctx) -> AnyView {
             equipment: record.preferences.equipment.clone(),
             limitations: record.preferences.limitations.clone(),
         };
-        let current = ctx.routine_form.get().to_prefs();
-        routine_prefs_changed(&generated, &current).then(|| {
-            view! { <p class="pending" role="status">{ROUTINE_PENDING_COPY}</p> }.into_any()
-        })
+        let form = ctx.routine_form.get();
+        let current = form.to_prefs();
+        (routine_prefs_changed(&generated, &current)
+            || routine_duration_changed(record.preferences.session_minutes, &form.duration))
+            .then(|| {
+                view! { <p class="pending" role="status">{ROUTINE_PENDING_COPY}</p> }.into_any()
+            })
     };
     let has_record = ctx
         .routine_state
@@ -7578,26 +7683,79 @@ fn routine_screen(ctx: Ctx) -> AnyView {
                 </div>
                 <div class="field">
                     <span id="r-duration-label" class="field-label">"Duración por sesión"</span>
-                    <div class="seg" role="radiogroup" aria-labelledby="r-duration-label">
-                        {[30u16, 45, 60, 75]
-                            .into_iter()
-                            .map(|minutes| view! {
-                                <button
-                                    type="button"
-                                    role="radio"
-                                    class:on=move || ctx.routine_form.with(|f| f.session_minutes == minutes)
-                                    aria-checked=move || if ctx.routine_form.with(|f| f.session_minutes == minutes) { "true" } else { "false" }
-                                    on:click=move |_| ctx.routine_form.update(|f| {
-                                        f.session_minutes = minutes;
+                    <div class="seg-stack" role="radiogroup" aria-labelledby="r-duration-label">
+                        <div class="seg">
+                            {[30u16, 45, 60, 75]
+                                .into_iter()
+                                .map(|minutes| view! {
+                                    <button
+                                        type="button"
+                                        role="radio"
+                                        class:on=move || !ctx.routine_form.with(|f| f.duration.custom) && ctx.routine_form.with(|f| f.duration.minutes == minutes)
+                                        aria-checked=move || if !ctx.routine_form.with(|f| f.duration.custom) && ctx.routine_form.with(|f| f.duration.minutes == minutes) { "true" } else { "false" }
+                                        on:click=move |_| ctx.routine_form.update(|f| {
+                                            f.duration = routine_duration_select_preset(minutes);
+                                            f.session_error = None;
+                                            f.error = None;
+                                        })
+                                    >
+                                        {format!("{minutes} min")}
+                                    </button>
+                                })
+                                .collect_view()}
+                        </div>
+                        <div class="seg">
+                            <button
+                                type="button"
+                                role="radio"
+                                class:on=move || ctx.routine_form.with(|f| f.duration.custom)
+                                aria-checked=move || if ctx.routine_form.with(|f| f.duration.custom) { "true" } else { "false" }
+                                on:click=move |_| {
+                                    ctx.routine_form.update(|f| {
+                                        f.duration = routine_duration_select_custom(&f.duration);
+                                        f.session_error = None;
                                         f.error = None;
-                                    })
-                                >
-                                    {format!("{minutes} min")}
-                                </button>
-                            })
-                            .collect_view()}
+                                    });
+                                    focus_custom_minutes();
+                                }
+                            >
+                                "Otra duración"
+                            </button>
+                        </div>
                     </div>
                 </div>
+                {move || ctx.routine_form.with(|f| f.duration.custom).then(|| view! {
+                    <div class="field" class:invalid=move || ctx.routine_form.with(|f| f.session_error.is_some())>
+                        <label for="r-custom-minutes">"Minutos por sesión"</label>
+                        <div class="input">
+                            <input
+                                id="r-custom-minutes"
+                                type="text"
+                                inputmode="numeric"
+                                autocomplete="off"
+                                aria-describedby=move || if ctx.routine_form.with(|f| f.session_error.is_some()) {
+                                    "r-minutes-help r-minutes-error"
+                                } else {
+                                    "r-minutes-help"
+                                }
+                                aria-invalid=move || if ctx.routine_form.with(|f| f.session_error.is_some()) { "true" } else { "false" }
+                                prop:value=move || ctx.routine_form.with(|f| f.duration.text.clone())
+                                on:input=move |ev| {
+                                    let text = event_value(&ev);
+                                    ctx.routine_form.update(|f| {
+                                        f.duration = routine_duration_edit_text(&f.duration, text);
+                                        f.session_error = None;
+                                    });
+                                }
+                            />
+                            <span class="suffix">"min"</span>
+                        </div>
+                        <p class="help" id="r-minutes-help">"Entre 30 y 180 minutos, con descansos incluidos."</p>
+                        {move || ctx.routine_form.with(|f| f.session_error.clone()).map(|message| view! {
+                            <p class="help" id="r-minutes-error" role="alert">{message}</p>
+                        })}
+                    </div>
+                })}
                 <div class="field">
                     <label for="r-equipment">"Equipo"</label>
                     <div class="input">
@@ -7802,6 +7960,20 @@ fn classify_js_scan_error(err: &JsValue) -> ScannerFailReason {
         .and_then(|v| v.as_string())
         .unwrap_or_default();
     classify_scan_error(&name, &message)
+}
+
+fn focus_custom_minutes() {
+    spawn_local(async move {
+        sleep_ms(0).await;
+        let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+            return;
+        };
+        if let Ok(Some(el)) = doc.query_selector("#r-custom-minutes")
+            && let Some(input) = el.dyn_ref::<web_sys::HtmlElement>()
+        {
+            let _ = input.focus();
+        }
+    });
 }
 
 async fn sleep_ms(ms: i32) {
@@ -8882,12 +9054,20 @@ fn SearchingView(ctx: Ctx) -> impl IntoView {
                 <button type="button" class="icon-btn" aria-label="Cancelar" on:click=move |_| cancel_barcode_flow(ctx)>
                     <svg aria-hidden="true" focusable="false"><use href="#i-close"></use></svg>
                 </button>
-                <h1 class="title" tabindex="-1">{BARCODE_SEARCHING_TITLE}</h1>
+                <h1 class="title" tabindex="-1">
+                    {move || if ctx.bc_error.get().is_some() {
+                        "No se pudo buscar"
+                    } else {
+                        BARCODE_SEARCHING_TITLE
+                    }}
+                </h1>
             </header>
             <div class="status" role="status" aria-live="polite">
                 <div class="code-chip">{move || ctx.bc_code.get()}</div>
-                <h2>"Consultando Open Food Facts…"</h2>
-                <p>{BARCODE_SEARCHING_BODY}</p>
+                {move || ctx.bc_error.get().is_none().then(|| view! {
+                    <h2>"Consultando Open Food Facts…"</h2>
+                    <p>{BARCODE_SEARCHING_BODY}</p>
+                })}
             </div>
             {move || ctx.bc_error.get().map(|err| view! {
                 <div class="notice" role="alert">
@@ -10677,6 +10857,102 @@ mod nav_ui_tests {
     }
 }
 
+
+    #[test]
+    fn birth_date_picker_validation_and_stored_value_roundtrip() {
+        let overview = PlanOverviewDto {
+            profile: Some(ProfileDto {
+                sex: "female".into(),
+                birth_date: "1990-05-15".into(),
+                height_cm: 165.0,
+                activity_level: "moderate".into(),
+                goal: "lose".into(),
+                pace_kg_per_week: 0.5,
+                target_weight_kg: Some(60.0),
+            }),
+            latest_measurement: Some(MeasurementDto {
+                date: "2026-12-18".into(),
+                weight_kg: 70.0,
+                waist_cm: Some(80.0),
+                neck_cm: Some(32.0),
+                hip_cm: Some(98.0),
+            }),
+            ..PlanOverviewDto::default()
+        };
+        let mut form = BodyForm::from_overview(&overview, "2026-12-18");
+        let (profile, _) = plan_payloads(&form, "2026-12-18").unwrap();
+        assert_eq!(profile.birth_date, "1990-05-15");
+
+        for (birth, message) in [
+            ("", "Escribe tu fecha de nacimiento."),
+            ("   ", "Escribe tu fecha de nacimiento."),
+            ("2026-12-19", "La fecha de nacimiento no puede estar en el futuro."),
+            ("2026-12-18", "La edad debe estar entre 13 y 100 años."),
+            ("2013-12-19", "La edad debe estar entre 13 y 100 años."),
+            ("1925-12-18", "La edad debe estar entre 13 y 100 años."),
+            ("0001-01-01", "La edad debe estar entre 13 y 100 años."),
+            ("9999-12-31", "La fecha de nacimiento no puede estar en el futuro."),
+            ("2011-02-29", "Escribe una fecha de nacimiento válida."),
+        ] {
+            form.birth = birth.into();
+            assert_eq!(
+                plan_payloads(&form, "2026-12-18").unwrap_err(),
+                (Field::Birth, message.to_string()),
+                "birth {birth:?}"
+            );
+        }
+        for birth in ["2013-12-18", "1925-12-19", "2012-02-29", "2000-02-29"] {
+            form.birth = birth.into();
+            assert_eq!(
+                plan_payloads(&form, "2026-12-18").unwrap().0.birth_date,
+                birth,
+                "birth {birth:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn optional_measures_handle_empty_comma_out_of_range_and_neck_waist() {
+        let mut form = BodyForm::blank("2026-12-18");
+        form.birth = "1990-05-15".into();
+        form.height = "178".into();
+        form.weight = "88,7".into();
+        form.waist = "99".into();
+        form.target = "82".into();
+        form.neck.clear();
+        form.hip.clear();
+        let (_, measurement) = plan_payloads(&form, "2026-12-18").unwrap();
+        assert_eq!(measurement.neck_cm, None);
+        assert_eq!(measurement.hip_cm, None);
+
+        form.neck = "38,5".into();
+        form.hip = "98,5".into();
+        let (_, measurement) = plan_payloads(&form, "2026-12-18").unwrap();
+        assert_eq!(measurement.neck_cm, Some(38.5));
+        assert_eq!(measurement.hip_cm, Some(98.5));
+
+        for (neck, hip, field, message) in [
+            ("19,9", "", Field::Neck, "El cuello debe estar entre 20 y 100 cm."),
+            ("100,1", "", Field::Neck, "El cuello debe estar entre 20 y 100 cm."),
+            ("40", "49,9", Field::Hip, "La cadera debe estar entre 50 y 250 cm."),
+            ("40", "250,1", Field::Hip, "La cadera debe estar entre 50 y 250 cm."),
+            ("99", "", Field::Neck, "El cuello debe ser menor que la cintura."),
+            ("100", "", Field::Neck, "El cuello debe ser menor que la cintura."),
+        ] {
+            form.neck = neck.into();
+            form.hip = hip.into();
+            assert_eq!(
+                plan_payloads(&form, "2026-12-18").unwrap_err(),
+                (field, message.to_string()),
+                "neck {neck:?} hip {hip:?}"
+            );
+            assert_eq!(
+                measurement_payload(&form).unwrap_err(),
+                (field, message.to_string()),
+                "measurement neck {neck:?} hip {hip:?}"
+            );
+        }
+    }
 #[cfg(test)]
 mod s31_ui_tests {
     use super::*;

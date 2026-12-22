@@ -69,6 +69,22 @@ function mockScript() {
   (function () {
     const params = new URLSearchParams(location.search);
     const scenario = params.get('scenario') || 'default';
+    // `weekday` (0 = Monday) moves the clock back to that day, so results never depend on today.
+    const weekday = params.get('weekday');
+    if (weekday !== null) {
+      const RealDate = Date;
+      const back = (((new RealDate().getDay() + 6) % 7) - Number(weekday) + 7) % 7;
+      const shift = back * 86400000;
+      window.Date = class extends RealDate {
+        constructor(...args) {
+          if (args.length) super(...args);
+          else super(RealDate.now() - shift);
+        }
+        static now() {
+          return RealDate.now() - shift;
+        }
+      };
+    }
     const deletedKeyProviders = new Set();
     const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const pad = (n) => String(n).padStart(2, '0');
@@ -328,6 +344,12 @@ function mockScript() {
       { date: '2026-12-10', weight_kg: 83.2, waist_cm: 93, neck_cm: 38, hip_cm: null },
       { date: '2026-12-17', weight_kg: 82.5, waist_cm: 92, neck_cm: 38, hip_cm: null },
     ];
+    if (scenario === 'sin-opcionales') {
+      for (const m of measurements) {
+        m.neck_cm = null;
+        m.hip_cm = null;
+      }
+    }
     const overview = {
       profile: {
         sex: 'male',
@@ -390,7 +412,7 @@ function mockScript() {
     const prefs = {
       days_per_week: scenario === 'rutina-mobile-ancha' ? 6 : 4,
       level: 'intermediate',
-      session_minutes: 60,
+      session_minutes: scenario === 'rutina-90' ? 90 : 60,
       equipment: 'full_gym',
       limitations: null,
     };
@@ -641,7 +663,7 @@ function mockScript() {
           source: 'openfoodfacts',
         };
       }
-      if (scenario === 'product-missing' || scenario === 'label-slow') {
+      if (scenario === 'product-missing' || scenario === 'product-404' || scenario === 'label-slow') {
         return {
           status: 'not_found',
           product: null,
@@ -816,7 +838,7 @@ function mockScript() {
               current_version: '0.4.2',
               latest_version: '0.4.3',
               available: true,
-              notes: 'Mejoras de accesibilidad y del widget.',
+              notes: 'Nuevo: Widget con racha semanal.\nMejoras: Registro más rápido.\nArreglos: Fecha de medición corregida.',
               size_bytes: 12345678,
               apk_url: 'https://example.invalid/soma-0.4.3.apk',
             };
@@ -1551,8 +1573,10 @@ async function main() {
   const failures = [];
   const visited = [];
 
-  const load = async (scenario) => {
-    const url = `http://127.0.0.1:${port}/index.html?scenario=${encodeURIComponent(scenario)}`;
+  const load = async (scenario, weekday = null) => {
+    const url =
+      `http://127.0.0.1:${port}/index.html?scenario=${encodeURIComponent(scenario)}` +
+      (weekday === null ? '' : `&weekday=${weekday}`);
     await cdp.send('Page.navigate', { url });
     const ok = await waitFor(
       `document.readyState === 'complete' && !!document.querySelector('main h1') && !document.querySelector('main h1').textContent.includes('Cargando')`,
@@ -1975,6 +1999,226 @@ async function main() {
     await clickText('Volver');
     await waitH1('Hoy');
 
+    // ---------- T70: perfil, fecha nativa, medidas opcionales y ritmo ----------
+    {
+      const issues = [];
+      const overflow = async (label) => {
+        const m = await evaluate(`(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          clientWidth: document.documentElement.clientWidth || window.innerWidth,
+        }))()`);
+        if (m.scrollWidth > m.innerWidth || m.scrollWidth > m.clientWidth) {
+          issues.push(`desborde horizontal en ${label} 320px: scrollWidth=${m.scrollWidth} innerWidth=${m.innerWidth}`);
+        }
+      };
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 2, mobile: true });
+      await load('default');
+      await waitH1('Hoy');
+      await openSettings();
+      await clickText('Editar mi plan');
+      await waitH1('Mi plan');
+      const plan = await evaluate(`(() => {
+        const birth = document.getElementById('birth');
+        const details = document.querySelector('details.optional-measures');
+        const detailFields = details ? Array.from(details.querySelectorAll('.field label')).map((l) => l.textContent.trim()) : [];
+        const paceField = document.getElementById('pace-label')?.closest('.field');
+        const labels = Array.from(document.querySelectorAll('main .form label')).map((l) => l.textContent.trim());
+        return {
+          birthType: birth?.type,
+          birthValue: birth?.value,
+          birthMin: birth?.min,
+          birthMax: birth?.max,
+          birthHelp: document.getElementById('birth-help')?.textContent.trim(),
+          formatHelp: (document.querySelector('main')?.textContent || '').includes('Formato AAAA-MM-DD.'),
+          detailsOpen: details?.open,
+          detailsSummary: details?.querySelector('summary')?.textContent.trim(),
+          detailsText: details?.querySelector('p.help')?.textContent.trim(),
+          detailFields,
+          neckHelp: details?.querySelector('#neck')?.closest('.field')?.querySelector('.help')?.textContent.trim(),
+          hipHelp: details?.querySelector('#hip')?.closest('.field')?.querySelector('.help')?.textContent.trim(),
+          visibleLabels: labels.filter((l) => ['Cintura al ombligo', 'Peso objetivo'].includes(l)),
+          paceLabel: document.getElementById('pace-label')?.textContent.trim(),
+          paceButtons: Array.from(paceField?.querySelectorAll('.seg button') || []).map((b) => b.textContent.trim()),
+          paceHelp: paceField?.querySelector('.help')?.textContent.trim(),
+        };
+      })()`);
+      if (plan.birthType !== 'date' || plan.birthValue !== '1990-05-15') {
+        issues.push(`input de nacimiento incorrecto: ${JSON.stringify(plan)}`);
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(plan.birthMin || '') || !/^\d{4}-\d{2}-\d{2}$/.test(plan.birthMax || '')) {
+        issues.push(`min/max de nacimiento inválidos: ${plan.birthMin} / ${plan.birthMax}`);
+      }
+      if (plan.birthHelp !== '' || plan.formatHelp) {
+        issues.push(`ayuda de formato indebida: ${JSON.stringify(plan.birthHelp)} format=${plan.formatHelp}`);
+      }
+      if (!plan.detailsOpen || plan.detailsSummary !== 'Medidas opcionales') {
+        issues.push(`grupo opcional abierto/etiqueta incorrectos: ${JSON.stringify({ open: plan.detailsOpen, summary: plan.detailsSummary })}`);
+      }
+      if (plan.detailsText !== 'Sirven para estimar tu porcentaje de grasa. Si no las sabes, déjalas vacías.' ||
+          JSON.stringify(plan.detailFields) !== JSON.stringify(['Cuello', 'Cadera'])) {
+        issues.push(`contenido de medidas opcionales incorrecto: ${JSON.stringify(plan)}`);
+      }
+      if (plan.neckHelp !== 'Mide justo debajo de la nuez, sin apretar.' ||
+          plan.hipHelp !== 'Mide la parte más ancha de los glúteos. Solo se usa en mujeres.') {
+        issues.push(`ayudas de cuello/cadera incorrectas: ${JSON.stringify({ neck: plan.neckHelp, hip: plan.hipHelp })}`);
+      }
+      if (JSON.stringify(plan.visibleLabels) !== JSON.stringify(['Cintura al ombligo', 'Peso objetivo'])) {
+        issues.push(`campos visibles del perfil inesperados: ${JSON.stringify(plan.visibleLabels)}`);
+      }
+      if (plan.paceLabel !== '¿Qué tan rápido?' ||
+          JSON.stringify(plan.paceButtons) !== JSON.stringify(['Suave', 'Recomendado', 'Rápido']) ||
+          plan.paceHelp !== 'Bajar cerca de 0,5 kg por semana (unos 2 kg al mes).') {
+        issues.push(`control de ritmo incorrecto: ${JSON.stringify(plan)}`);
+      }
+      await overflow('Mi plan');
+      const clipped = await evaluate(`Array.from(document.querySelectorAll('main .seg button'))
+        .filter((b) => b.scrollWidth > b.clientWidth).map((b) => b.textContent.trim())`);
+      if (clipped.length) issues.push(`opciones cortadas a 320px: ${clipped.join(', ')}`);
+      await check('Mi plan perfil y medidas');
+
+      const paceHelp = async () => evaluate(`document.getElementById('pace-label')?.closest('.field')?.querySelector('.help')?.textContent.trim()`);
+      await clickText('Suave');
+      if (await paceHelp() !== 'Bajar cerca de 0,25 kg por semana (unos 1 kg al mes).') {
+        issues.push(`ayuda de ritmo Suave incorrecta: ${await paceHelp()}`);
+      }
+      await clickText('Ganar músculo');
+      if (await paceHelp() !== 'Subir cerca de 0,25 kg por semana (unos 1 kg al mes).') {
+        issues.push(`ayuda de ganancia con 0,25 incorrecta: ${await paceHelp()}`);
+      }
+      await clickText('Rápido');
+      if (await paceHelp() !== 'Subir cerca de 0,75 kg por semana (unos 3 kg al mes).') {
+        issues.push(`ayuda de ganancia con 0,75 incorrecta: ${await paceHelp()}`);
+      }
+      await clickText('Mantener');
+      if (await paceHelp() !== 'Para mantener tu peso no necesitas elegir un ritmo.') {
+        issues.push(`ayuda de mantener incorrecta: ${await paceHelp()}`);
+      }
+      await clickText('Perder grasa');
+      await clickText('Recomendado');
+
+      await fill('#birth', '');
+      await clickText('Guardar plan');
+      await waitFor(
+        `!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes('Escribe tu fecha de nacimiento.'))`,
+        2500,
+      );
+      if (await evaluate(`document.getElementById('birth')?.getAttribute('aria-invalid')`) !== 'true') {
+        issues.push('fecha vacía no marcó aria-invalid');
+      }
+      await fill('#birth', '2099-01-01');
+      await clickText('Guardar plan');
+      await waitFor(
+        `!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes('La fecha de nacimiento no puede estar en el futuro.'))`,
+        2500,
+      );
+      await fill('#birth', '1990-05-15');
+      await waitFor(
+        `!Array.from(document.querySelectorAll('[role="alert"]')).some((e) => e.textContent.includes('fecha de nacimiento') || e.textContent.includes('La edad debe'))`,
+        2000,
+      );
+      if (issues.length) {
+        failures.push({ name: 'Mi plan T70', issues });
+        console.log(`FAIL Mi plan T70\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   Mi plan T70  fecha nativa, medidas opcionales abiertas, ritmo y errores de fecha');
+      }
+      issues.length = 0;
+
+      await clickText('Volver a Ajustes');
+      await waitH1('Ajustes');
+      await clickText('Ver progreso');
+      await waitH1('Progreso');
+      const progressOpen = await evaluate(`(() => {
+        const d = document.querySelector('details.optional-measures');
+        return {
+          open: d?.open,
+          labels: Array.from(d?.querySelectorAll('.field label') || []).map((l) => l.textContent.trim()),
+          neckHelp: d?.querySelector('#m-neck')?.closest('.field')?.querySelector('.help')?.textContent.trim(),
+          hipHelp: d?.querySelector('#m-hip')?.closest('.field')?.querySelector('.help')?.textContent.trim(),
+        };
+      })()`);
+      if (!progressOpen.open || JSON.stringify(progressOpen.labels) !== JSON.stringify(['Cuello', 'Cadera']) ||
+          progressOpen.neckHelp !== 'Mide justo debajo de la nuez, sin apretar.' ||
+          progressOpen.hipHelp !== 'Mide la parte más ancha de los glúteos. Solo se usa en mujeres.') {
+        issues.push(`medidas opcionales en Progreso incorrectas: ${JSON.stringify(progressOpen)}`);
+      }
+      await overflow('Progreso');
+      await check('Progreso medidas opcionales');
+
+      await load('sin-opcionales');
+      await waitH1('Hoy');
+      await openSettings();
+      await clickText('Editar mi plan');
+      await waitH1('Mi plan');
+      if (await evaluate(`document.querySelector('details.optional-measures')?.open`) !== false) {
+        issues.push('medidas opcionales deberían iniciar cerradas sin valores');
+      }
+      await fill('#neck', '999');
+      await clickText('Guardar plan');
+      await waitFor(
+        `!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes('El cuello debe estar entre 20 y 100 cm.'))`,
+        2500,
+      );
+      const neckState = await evaluate(`(() => {
+        const d = document.querySelector('details.optional-measures');
+        const neck = document.getElementById('neck');
+        return { open: d?.open, invalid: neck?.getAttribute('aria-invalid'), focused: document.activeElement?.id };
+      })()`);
+      if (!neckState.open || neckState.invalid !== 'true') {
+        issues.push(`error de cuello no abrió/marcó el grupo: ${JSON.stringify(neckState)}`);
+      }
+      await overflow('Mi plan con error');
+      // Clearing the field to retype it must keep the group open and the caret in place.
+      await evaluate(`document.getElementById('neck').focus()`);
+      await fill('#neck', '');
+      await sleep(150);
+      const cleared = await evaluate(`({
+        open: document.querySelector('details.optional-measures')?.open,
+        focused: document.activeElement?.id,
+      })`);
+      if (!cleared.open || cleared.focused !== 'neck') {
+        issues.push(`borrar el cuello cerró el grupo o quitó el foco: ${JSON.stringify(cleared)}`);
+      }
+      // The user can still close it, and a new error opens it again.
+      await clickSelector('details.optional-measures summary');
+      await waitFor(`document.querySelector('details.optional-measures')?.open === false`, 2000);
+      const weight = await evaluate(`document.getElementById('weight').value`);
+      await fill('#weight', '71');
+      await sleep(150);
+      if (await evaluate(`document.querySelector('details.optional-measures')?.open`) !== false) {
+        issues.push('editar otro campo reabrió el grupo que el usuario cerró');
+      }
+      await fill('#weight', weight);
+      await fill('#neck', '999');
+      await waitFor(`document.querySelector('details.optional-measures')?.open === true`, 2000);
+      await clickSelector('details.optional-measures summary');
+      await waitFor(`document.querySelector('details.optional-measures')?.open === false`, 2000);
+      await clickText('Guardar plan');
+      await waitFor(`document.querySelector('details.optional-measures')?.open === true`, 2500);
+      await fill('#neck', '');
+
+      await clickText('Volver a Ajustes');
+      await waitH1('Ajustes');
+      await clickText('Ver progreso');
+      await waitH1('Progreso');
+      if (await evaluate(`document.querySelector('details.optional-measures')?.open`) !== false) {
+        issues.push('medidas opcionales en Progreso deberían iniciar cerradas sin valores');
+      }
+      await clickSelector('details.optional-measures summary');
+      await waitFor(`document.querySelector('details.optional-measures')?.open === true`, 2000);
+      await overflow('Progreso grupo abierto');
+      await check('Progreso medidas opcionales cerrado');
+
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 2, mobile: true });
+      if (issues.length) {
+        failures.push({ name: 'T70 perfil y medidas', issues });
+        console.log(`FAIL T70 perfil y medidas\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   T70 perfil y medidas  grupo cerrado sin valores, abre al escribir y sin desborde a 320px');
+      }
+    }
+
     // ---------- Tus datos (S34): exportar/importar, contraseña, reemplazo y copia de seguridad ----------
     await load('default');
     await waitH1('Hoy');
@@ -2207,8 +2451,35 @@ async function main() {
     }
     await goBackHoy();
 
+    // Every weekday opens a different default tab: images must show there and after changing day.
+    {
+      const issues = [];
+      const tabs = [];
+      for (let weekday = 0; weekday < 7; weekday++) {
+        await load('default', weekday);
+        await waitH1('Hoy');
+        await clickSelector('button[aria-label="Rutina"]');
+        await waitDocTitle('Rutina');
+        const loaded = `Array.from(document.querySelectorAll('main .xtrack .xcard')).length > 0 && document.querySelectorAll('main .xtrack .xcard:first-child .xframe img').length === 2`;
+        if (!(await waitFor(loaded, 2000))) issues.push(`día ${weekday}: sin imágenes al abrir`);
+        const selected = await evaluate(`Array.from(document.querySelectorAll('[id^="routine-tab-"]')).findIndex((t) => t.getAttribute('aria-selected') === 'true')`);
+        tabs.push(selected);
+        const other = selected === 0 ? 1 : 0;
+        await clickSelector(`#routine-tab-${other}`);
+        await waitFor(`document.querySelector('main .xtrack')?.getAttribute('aria-label') === 'Ejercicios del día ${other + 1}'`, 2000);
+        if (!(await waitFor(loaded, 2000))) issues.push(`día ${weekday}: sin imágenes al pasar a la pestaña ${other + 1}`);
+      }
+      if (new Set(tabs).size < 4) issues.push(`pestañas abiertas por día inesperadas: ${tabs}`);
+      if (issues.length) {
+        failures.push({ name: 'Rutina imágenes por día', issues });
+        console.log(`FAIL Rutina imágenes por día\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log(`OK   Rutina imágenes por día  siete días, pestañas ${tabs}`);
+      }
+    }
+
     // ---------- S28: rutina en tarjetas, carrusel, imágenes y resolución ----------
-    await load('default');
+    await load('default', 0);
     await waitH1('Hoy');
     await clickSelector('button[aria-label="Rutina"]');
     await waitDocTitle('Rutina');
@@ -3640,6 +3911,30 @@ async function main() {
     }
     await load('update');
     await waitH1('Hoy');
+    const updateNotes = await evaluate(`(() => {
+      const p = document.querySelector('main .update-card p');
+      return {
+        text: p?.textContent || '',
+        whiteSpace: p ? getComputedStyle(p).whiteSpace : '',
+        injected: p ? p.querySelectorAll('img, script, b').length : -1,
+      };
+    })()`);
+    const updateNoteIssues = [];
+    if (updateNotes.text !== 'Nuevo: Widget con racha semanal.\nMejoras: Registro más rápido.\nArreglos: Fecha de medición corregida.\n12 MB.') {
+      updateNoteIssues.push(`texto de novedades inesperado: ${JSON.stringify(updateNotes.text)}`);
+    }
+    if (updateNotes.whiteSpace !== 'pre-line') {
+      updateNoteIssues.push(`white-space inesperado: ${updateNotes.whiteSpace}`);
+    }
+    if (updateNotes.injected !== 0) {
+      updateNoteIssues.push(`novedades inyectaron HTML: ${updateNotes.injected}`);
+    }
+    if (updateNoteIssues.length) {
+      failures.push({ name: 'Actualización novedades multilínea', issues: updateNoteIssues });
+      console.log(`FAIL Actualización novedades multilínea\n     - ${updateNoteIssues.join('\n     - ')}`);
+    } else {
+      console.log('OK   Actualización novedades multilínea  3 líneas, tamaño en línea propia y white-space pre-line');
+    }
     await openSettings();
     await check('Ajustes con actualización');
 
@@ -4073,6 +4368,188 @@ async function main() {
         for (const issue of issues) console.log(`     - ${issue}`);
       } else {
         console.log(`OK   ${name}  scrollWidth=${layout.scrollWidth} innerWidth=${layout.innerWidth} clientWidth=${layout.clientWidth} scale=${layout.scale}`);
+      }
+    }
+
+    // ---------- Rutina: duración personalizada ----------
+    {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 2, mobile: true });
+      const issues = [];
+      const overflow = async () => evaluate(`(() => {
+        const doc = document.documentElement;
+        return {
+          scrollWidth: doc.scrollWidth,
+          innerWidth: window.innerWidth,
+          clientWidth: doc.clientWidth || window.innerWidth,
+          minimal: doc.querySelectorAll('.seg-stack button[role="radio"]').length,
+        };
+      })()`);
+      await load('rutina-90');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Rutina"]');
+      await waitDocTitle('Rutina');
+      await waitFor(`document.querySelector('main h1')?.textContent.includes('Full body en casa')`, 5000);
+      const saved = await evaluate(`(() => {
+        const buttons = Array.from(document.querySelectorAll('.seg-stack button[role="radio"]'));
+        const custom = buttons.find((b) => b.textContent.trim() === 'Otra duración');
+        const presets = buttons.filter((b) => b !== custom);
+        const input = document.getElementById('r-custom-minutes');
+        return {
+          customChecked: custom?.getAttribute('aria-checked'),
+          presetChecked: presets.some((b) => b.getAttribute('aria-checked') === 'true'),
+          inputValue: input?.value,
+          inputMode: input?.getAttribute('inputmode'),
+          label: document.querySelector('label[for="r-custom-minutes"]')?.textContent.trim(),
+          help: document.getElementById('r-minutes-help')?.textContent.trim(),
+          unit: input?.closest('.input')?.querySelector('.suffix')?.textContent.trim(),
+          visible: input ? !!(input.offsetWidth || input.offsetHeight) : false,
+        };
+      })()`);
+      if (saved.customChecked !== 'true' || saved.presetChecked) {
+        issues.push(`saved 90 no marcó Otra duración: ${JSON.stringify(saved)}`);
+      }
+      if (!saved.visible || saved.inputValue !== '90' || saved.inputMode !== 'numeric') {
+        issues.push(`input guardado 90 incorrecto: ${JSON.stringify(saved)}`);
+      }
+      if (saved.label !== 'Minutos por sesión' || saved.unit !== 'min') {
+        issues.push(`etiqueta/unidad incorrectas: ${JSON.stringify(saved)}`);
+      }
+      if (saved.help !== 'Entre 30 y 180 minutos, con descansos incluidos.') {
+        issues.push(`ayuda incorrecta: ${JSON.stringify(saved.help)}`);
+      }
+      let ov = await overflow();
+      if (ov.scrollWidth > ov.innerWidth || ov.scrollWidth > ov.clientWidth) {
+        issues.push(`desborde horizontal con 90 min: scrollWidth=${ov.scrollWidth} innerWidth=${ov.innerWidth}`);
+      }
+      if (ov.minimal !== 5) issues.push(`controles de duración=${ov.minimal} (esperaba 5)`);
+      if (issues.length) {
+        failures.push({ name: 'Rutina duración guardada 90', issues });
+        console.log(`FAIL Rutina duración guardada 90\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   Rutina duración guardada 90  Otra duración seleccionada, input 90 visible');
+      }
+      await check('Rutina duración guardada 90');
+
+      await clickText('60 min');
+      await waitFor(`!document.getElementById('r-custom-minutes')`, 2000);
+      await clickText('Otra duración');
+      const opened = await waitFor(`document.activeElement?.id === 'r-custom-minutes'`, 2000);
+      const afterPreset = await evaluate(`({ value: document.getElementById('r-custom-minutes')?.value })`);
+      if (!opened || afterPreset.value !== '60') {
+        issues.push(`preset→custom no enfocó/llenó con 60: ${JSON.stringify(afterPreset)} foco=${opened}`);
+      }
+      await fill('#r-custom-minutes', '181');
+      await clickText('Actualizar rutina');
+      const errorShown = await waitFor(
+        `!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes('Escribe entre 30 y 180 minutos.'))`,
+        3000,
+      );
+      const errorState = await evaluate(`(() => {
+        const input = document.getElementById('r-custom-minutes');
+        return {
+          invalid: input?.getAttribute('aria-invalid'),
+          describedby: input?.getAttribute('aria-describedby'),
+          focused: document.activeElement?.id,
+        };
+      })()`);
+      if (!errorShown || errorState.invalid !== 'true') {
+        issues.push(`error de duración no se mostró/marcó: ${JSON.stringify(errorState)}`);
+      }
+      if (!errorState.describedby?.includes('r-minutes-error') || !errorState.describedby?.includes('r-minutes-help')) {
+        issues.push(`aria-describedby incompleto: ${JSON.stringify(errorState)}`);
+      }
+      if (errorState.focused !== 'r-custom-minutes') {
+        issues.push(`el foco no quedó en el input: ${JSON.stringify(errorState)}`);
+      }
+      ov = await overflow();
+      if (ov.scrollWidth > ov.innerWidth || ov.scrollWidth > ov.clientWidth) {
+        issues.push(`desborde horizontal en error: scrollWidth=${ov.scrollWidth} innerWidth=${ov.innerWidth}`);
+      }
+      await fill('#r-custom-minutes', '90');
+      const cleared = await waitFor(
+        `!Array.from(document.querySelectorAll('[role="alert"]')).some((e) => e.textContent.includes('Escribe entre 30 y 180 minutos.'))`,
+        2000,
+      );
+      if (!cleared) issues.push('editar no limpió el error de duración');
+      if (issues.length) {
+        failures.push({ name: 'Rutina duración personalizada', issues });
+        console.log(`FAIL Rutina duración personalizada\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   Rutina duración personalizada  preset→custom enfoca, error inválido y edición lo limpia');
+      }
+    }
+
+    // ---------- Buscando: error real y producto 404 ----------
+    {
+      const issues = [];
+      await load('lookup-error');
+      await waitH1('Hoy');
+      await openTodayBarcode();
+      await goManualCodeAndSearch('7709027046062');
+      const errorTitleOk = await waitFor(
+        `document.querySelector('main h1.title')?.textContent.trim() === 'No se pudo buscar'`,
+        3000,
+      );
+      await waitFor(
+        `!!Array.from(document.querySelectorAll('main .notice h2')).find((h) => h.textContent.includes('No pude buscar el producto'))`,
+        3000,
+      );
+      const errorState = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent || '';
+        const buttons = Array.from(document.querySelectorAll('main nav.dock button')).map((b) => b.textContent.trim());
+        return {
+          title: document.querySelector('main h1.title')?.textContent.trim(),
+          chip: document.querySelector('main .code-chip')?.textContent.trim(),
+          hasSearchingHeading: text.includes('Consultando Open Food Facts…'),
+          hasSearchingBody: text.includes('Solo se envía el número del código, nada más.'),
+          buttons,
+        };
+      })()`);
+      if (!errorTitleOk || errorState.title !== 'No se pudo buscar') {
+        issues.push(`título de error incorrecto: ${JSON.stringify(errorState.title)}`);
+      }
+      if (errorState.chip !== '7709027046062') {
+        issues.push(`chip de código perdido en error: ${JSON.stringify(errorState.chip)}`);
+      }
+      if (errorState.hasSearchingHeading || errorState.hasSearchingBody) {
+        issues.push('el estado de error sigue mostrando el texto de búsqueda en curso');
+      }
+      if (JSON.stringify(errorState.buttons) !== JSON.stringify(['Reintentar', 'Cancelar'])) {
+        issues.push(`botones de error inesperados: ${JSON.stringify(errorState.buttons)}`);
+      }
+      if (issues.length) {
+        failures.push({ name: 'Buscando error', issues });
+        console.log(`FAIL Buscando error\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   Buscando error  título "No se pudo buscar", chip, tarjeta, Reintentar y Cancelar sin texto de espera');
+      }
+
+      const notFoundIssues = [];
+      await load('product-404');
+      await waitH1('Hoy');
+      await openTodayBarcode();
+      await goManualCodeAndSearch('7709027046062');
+      await waitDocTitle('Producto', 6000);
+      const notFoundOk = await waitFor(
+        `!!Array.from(document.querySelectorAll('main .notice h2')).find((h) => h.textContent.includes('No encontré este código'))`,
+        3000,
+      );
+      const notFound = await evaluate(`(() => ({
+        chip: document.querySelector('main .code-chip')?.textContent.trim(),
+        buttons: Array.from(document.querySelectorAll('main nav.dock button')).map((b) => b.textContent.trim()),
+      }))()`);
+      if (!notFoundOk) notFoundIssues.push('no apareció el aviso No encontré este código');
+      if (notFound.chip !== '7709027046062') {
+        notFoundIssues.push(`chip incorrecto en no encontrado: ${JSON.stringify(notFound.chip)}`);
+      }
+      if (JSON.stringify(notFound.buttons) !== JSON.stringify(['Leer etiqueta', 'Escribir'])) {
+        notFoundIssues.push(`opciones de creación inesperadas: ${JSON.stringify(notFound.buttons)}`);
+      }
+      if (notFoundIssues.length) {
+        failures.push({ name: 'Producto 404', issues: notFoundIssues });
+        console.log(`FAIL Producto 404\n     - ${notFoundIssues.join('\n     - ')}`);
+      } else {
+        console.log('OK   Producto 404  aviso de no encontrado, código conservado y opciones Leer etiqueta/Escribir');
       }
     }
 

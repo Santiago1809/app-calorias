@@ -120,9 +120,9 @@ impl RoutinePreferences {
                 "El nivel debe ser beginner, intermediate o advanced",
             ));
         }
-        if !(30..=120).contains(&self.session_minutes) {
+        if !(30..=180).contains(&self.session_minutes) {
             return Err(invalid(
-                "La duración por sesión debe estar entre 30 y 120 minutos",
+                "La duración por sesión debe estar entre 30 y 180 minutos",
             ));
         }
         if !matches!(
@@ -611,12 +611,12 @@ mod tests {
             assert!(p.validate().is_ok(), "days {days} should pass");
         }
 
-        for minutes in [0u16, 29, 121, 65535] {
+        for minutes in [0u16, 29, 181, 65535] {
             let mut p = base.clone();
             p.session_minutes = minutes;
             assert!(p.validate().is_err(), "minutes {minutes} should fail");
         }
-        for minutes in [30u16, 45, 60, 75, 120] {
+        for minutes in [30u16, 45, 60, 75, 120, 180] {
             let mut p = base.clone();
             p.session_minutes = minutes;
             assert!(p.validate().is_ok(), "minutes {minutes} should pass");

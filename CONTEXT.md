@@ -1,6 +1,6 @@
 # CONTEXT.md — what sôma is and where it stands
 
-Snapshot: **v0.5.1** published (Gemini, OpenAI and Anthropic with a model selector; local backup export/import). Update this file when features ship or decisions change. Detail per feature: `odd/tasks/calorie-tracker.md` (local only, git-ignored; specs `S1…S30`, tasks `T1…T58`, chronological `## Log`).
+Snapshot: **v0.5.2** published (Gemini, OpenAI and Anthropic with a model selector; local backup export/import). Update this file when features ship or decisions change. Detail per feature: `odd/tasks/calorie-tracker.md` (local only, git-ignored; specs `S1…S30`, tasks `T1…T58`, chronological `## Log`).
 
 ## Product
 

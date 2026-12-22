@@ -1040,10 +1040,10 @@ pub fn build_routine_state(
     })
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct RoutineGeneration {
     pub request: RoutineRequest,
-    pub api_key: String,
+    pub api_key: crate::secrets::SecretKey,
     pub model: String,
 }
 
@@ -1066,7 +1066,7 @@ pub fn build_routine_generation(
             ROUTINE_MISSING_KEY_MESSAGE,
         ));
     }
-    let api_key = api_key.map(str::trim).unwrap_or_default().to_string();
+    let api_key = crate::secrets::SecretKey::new(api_key.map(str::trim).unwrap_or_default());
     let overview = build_plan_overview(profile, measurements, today, DEFAULT_GOAL_KCAL, &[], true);
     let (Some(profile), Some(latest), Some(plan)) = (
         overview.profile,
@@ -1845,7 +1845,7 @@ mod tests {
             &prefs,
         )
         .unwrap();
-        assert_eq!(generation.api_key, "AIza-key");
+        assert_eq!(generation.api_key.as_str(), "AIza-key");
         assert_eq!(generation.model, DEFAULT_MODEL);
         assert_eq!(generation.request.today, "2026-01-01");
         assert_eq!(generation.request.profile, profile);

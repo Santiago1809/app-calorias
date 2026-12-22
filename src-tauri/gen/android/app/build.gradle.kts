@@ -20,6 +20,7 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.soma.calorias"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -28,9 +29,11 @@ android {
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".debug"
-            manifestPlaceholders["usesCleartextTraffic"] = "true"
-            isDebuggable = true
-            isJniDebuggable = true
+            // Published APKs are debug-build variants for the stable debug package
+            // name, but they must not be debuggable or inspectable (S42).
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
+            isDebuggable = false
+            isJniDebuggable = false
             isMinifyEnabled = false
             packaging {
                 jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")

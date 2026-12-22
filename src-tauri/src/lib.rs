@@ -3,16 +3,18 @@ mod document;
 mod installer;
 mod models;
 mod photo;
+mod secrets;
 mod stt;
 mod updater;
 
 #[cfg(test)]
 mod command_contract;
+mod vault_plugin;
 mod widget;
 mod widget_plugin;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use calorias_core::adapters::build_recognizer;
 use calorias_core::adapters::openfoodfacts::OpenFoodFactsLookup;
@@ -28,6 +30,8 @@ use calorias_core::plan::{Measurement, Profile, summarize_progress};
 use calorias_core::recognition::{AiProvider, LabelReading};
 use calorias_core::routine::{RoutinePreferences, RoutineRecord};
 use calorias_core::routine_log::ExerciseLog;
+use calorias_core::secret_scrub::delete_secret_setting;
+use secrets::{SecretKey, SecretVault, VaultError, VAULT_UNDECRYPTABLE_MESSAGE};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 
@@ -39,7 +43,7 @@ use backend::{
     barcode_product_to_cache, build_custom_product, build_meal_items, build_plan_overview,
     build_routine_generation, build_routine_log_state, build_routine_record, build_routine_state,
     PROVIDER_SETTING, default_adaptive, default_web_research,
-    effective_goal_kcal, is_configured_key, is_valid_date, map_recognize_error,
+    effective_goal_kcal, is_valid_date, map_recognize_error,
     map_routine_error, missing_provider_key_message,
     normalize_text_description, parse_barcode_input, parse_image_data_url, parse_machine_images,
     parse_stored_goal, provider_key_setting, provider_model_setting, provider_models_setting,
@@ -54,6 +58,7 @@ struct AppState {
     log: Mutex<MealLog>,
     photos_dir: PathBuf,
     data_dir: PathBuf,
+    vault: Arc<dyn SecretVault>,
 }
 
 #[derive(Deserialize)]
@@ -243,6 +248,7 @@ struct ProviderSettingsDto {
     model: String,
     models: Vec<ModelOptionDto>,
     model_notice: Option<String>,
+    key_notice: Option<String>,
     web_research_supported: bool,
 }
 
@@ -254,6 +260,7 @@ struct SettingsDto {
     model: String,
     models: Vec<ModelOptionDto>,
     model_notice: Option<String>,
+    key_notice: Option<String>,
     adaptive: bool,
     web_research: bool,
     web_research_supported: bool,
@@ -268,20 +275,92 @@ struct ModelListDto {
     model_notice: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyState {
+    Present,
+    Missing,
+    Undecryptable,
+    Temporary,
+}
+
+fn key_state(vault: &dyn SecretVault, name: &str) -> KeyState {
+    match vault.exists(name) {
+        Ok(true) => KeyState::Present,
+        Ok(false) | Err(VaultError::NotFound) => KeyState::Missing,
+        Err(VaultError::PermanentlyUndecryptable) => KeyState::Undecryptable,
+        Err(VaultError::Temporary) | Err(VaultError::Unavailable) => KeyState::Temporary,
+    }
+}
+
+const VAULT_TEMPORARY_MESSAGE: &str = "No pude leer tu clave guardada. Inténtalo de nuevo.";
+const VAULT_SAVE_MESSAGE: &str = "No pude guardar la clave de forma segura. Inténtalo de nuevo.";
+const VAULT_DELETE_MESSAGE: &str = "No pude borrar la clave guardada. Inténtalo de nuevo.";
+
+enum FetchKeyError {
+    Missing,
+    Undecryptable,
+    Temporary,
+}
+
+fn fetch_key(vault: &dyn SecretVault, name: &str) -> Result<SecretKey, FetchKeyError> {
+    match vault.get(name) {
+        Ok(secret) if secret.is_configured() => Ok(secret),
+        Ok(_) | Err(VaultError::NotFound) => Err(FetchKeyError::Missing),
+        Err(VaultError::PermanentlyUndecryptable) => Err(FetchKeyError::Undecryptable),
+        Err(VaultError::Temporary) | Err(VaultError::Unavailable) => {
+            Err(FetchKeyError::Temporary)
+        }
+    }
+}
+
+fn key_error_message(provider: AiProvider, err: FetchKeyError) -> String {
+    match err {
+        FetchKeyError::Missing => missing_provider_key_message(provider),
+        FetchKeyError::Undecryptable => VAULT_UNDECRYPTABLE_MESSAGE.to_string(),
+        FetchKeyError::Temporary => VAULT_TEMPORARY_MESSAGE.to_string(),
+    }
+}
+
+fn fetch_key_analyze_error(provider: AiProvider, err: FetchKeyError) -> AnalyzeError {
+    match err {
+        FetchKeyError::Missing => AnalyzeError::new(
+            "missingKey",
+            missing_provider_key_message(provider),
+        ),
+        FetchKeyError::Undecryptable => {
+            AnalyzeError::new("missingKey", VAULT_UNDECRYPTABLE_MESSAGE)
+        }
+        FetchKeyError::Temporary => AnalyzeError::new("api", VAULT_TEMPORARY_MESSAGE),
+    }
+}
+
+#[derive(Debug)]
 struct RecognizerSettings {
     provider: AiProvider,
-    api_key: String,
+    api_key: SecretKey,
     model: String,
     web_research: bool,
 }
 
-fn provider_settings_from_log(
-    log: &mut MealLog,
+struct ProviderSettingsBase {
     provider: AiProvider,
-) -> Result<ProviderSettingsDto, String> {
-    let key = log
-        .get_setting(provider_key_setting(provider))
-        .map_err(store_err)?;
+    model: String,
+    models: Vec<ModelOptionDto>,
+    model_notice: Option<String>,
+}
+
+struct SettingsSnapshot {
+    goal_kcal: f64,
+    provider: AiProvider,
+    adaptive: bool,
+    web_research: bool,
+    providers: Vec<ProviderSettingsBase>,
+}
+
+fn provider_settings_base_from_log(
+    log: &MealLog,
+    provider: AiProvider,
+) -> Result<ProviderSettingsBase, String> {
     let saved_model = log
         .get_setting(provider_model_setting(provider))
         .map_err(store_err)?;
@@ -289,21 +368,114 @@ fn provider_settings_from_log(
         .get_setting(provider_models_setting(provider))
         .map_err(store_err)?;
     let (models, refreshed) = provider_models_and_source(provider, stored_models.as_deref());
-    let (model, notice) = resolve_saved_model(
+    let (model, model_notice) = resolve_saved_model(
         provider,
         saved_model.as_deref(),
         &models,
         refreshed,
     );
-    Ok(ProviderSettingsDto {
-        provider: provider.id().to_string(),
-        label: provider.display_name().to_string(),
-        has_api_key: is_configured_key(key.as_deref()),
+    Ok(ProviderSettingsBase {
+        provider,
         model,
         models: models.into_iter().map(ModelOptionDto::from).collect(),
-        model_notice: notice,
-        web_research_supported: provider.capabilities().web_research,
+        model_notice,
     })
+}
+
+fn settings_snapshot_from_log(log: &MealLog) -> Result<SettingsSnapshot, String> {
+    let goal_kcal = parse_stored_goal(
+        log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
+    );
+    let provider = stored_provider(
+        log.get_setting(PROVIDER_SETTING)
+            .map_err(store_err)?
+            .as_deref(),
+    );
+    let adaptive =
+        stored_adaptive(log.get_setting("adaptive").map_err(store_err)?.as_deref());
+    let web_research =
+        stored_web_research(log.get_setting("web_research").map_err(store_err)?.as_deref());
+    let mut providers = Vec::new();
+    for candidate in AiProvider::ALL {
+        providers.push(provider_settings_base_from_log(log, candidate)?);
+    }
+    Ok(SettingsSnapshot {
+        goal_kcal,
+        provider,
+        adaptive,
+        web_research,
+        providers,
+    })
+}
+
+fn settings_dto_from_snapshot(
+    snapshot: SettingsSnapshot,
+    states: &[(AiProvider, KeyState)],
+) -> Result<SettingsDto, String> {
+    let state_for = |provider: AiProvider| {
+        states
+            .iter()
+            .find(|(candidate, _)| *candidate == provider)
+            .map(|(_, state)| *state)
+            .unwrap_or(KeyState::Missing)
+    };
+    let mut providers = Vec::new();
+    for base in snapshot.providers {
+        let state = state_for(base.provider);
+        let key_notice = (state == KeyState::Undecryptable)
+            .then(|| VAULT_UNDECRYPTABLE_MESSAGE.to_string());
+        let model_notice = if key_notice.is_some() {
+            key_notice.clone()
+        } else {
+            base.model_notice
+        };
+        providers.push(ProviderSettingsDto {
+            provider: base.provider.id().to_string(),
+            label: base.provider.display_name().to_string(),
+            has_api_key: state == KeyState::Present,
+            model: base.model,
+            models: base.models,
+            model_notice,
+            key_notice,
+            web_research_supported: base.provider.capabilities().web_research,
+        });
+    }
+    let current = providers
+        .iter()
+        .find(|entry| entry.provider == snapshot.provider.id())
+        .cloned()
+        .ok_or_else(|| "No pude leer los ajustes guardados.".to_string())?;
+    Ok(SettingsDto {
+        goal_kcal: snapshot.goal_kcal,
+        provider: current.provider.clone(),
+        has_api_key: current.has_api_key,
+        model: current.model.clone(),
+        models: current.models.clone(),
+        model_notice: current.model_notice.clone(),
+        key_notice: current.key_notice.clone(),
+        adaptive: snapshot.adaptive,
+        web_research: snapshot.web_research,
+        web_research_supported: snapshot.provider.capabilities().web_research,
+        providers,
+    })
+}
+
+fn settings_dto_with_vault(
+    log: &Mutex<MealLog>,
+    vault: &dyn SecretVault,
+) -> Result<SettingsDto, String> {
+    let snapshot = {
+        let log = log.lock().map_err(|_| lock_err())?;
+        settings_snapshot_from_log(&log)?
+    };
+    let mut states = Vec::new();
+    for candidate in AiProvider::ALL {
+        states.push((
+            candidate,
+            key_state(vault, provider_key_setting(candidate)),
+        ));
+    }
+    settings_dto_from_snapshot(snapshot, &states)
 }
 
 fn lock_err() -> String {
@@ -355,119 +527,93 @@ fn record_daily_goal(
 }
 
 #[tauri::command]
-fn load_today(state: State<'_, AppState>, payload: LoadTodayPayload) -> Result<TodayDto, String> {
+async fn load_today(
+    app: tauri::AppHandle,
+    payload: LoadTodayPayload,
+) -> Result<TodayDto, String> {
     if !is_valid_date(&payload.date) {
         return Err("Fecha inválida.".into());
     }
-    let (dto, widget_summary) = {
-        let mut log = state.log.lock().map_err(|_| lock_err())?;
-        let fallback_goal = parse_stored_goal(
-            log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
-        );
-        let profile = log.load_profile().ok().flatten();
-        let overview = plan_overview_for(&log, profile.clone(), &payload.date, fallback_goal)?;
-        let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
-        record_daily_goal(&mut log, &payload.date, fallback_goal, &overview)?;
-        let has_plan = overview.plan.is_some();
-        let provider = stored_provider(
-            log.get_setting(PROVIDER_SETTING)
-                .map_err(store_err)?
-                .as_deref(),
-        );
-        let api_key = log
-            .get_setting(provider_key_setting(provider))
-            .map_err(store_err)?;
-        let saved_model = log
-            .get_setting(provider_model_setting(provider))
-            .map_err(store_err)?;
-        let stored_models = log
-            .get_setting(provider_models_setting(provider))
-            .map_err(store_err)?;
-        let (models, refreshed) =
-            provider_models_and_source(provider, stored_models.as_deref());
-        let (model, _) = resolve_saved_model(
-            provider,
-            saved_model.as_deref(),
-            &models,
-            refreshed,
-        );
-        let meals = log.meals_on(&payload.date).map_err(store_err)?;
-        let summary = log
-            .daily_summary(&payload.date, goal_kcal)
-            .map_err(store_err)?;
-        let consumed_kcal = summary.consumed.kcal;
-        let meals = meals
-            .into_iter()
-            .map(|meal| {
-                let id = meal.id.unwrap_or(0);
-                let photo =
-                    std::fs::read_to_string(state.photos_dir.join(format!("{id}.dataurl"))).ok();
-                let totals = meal.totals();
-                MealDto {
-                    id,
-                    eaten_at_unix: meal.eaten_at_unix,
-                    photo,
-                    items: meal.items,
-                    totals,
-                }
-            })
-            .collect();
-        let dto = TodayDto {
-            date: payload.date.clone(),
-            goal_kcal,
-            consumed: summary.consumed,
-            remaining_kcal: summary.remaining_kcal(),
-            has_api_key: is_configured_key(api_key.as_deref()),
-            has_plan,
-            model,
-            meals,
+    let app_state = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let state = app_state.state::<AppState>();
+        let (mut dto, widget_summary, key_name) = {
+            let mut log = state.log.lock().map_err(|_| lock_err())?;
+            let fallback_goal = parse_stored_goal(
+                log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
+            );
+            let profile = log.load_profile().ok().flatten();
+            let overview = plan_overview_for(&log, profile.clone(), &payload.date, fallback_goal)?;
+            let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
+            record_daily_goal(&mut log, &payload.date, fallback_goal, &overview)?;
+            let has_plan = overview.plan.is_some();
+            let provider = stored_provider(
+                log.get_setting(PROVIDER_SETTING)
+                    .map_err(store_err)?
+                    .as_deref(),
+            );
+            let saved_model = log
+                .get_setting(provider_model_setting(provider))
+                .map_err(store_err)?;
+            let stored_models = log
+                .get_setting(provider_models_setting(provider))
+                .map_err(store_err)?;
+            let (models, refreshed) =
+                provider_models_and_source(provider, stored_models.as_deref());
+            let (model, _) = resolve_saved_model(
+                provider,
+                saved_model.as_deref(),
+                &models,
+                refreshed,
+            );
+            let meals = log.meals_on(&payload.date).map_err(store_err)?;
+            let summary = log
+                .daily_summary(&payload.date, goal_kcal)
+                .map_err(store_err)?;
+            let consumed_kcal = summary.consumed.kcal;
+            let meals = meals
+                .into_iter()
+                .map(|meal| {
+                    let id = meal.id.unwrap_or(0);
+                    let photo = std::fs::read_to_string(
+                        state.photos_dir.join(format!("{id}.dataurl")),
+                    )
+                    .ok();
+                    let totals = meal.totals();
+                    MealDto {
+                        id,
+                        eaten_at_unix: meal.eaten_at_unix,
+                        photo,
+                        items: meal.items,
+                        totals,
+                    }
+                })
+                .collect();
+            let dto = TodayDto {
+                date: payload.date.clone(),
+                goal_kcal,
+                consumed: summary.consumed,
+                remaining_kcal: summary.remaining_kcal(),
+                has_api_key: false,
+                has_plan,
+                model,
+                meals,
+            };
+            let widget_summary = Some(widget::build_summary(
+                &payload.date,
+                goal_kcal,
+                consumed_kcal,
+                widget::now_unix_secs(),
+            ));
+            (dto, widget_summary, provider_key_setting(provider))
         };
-        let widget_summary = Some(widget::build_summary(
-            &payload.date,
-            goal_kcal,
-            consumed_kcal,
-            widget::now_unix_secs(),
-        ));
-        (dto, widget_summary)
-    };
-    persist_widget_summary(&state.data_dir, widget_summary);
-    Ok(dto)
-}
-
-fn settings_dto_from_log(log: &mut MealLog) -> Result<SettingsDto, String> {
-    let goal_kcal = parse_stored_goal(
-        log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
-    );
-    let provider = stored_provider(
-        log.get_setting(PROVIDER_SETTING)
-            .map_err(store_err)?
-            .as_deref(),
-    );
-    let adaptive =
-        stored_adaptive(log.get_setting("adaptive").map_err(store_err)?.as_deref());
-    let web_research =
-        stored_web_research(log.get_setting("web_research").map_err(store_err)?.as_deref());
-    let mut providers = Vec::new();
-    for candidate in AiProvider::ALL {
-        providers.push(provider_settings_from_log(log, candidate)?);
-    }
-    let current = providers
-        .iter()
-        .find(|entry| entry.provider == provider.id())
-        .cloned()
-        .ok_or_else(|| "No pude leer los ajustes guardados.".to_string())?;
-    Ok(SettingsDto {
-        goal_kcal,
-        provider: current.provider.clone(),
-        has_api_key: current.has_api_key,
-        model: current.model.clone(),
-        models: current.models.clone(),
-        model_notice: current.model_notice.clone(),
-        adaptive,
-        web_research,
-        web_research_supported: provider.capabilities().web_research,
-        providers,
+        // Vault access happens with the database lock released.
+        dto.has_api_key = key_state(state.vault.as_ref(), key_name) == KeyState::Present;
+        persist_widget_summary(&state.data_dir, widget_summary);
+        Ok(dto)
     })
+    .await
+    .map_err(|err| format!("No pude cargar el día: {err}"))?
 }
 
 fn save_settings_into_log(
@@ -477,7 +623,6 @@ fn save_settings_into_log(
     let provider = AiProvider::parse(&payload.provider)
         .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
     let model = validate_settings(payload.goal_kcal, &payload.model)?;
-    let api_key = payload.api_key.trim().to_string();
     let profile = log.load_profile().ok().flatten();
     if should_store_manual_goal(profile.as_ref())
         && let Some(goal_kcal) = payload.goal_kcal
@@ -493,10 +638,6 @@ fn save_settings_into_log(
             log.record_goal(&today, goal_kcal).map_err(store_err)?;
         }
     }
-    if !api_key.is_empty() {
-        log.set_setting(provider_key_setting(provider), &api_key)
-            .map_err(store_err)?;
-    }
     log.set_setting(PROVIDER_SETTING, provider.id())
         .map_err(store_err)?;
     log.set_setting(provider_model_setting(provider), &model)
@@ -511,21 +652,64 @@ fn save_settings_into_log(
     Ok(())
 }
 
-#[tauri::command]
-fn load_settings(state: State<'_, AppState>) -> Result<SettingsDto, String> {
-    let mut log = state.log.lock().map_err(|_| lock_err())?;
-    settings_dto_from_log(&mut log)
+fn save_settings_with_vault(
+    log: &Mutex<MealLog>,
+    vault: &dyn SecretVault,
+    payload: &SaveSettingsPayload,
+) -> Result<(), String> {
+    let provider = AiProvider::parse(&payload.provider)
+        .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
+    // Validate before touching the vault so a bad payload cannot store a key.
+    validate_settings(payload.goal_kcal, &payload.model)?;
+    let api_key = payload.api_key.trim().to_string();
+    if !api_key.is_empty() {
+        vault
+            .set(provider_key_setting(provider), &api_key)
+            .map_err(|_| VAULT_SAVE_MESSAGE.to_string())?;
+    }
+    let removed_legacy = {
+        let mut guard = log.lock().map_err(|_| lock_err())?;
+        save_settings_into_log(&mut guard, payload)?;
+        if api_key.is_empty() {
+            0
+        } else {
+            delete_secret_setting(&mut guard, provider_key_setting(provider))
+                .map_err(store_err)?
+        }
+    };
+    if removed_legacy > 0 {
+        let _ = secrets::scrub_if_clean(log);
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, payload: SaveSettingsPayload) -> Result<(), String> {
-    let widget_summary = {
-        let mut log = state.log.lock().map_err(|_| lock_err())?;
-        save_settings_into_log(&mut log, &payload)?;
-        today_widget_summary(&log)
-    };
-    persist_widget_summary(&state.data_dir, widget_summary);
-    Ok(())
+async fn load_settings(app: tauri::AppHandle) -> Result<SettingsDto, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        settings_dto_with_vault(&state.log, state.vault.as_ref())
+    })
+    .await
+    .map_err(|err| format!("No pude leer los ajustes guardados: {err}"))?
+}
+
+#[tauri::command]
+async fn save_settings(
+    app: tauri::AppHandle,
+    payload: SaveSettingsPayload,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        save_settings_with_vault(&state.log, state.vault.as_ref(), &payload)?;
+        let widget_summary = {
+            let log = state.log.lock().map_err(|_| lock_err())?;
+            today_widget_summary(&log)
+        };
+        persist_widget_summary(&state.data_dir, widget_summary);
+        Ok(())
+    })
+    .await
+    .map_err(|err| format!("No pude guardar los ajustes: {err}"))?
 }
 
 #[derive(Deserialize)]
@@ -533,45 +717,72 @@ struct DeleteAiKeyPayload {
     provider: String,
 }
 
-fn delete_provider_key(log: &mut MealLog, provider: AiProvider) -> Result<(), String> {
-    log.set_setting(provider_key_setting(provider), "")
-        .map_err(store_err)
-}
-
-#[tauri::command]
-fn delete_ai_key(state: State<'_, AppState>, payload: DeleteAiKeyPayload) -> Result<(), String> {
-    let provider = AiProvider::parse(&payload.provider)
-        .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
+fn delete_provider_key(
+    log: &Mutex<MealLog>,
+    vault: &dyn SecretVault,
+    provider: AiProvider,
+) -> Result<(), String> {
+    let name = provider_key_setting(provider);
+    // Erase any legacy plaintext row first: if the vault delete then fails, the
+    // key was not deleted (the user sees an error) and can never be resurrected
+    // by the next migration from a leftover plaintext row.
     {
-        let mut log = state.log.lock().map_err(|_| lock_err())?;
-        delete_provider_key(&mut log, provider)?;
+        let mut guard = log.lock().map_err(|_| lock_err())?;
+        delete_secret_setting(&mut guard, name).map_err(store_err)?;
     }
+    vault
+        .delete(name)
+        .map_err(|_| VAULT_DELETE_MESSAGE.to_string())?;
+    let _ = secrets::scrub_if_clean(log);
     Ok(())
 }
 
 #[tauri::command]
+async fn delete_ai_key(
+    app: tauri::AppHandle,
+    payload: DeleteAiKeyPayload,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let provider = AiProvider::parse(&payload.provider)
+            .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
+        delete_provider_key(&state.log, state.vault.as_ref(), provider)
+    })
+    .await
+    .map_err(|err| format!("No pude borrar la clave: {err}"))?
+}
+
+#[tauri::command]
 async fn refresh_ai_models(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     payload: RefreshModelsPayload,
 ) -> Result<ModelListDto, String> {
     let provider = AiProvider::parse(&payload.provider)
         .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
-    let stored_key = {
-        let log = state.log.lock().map_err(|_| lock_err())?;
-        log.get_setting(provider_key_setting(provider))
-            .map_err(store_err)?
-    };
-    let key = if payload.api_key.trim().is_empty() {
-        stored_key.unwrap_or_default().trim().to_string()
+    let payload_key = payload.api_key.trim().to_string();
+    let key = if payload_key.is_empty() {
+        let app_state = app.clone();
+        tokio::task::spawn_blocking(move || {
+            let state = app_state.state::<AppState>();
+            fetch_key(state.vault.as_ref(), provider_key_setting(provider))
+        })
+        .await
+        .map_err(|err| format!("No pude leer la clave guardada: {err}"))?
+        .map_err(|err| key_error_message(provider, err))?
     } else {
-        payload.api_key.trim().to_string()
+        SecretKey::new(payload_key)
     };
-    if !is_configured_key(Some(&key)) {
+    if !key.is_configured() {
         return Err(missing_provider_key_message(provider));
     }
-    let client = build_recognizer(provider, key.clone(), provider.default_model(), false);
+    let client = build_recognizer(
+        provider,
+        key.as_str().to_owned(),
+        provider.default_model(),
+        false,
+    );
     let models = client
-        .list_models(&key)
+        .list_models(key.as_str())
         .await
         .map_err(|err| map_recognize_error(err).message)?;
     if models.is_empty() {
@@ -579,19 +790,24 @@ async fn refresh_ai_models(
             "El proveedor no devolvió modelos compatibles con visión y texto.".to_string(),
         );
     }
-    let mut log = state.log.lock().map_err(|_| lock_err())?;
-    log.set_setting(provider_models_setting(provider), &serialize_models(&models))
-        .map_err(store_err)?;
-    let saved = log
-        .get_setting(provider_model_setting(provider))
-        .map_err(store_err)?;
-    let (model, notice) = resolve_saved_model(provider, saved.as_deref(), &models, true);
-    Ok(ModelListDto {
-        provider: provider.id().to_string(),
-        models: models.into_iter().map(ModelOptionDto::from).collect(),
-        model,
-        model_notice: notice,
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut log = state.log.lock().map_err(|_| lock_err())?;
+        log.set_setting(provider_models_setting(provider), &serialize_models(&models))
+            .map_err(store_err)?;
+        let saved = log
+            .get_setting(provider_model_setting(provider))
+            .map_err(store_err)?;
+        let (model, notice) = resolve_saved_model(provider, saved.as_deref(), &models, true);
+        Ok(ModelListDto {
+            provider: provider.id().to_string(),
+            models: models.into_iter().map(ModelOptionDto::from).collect(),
+            model,
+            model_notice: notice,
+        })
     })
+    .await
+    .map_err(|err| format!("No pude guardar los modelos: {err}"))?
 }
 
 fn overview_after_write(
@@ -712,75 +928,85 @@ fn save_measurement(
 }
 
 #[tauri::command]
-fn load_routine(
-    state: State<'_, AppState>,
+async fn load_routine(
+    app: tauri::AppHandle,
     payload: LoadRoutinePayload,
 ) -> Result<RoutineStateDto, String> {
     if !is_valid_date(&payload.date) {
         return Err("Fecha inválida.".into());
     }
-    let log = state.log.lock().map_err(|_| lock_err())?;
-    let routine_result = log.load_routine();
-    let provider = stored_provider(
-        log.get_setting(PROVIDER_SETTING)
-            .map_err(store_err)?
-            .as_deref(),
-    );
-    let api_key = log
-        .get_setting(provider_key_setting(provider))
-        .map_err(store_err)?;
-    let profile = log.load_profile().ok().flatten();
-    let measurements = log.list_measurements().map_err(store_err)?;
-    build_routine_state(
-        &payload.date,
-        routine_result,
-        api_key.as_deref(),
-        profile,
-        measurements,
-    )
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (routine_result, provider, profile, measurements) = {
+            let log = state.log.lock().map_err(|_| lock_err())?;
+            let routine_result = log.load_routine();
+            let provider = stored_provider(
+                log.get_setting(PROVIDER_SETTING)
+                    .map_err(store_err)?
+                    .as_deref(),
+            );
+            let profile = log.load_profile().ok().flatten();
+            let measurements = log.list_measurements().map_err(store_err)?;
+            (routine_result, provider, profile, measurements)
+        };
+        let present = key_state(state.vault.as_ref(), provider_key_setting(provider))
+            == KeyState::Present;
+        build_routine_state(
+            &payload.date,
+            routine_result,
+            if present { Some("present") } else { None },
+            profile,
+            measurements,
+        )
+    })
+    .await
+    .map_err(|err| format!("No pude cargar la rutina: {err}"))?
 }
 
 #[tauri::command]
 async fn generate_routine(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     payload: GenerateRoutinePayload,
 ) -> Result<RoutineRecordDto, AnalyzeError> {
-    let generation = {
-        let log = state
-            .log
-            .lock()
-            .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-        let provider = stored_provider(
-            log.get_setting(PROVIDER_SETTING)
-                .map_err(|err| AnalyzeError::new("store", store_err(err)))?
-                .as_deref(),
-        );
-        let api_key = log
-            .get_setting(provider_key_setting(provider))
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-        let model = log
-            .get_setting(provider_model_setting(provider))
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-        let profile = log.load_profile().ok().flatten();
-        let measurements = log
-            .list_measurements()
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-        let stored_models = log
-            .get_setting(provider_models_setting(provider))
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-        let (models, refreshed) =
-            provider_models_and_source(provider, stored_models.as_deref());
-        let (model, _) = resolve_saved_model(
-            provider,
-            model.as_deref(),
-            &models,
-            refreshed,
-        );
+    let generation = tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (provider, model, profile, measurements) = {
+            let log = state
+                .log
+                .lock()
+                .map_err(|_| AnalyzeError::new("store", lock_err()))?;
+            let provider = stored_provider(
+                log.get_setting(PROVIDER_SETTING)
+                    .map_err(|err| AnalyzeError::new("store", store_err(err)))?
+                    .as_deref(),
+            );
+            let stored_model = log
+                .get_setting(provider_model_setting(provider))
+                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+            let profile = log.load_profile().ok().flatten();
+            let measurements = log
+                .list_measurements()
+                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+            let stored_models = log
+                .get_setting(provider_models_setting(provider))
+                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+            let (models, refreshed) =
+                provider_models_and_source(provider, stored_models.as_deref());
+            let (model, _) = resolve_saved_model(
+                provider,
+                stored_model.as_deref(),
+                &models,
+                refreshed,
+            );
+            (provider, model, profile, measurements)
+        };
+        let key = fetch_key(state.vault.as_ref(), provider_key_setting(provider))
+            .map_err(|err| fetch_key_analyze_error(provider, err))?;
         let generation = build_routine_generation(
             &payload.today,
             profile,
             measurements,
-            api_key.as_deref(),
+            Some(key.as_str()),
             Some(&model),
             &payload.preferences,
         )
@@ -791,8 +1017,10 @@ async fn generate_routine(
                 err
             }
         })?;
-        (provider, generation)
-    };
+        Ok::<_, AnalyzeError>((provider, generation))
+    })
+    .await
+    .map_err(|err| AnalyzeError::new("store", format!("No pude preparar la rutina: {err}")))??;
     let (provider, backend::RoutineGeneration {
         request,
         api_key,
@@ -800,7 +1028,7 @@ async fn generate_routine(
     }) = generation;
     let preferences = request.preferences.clone();
     let today = request.today.clone();
-    let recognizer = build_recognizer(provider, api_key, model, false);
+    let recognizer = build_recognizer(provider, api_key.as_str().to_owned(), model, false);
     let routine = recognizer
         .generate_routine(&request)
         .await
@@ -835,68 +1063,76 @@ fn save_routine(
 
 #[tauri::command]
 async fn resolve_routine_references(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<RoutineRecordDto, AnalyzeError> {
-    let (record, provider, api_key, model) = {
-        let log = state
+    let app_state = app.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let state = app_state.state::<AppState>();
+        let (record, provider, model) = {
+            let log = state
+                .log
+                .lock()
+                .map_err(|_| AnalyzeError::new("store", lock_err()))?;
+            let record = match log.load_routine() {
+                Ok(record) => record,
+                Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
+                | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
+                Err(err) => return Err(AnalyzeError::new("store", store_err(err))),
+            };
+            let provider = stored_provider(
+                log.get_setting(PROVIDER_SETTING)
+                    .map_err(|err| AnalyzeError::new("store", store_err(err)))?
+                    .as_deref(),
+            );
+            let saved_model = log
+                .get_setting(provider_model_setting(provider))
+                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+            let stored_models = log
+                .get_setting(provider_models_setting(provider))
+                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+            let (models, refreshed) =
+                provider_models_and_source(provider, stored_models.as_deref());
+            let (model, _) = resolve_saved_model(
+                provider,
+                saved_model.as_deref(),
+                &models,
+                refreshed,
+            );
+            (record, provider, model)
+        };
+        let Some(record) = record else {
+            return Err(AnalyzeError::new(
+                "validation",
+                backend::ROUTINE_MISSING_MESSAGE,
+            ));
+        };
+        let names = missing_reference_names(&record);
+        if names.is_empty() {
+            return Ok((Some(RoutineRecordDto::from(record)), None));
+        }
+        let key = fetch_key(state.vault.as_ref(), provider_key_setting(provider))
+            .map_err(|err| fetch_key_analyze_error(provider, err))?;
+        Ok((None, Some((provider, key, model, names))))
+    })
+    .await
+    .map_err(|err| AnalyzeError::new("store", format!("No pude preparar la rutina: {err}")))??;
+    if let Some(done) = prepared.0 {
+        return Ok(done);
+    }
+    let (provider, key, model, names) = prepared.1.expect("prepared reference request");
+    let recognizer = build_recognizer(provider, key.as_str().to_owned(), model, false);
+    let resolution = recognizer.resolve_exercise_references(&names).await;
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut log = state
             .log
             .lock()
             .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-        let record = match log.load_routine() {
-            Ok(record) => record,
-            Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
-            | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
-            Err(err) => return Err(AnalyzeError::new("store", store_err(err))),
-        };
-        let provider = stored_provider(
-            log.get_setting(PROVIDER_SETTING)
-                .map_err(|err| AnalyzeError::new("store", store_err(err)))?
-                .as_deref(),
-        );
-        let api_key = log
-            .get_setting(provider_key_setting(provider))
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-        let saved_model = log
-            .get_setting(provider_model_setting(provider))
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-        let stored_models = log
-            .get_setting(provider_models_setting(provider))
-            .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-        let (models, refreshed) =
-            provider_models_and_source(provider, stored_models.as_deref());
-        let (model, _) = resolve_saved_model(
-            provider,
-            saved_model.as_deref(),
-            &models,
-            refreshed,
-        );
-        (record, provider, api_key, model)
-    };
-    let Some(record) = record else {
-        return Err(AnalyzeError::new(
-            "validation",
-            backend::ROUTINE_MISSING_MESSAGE,
-        ));
-    };
-    let names = missing_reference_names(&record);
-    if names.is_empty() {
-        return Ok(RoutineRecordDto::from(record));
-    }
-    if !is_configured_key(api_key.as_deref()) {
-        return Err(AnalyzeError::new(
-            "missingKey",
-            missing_provider_key_message(provider),
-        ));
-    }
-    let api_key = api_key.map(|key| key.trim().to_owned()).unwrap_or_default();
-    let recognizer = build_recognizer(provider, api_key, model, false);
-    let resolution = recognizer.resolve_exercise_references(&names).await;
-    let mut log = state
-        .log
-        .lock()
-        .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-    let (updated, _changed) = apply_and_save_resolution(&mut log, resolution)?;
-    Ok(RoutineRecordDto::from(updated))
+        let (updated, _changed) = apply_and_save_resolution(&mut log, resolution)?;
+        Ok::<_, AnalyzeError>(RoutineRecordDto::from(updated))
+    })
+    .await
+    .map_err(|err| AnalyzeError::new("store", format!("No pude guardar la rutina: {err}"))) ?
 }
 
 #[tauri::command]
@@ -1071,14 +1307,14 @@ fn decode_barcode_image(payload: AnalyzePayload) -> Result<String, AnalyzeError>
 
 #[tauri::command]
 async fn read_nutrition_label(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     payload: AnalyzePayload,
 ) -> Result<LabelReading, AnalyzeError> {
     let (image, mime) = parse_image_data_url(&payload.data_url)?;
-    let settings = recognizer_settings(&state)?;
+    let settings = recognizer_settings_async(&app).await?;
     let recognizer = build_recognizer(
         settings.provider,
-        settings.api_key,
+        settings.api_key.as_str().to_owned(),
         settings.model,
         false,
     );
@@ -1139,26 +1375,34 @@ fn save_exercise_log(
     .map_err(exercise_log_err)
 }
 
-fn recognizer_settings(state: &AppState) -> Result<RecognizerSettings, AnalyzeError> {
-    let log = state
-        .log
-        .lock()
-        .map_err(|_| AnalyzeError::new("api", "No pude leer los ajustes guardados."))?;
-    let provider = stored_provider(
-        log.get_setting(PROVIDER_SETTING)
-            .map_err(|e| AnalyzeError::new("api", e.to_string()))?
-            .as_deref(),
-    );
-    let key = log
-        .get_setting(provider_key_setting(provider))
-        .map_err(|e| AnalyzeError::new("api", e.to_string()))?
-        .unwrap_or_default();
-    let saved_model = log
-        .get_setting(provider_model_setting(provider))
-        .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
-    let stored_models = log
-        .get_setting(provider_models_setting(provider))
-        .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
+fn recognizer_settings_with(
+    log: &Mutex<MealLog>,
+    vault: &dyn SecretVault,
+) -> Result<RecognizerSettings, AnalyzeError> {
+    let (provider, saved_model, stored_models, web_research) = {
+        let log = log
+            .lock()
+            .map_err(|_| AnalyzeError::new("api", "No pude leer los ajustes guardados."))?;
+        let provider = stored_provider(
+            log.get_setting(PROVIDER_SETTING)
+                .map_err(|e| AnalyzeError::new("api", e.to_string()))?
+                .as_deref(),
+        );
+        let saved_model = log
+            .get_setting(provider_model_setting(provider))
+            .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
+        let stored_models = log
+            .get_setting(provider_models_setting(provider))
+            .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
+        let web_research = stored_web_research(
+            log.get_setting("web_research")
+                .map_err(|e| AnalyzeError::new("api", e.to_string()))?
+                .as_deref(),
+        );
+        (provider, saved_model, stored_models, web_research)
+    };
+    let key = fetch_key(vault, provider_key_setting(provider))
+        .map_err(|err| fetch_key_analyze_error(provider, err))?;
     let (models, refreshed) = provider_models_and_source(provider, stored_models.as_deref());
     let (model, _) = resolve_saved_model(
         provider,
@@ -1166,17 +1410,6 @@ fn recognizer_settings(state: &AppState) -> Result<RecognizerSettings, AnalyzeEr
         &models,
         refreshed,
     );
-    let web_research = stored_web_research(
-        log.get_setting("web_research")
-            .map_err(|e| AnalyzeError::new("api", e.to_string()))?
-            .as_deref(),
-    );
-    if !is_configured_key(Some(&key)) {
-        return Err(AnalyzeError::new(
-            "missingKey",
-            missing_provider_key_message(provider),
-        ));
-    }
     Ok(RecognizerSettings {
         provider,
         api_key: key,
@@ -1185,16 +1418,33 @@ fn recognizer_settings(state: &AppState) -> Result<RecognizerSettings, AnalyzeEr
     })
 }
 
+async fn recognizer_settings_async(
+    app: &tauri::AppHandle,
+) -> Result<RecognizerSettings, AnalyzeError> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        recognizer_settings_with(&state.log, state.vault.as_ref())
+    })
+    .await
+    .map_err(|err| {
+        AnalyzeError::new(
+            "api",
+            format!("No pude leer los ajustes guardados: {err}"),
+        )
+    })?
+}
+
 #[tauri::command]
 async fn analyze_photo(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     payload: AnalyzePayload,
 ) -> Result<Vec<FoodItem>, AnalyzeError> {
     let (image, mime) = parse_image_data_url(&payload.data_url)?;
-    let settings = recognizer_settings(&state)?;
+    let settings = recognizer_settings_async(&app).await?;
     let recognizer = build_recognizer(
         settings.provider,
-        settings.api_key,
+        settings.api_key.as_str().to_owned(),
         settings.model,
         settings.web_research,
     );
@@ -1210,14 +1460,14 @@ async fn analyze_photo(
 
 #[tauri::command]
 async fn recognize_machines(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     payload: RecognizeMachinesPayload,
 ) -> Result<Vec<String>, AnalyzeError> {
     let images = parse_machine_images(&payload.images)?;
-    let settings = recognizer_settings(&state)?;
+    let settings = recognizer_settings_async(&app).await?;
     let recognizer = build_recognizer(
         settings.provider,
-        settings.api_key,
+        settings.api_key.as_str().to_owned(),
         settings.model,
         settings.web_research,
     );
@@ -1233,14 +1483,14 @@ async fn recognize_machines(
 
 #[tauri::command]
 async fn analyze_text(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     payload: AnalyzeTextPayload,
 ) -> Result<Vec<FoodItem>, AnalyzeError> {
     let description = normalize_text_description(&payload.description)?;
-    let settings = recognizer_settings(&state)?;
+    let settings = recognizer_settings_async(&app).await?;
     let recognizer = build_recognizer(
         settings.provider,
-        settings.api_key,
+        settings.api_key.as_str().to_owned(),
         settings.model,
         settings.web_research,
     );
@@ -1838,20 +2088,48 @@ pub fn run() {
         .plugin(photo::init())
         .plugin(widget_plugin::init())
         .plugin(stt::init())
+        .plugin(vault_plugin::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let photos_dir = dir.join("photos");
             std::fs::create_dir_all(&photos_dir)?;
-            let log = MealLog::open(dir.join("soma.db"))?;
-            if let Err(err) = backup::recover_photos(&log, &photos_dir) {
-                eprintln!("No pude recuperar las fotos pendientes: {err}");
+            let log = Mutex::new(MealLog::open(dir.join("soma.db"))?);
+            let vault: Arc<dyn SecretVault> = {
+                #[cfg(target_os = "android")]
+                {
+                    if let Some(handle) = app.try_state::<vault_plugin::VaultHandle>() {
+                        Arc::new(secrets::AndroidVault::new(handle.0.clone()))
+                    } else {
+                        Arc::new(secrets::UnavailableVault)
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    Arc::new(secrets::UnavailableVault)
+                }
+            };
+            let migration = secrets::migrate_startup(&log, vault.as_ref());
+            if migration.failed > 0 || migration.scrub_pending {
+                eprintln!(
+                    "Aviso: quedaron claves pendientes de migrar o limpiar (fallidas: {}, limpieza pendiente: {}).",
+                    migration.failed, migration.scrub_pending
+                );
+            }
+            {
+                let guard = log
+                    .lock()
+                    .map_err(|_| std::io::Error::other("estado local bloqueado"))?;
+                if let Err(err) = backup::recover_photos(&guard, &photos_dir) {
+                    eprintln!("No pude recuperar las fotos pendientes: {err}");
+                }
             }
             document::cleanup_stale_files(&app.handle().clone());
             app.manage(AppState {
-                log: Mutex::new(log),
+                log,
                 photos_dir,
                 data_dir: dir.clone(),
+                vault,
             });
             Ok(())
         })
@@ -1915,6 +2193,7 @@ pub fn run() {
 #[cfg(test)]
 mod s31_settings_tests {
     use super::*;
+    use secrets::{InMemoryVault, VaultFaults};
     use std::path::PathBuf;
 
     struct TempDb {
@@ -1931,14 +2210,18 @@ mod s31_settings_tests {
                     .map(|d| d.as_nanos())
                     .unwrap_or(0)
             ));
-            let _ = std::fs::remove_file(&path);
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+            }
             Self { path }
         }
     }
 
     impl Drop for TempDb {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
+            }
         }
     }
 
@@ -1949,13 +2232,30 @@ mod s31_settings_tests {
     #[test]
     fn legacy_gemini_settings_migrate_without_leaking_keys() {
         let db = TempDb::new("legacy");
-        let mut log = open_log(&db);
-        log.set_setting("api_key", "AIza-legacy-secret-key-1234567890").unwrap();
-        log.set_setting("model", "gemini-3.8-flash").unwrap();
-        log.set_setting("adaptive", "false").unwrap();
-        log.set_setting("web_research", "false").unwrap();
+        let log = Mutex::new(open_log(&db));
+        {
+            let mut guard = log.lock().unwrap();
+            guard
+                .set_setting("api_key", "AIza-legacy-secret-key-1234567890")
+                .unwrap();
+            guard.set_setting("model", "gemini-3.8-flash").unwrap();
+            guard.set_setting("adaptive", "false").unwrap();
+            guard.set_setting("web_research", "false").unwrap();
+        }
+        let vault = InMemoryVault::new();
+        let report = secrets::migrate_startup(&log, &vault);
+        assert_eq!(report.migrated, 1);
+        assert!(report.scrub_ok);
+        assert_eq!(
+            vault.get("api_key").unwrap().as_str(),
+            "AIza-legacy-secret-key-1234567890"
+        );
+        {
+            let guard = log.lock().unwrap();
+            assert_eq!(guard.get_setting("api_key").unwrap(), None);
+        }
 
-        let dto = settings_dto_from_log(&mut log).unwrap();
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(dto.provider, "gemini");
         assert!(dto.has_api_key);
         assert_eq!(dto.model, "gemini-3.5-flash-lite");
@@ -1984,39 +2284,44 @@ mod s31_settings_tests {
         assert!(!serialized.contains("AIza-"));
         assert!(!serialized.contains("\"api_key\""));
         assert!(serialized.contains("\"has_api_key\""));
-        // Loading settings must not persist a fallback or touch the saved values.
+        let guard = log.lock().unwrap();
         assert_eq!(
-            log.get_setting("model").unwrap().as_deref(),
+            guard.get_setting("model").unwrap().as_deref(),
             Some("gemini-3.8-flash")
         );
-        assert_eq!(
-            log.get_setting("api_key").unwrap().as_deref(),
-            Some("AIza-legacy-secret-key-1234567890")
-        );
+        assert_eq!(guard.get_setting("api_key").unwrap(), None);
     }
 
     #[test]
     fn legacy_free_text_gemini_model_and_key_survive_loading_settings() {
         let db = TempDb::new("freetext");
-        let mut log = open_log(&db);
-        log.set_setting("api_key", "AIza-legacy-key-1234567890abcdef").unwrap();
-        log.set_setting("model", "gemini-2.5-pro").unwrap();
-
-        let dto = settings_dto_from_log(&mut log).unwrap();
+        let log = Mutex::new(open_log(&db));
+        {
+            let mut guard = log.lock().unwrap();
+            guard
+                .set_setting("api_key", "AIza-legacy-key-1234567890abcdef")
+                .unwrap();
+            guard.set_setting("model", "gemini-2.5-pro").unwrap();
+        }
+        let vault = InMemoryVault::new();
+        secrets::migrate_startup(&log, &vault);
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(dto.provider, "gemini");
         assert!(dto.has_api_key);
         assert_eq!(dto.model, "gemini-2.5-pro");
         assert!(dto.model_notice.is_none());
-        // Not in bundled list, so the UI must show it as an extra option; the saved row is untouched.
         let gemini = dto.providers.iter().find(|p| p.provider == "gemini").unwrap();
         assert!(gemini.models.iter().all(|m| m.id != "gemini-2.5-pro"));
+        let guard = log.lock().unwrap();
         assert_eq!(
-            log.get_setting("model").unwrap().as_deref(),
+            guard.get_setting("model").unwrap().as_deref(),
             Some("gemini-2.5-pro")
         );
+        assert_eq!(guard.get_setting("api_key").unwrap(), None);
+        drop(guard);
         assert_eq!(
-            log.get_setting("api_key").unwrap().as_deref(),
-            Some("AIza-legacy-key-1234567890abcdef")
+            vault.get("api_key").unwrap().as_str(),
+            "AIza-legacy-key-1234567890abcdef"
         );
         let serialized = serde_json::to_string(&dto).unwrap();
         assert!(!serialized.contains("AIza-legacy-key"));
@@ -2025,7 +2330,8 @@ mod s31_settings_tests {
     #[test]
     fn switching_provider_preserves_every_providers_key_and_model() {
         let db = TempDb::new("switch");
-        let mut log = open_log(&db);
+        let log = Mutex::new(open_log(&db));
+        let vault = InMemoryVault::new();
         let payload = |provider: &str, key: &str, model: &str| SaveSettingsPayload {
             goal_kcal: None,
             provider: provider.into(),
@@ -2034,24 +2340,26 @@ mod s31_settings_tests {
             adaptive: true,
             web_research: true,
         };
-        save_settings_into_log(
-            &mut log,
+        save_settings_with_vault(
+            &log,
+            &vault,
             &payload("gemini", "AIza-gemini-key-1234567890abcdef", "gemini-3.5-flash"),
         )
         .unwrap();
-        save_settings_into_log(
-            &mut log,
+        save_settings_with_vault(
+            &log,
+            &vault,
             &payload("openai", "sk-proj-openai-key-1234567890abcdef", "gpt-6.1-terra"),
         )
         .unwrap();
-        save_settings_into_log(
-            &mut log,
+        save_settings_with_vault(
+            &log,
+            &vault,
             &payload("anthropic", "sk-ant-anthropic-key-1234567890abcdef", "claude-haiku-5-5"),
         )
         .unwrap();
-        // Saving the current provider with a blank key keeps the stored key.
-        save_settings_into_log(&mut log, &payload("openai", "", "gpt-6-luna")).unwrap();
-        let dto = settings_dto_from_log(&mut log).unwrap();
+        save_settings_with_vault(&log, &vault, &payload("openai", "", "gpt-6-luna")).unwrap();
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(dto.provider, "openai");
         assert!(dto.has_api_key);
         assert_eq!(dto.model, "gpt-6-luna");
@@ -2065,25 +2373,27 @@ mod s31_settings_tests {
             assert!(entry.has_api_key, "{provider}");
             assert_eq!(entry.model, model);
         }
+        // Keys live in the vault, never in the SQLite settings table.
+        {
+            let guard = log.lock().unwrap();
+            for key in ["api_key", "api_key_openai", "api_key_anthropic"] {
+                assert_eq!(guard.get_setting(key).unwrap(), None);
+            }
+        }
         assert_eq!(
-            log.get_setting("api_key").unwrap().as_deref(),
-            Some("AIza-gemini-key-1234567890abcdef")
+            vault.get("api_key").unwrap().as_str(),
+            "AIza-gemini-key-1234567890abcdef"
         );
         assert_eq!(
-            log.get_setting("api_key_openai").unwrap().as_deref(),
-            Some("sk-proj-openai-key-1234567890abcdef")
+            vault.get("api_key_openai").unwrap().as_str(),
+            "sk-proj-openai-key-1234567890abcdef"
         );
         assert_eq!(
-            log.get_setting("api_key_anthropic").unwrap().as_deref(),
-            Some("sk-ant-anthropic-key-1234567890abcdef")
+            vault.get("api_key_anthropic").unwrap().as_str(),
+            "sk-ant-anthropic-key-1234567890abcdef"
         );
-        // Switching back to Gemini keeps the Gemini key and OpenAI key.
-        save_settings_into_log(
-            &mut log,
-            &payload("gemini", "", "gemini-3.1-pro"),
-        )
-        .unwrap();
-        let dto = settings_dto_from_log(&mut log).unwrap();
+        save_settings_with_vault(&log, &vault, &payload("gemini", "", "gemini-3.1-pro")).unwrap();
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(dto.provider, "gemini");
         assert!(dto.has_api_key);
         assert_eq!(dto.model, "gemini-3.1-pro");
@@ -2103,7 +2413,8 @@ mod s31_settings_tests {
     #[test]
     fn refreshed_list_falls_back_with_notice_without_overwriting_until_save() {
         let db = TempDb::new("fallback");
-        let mut log = open_log(&db);
+        let log = Mutex::new(open_log(&db));
+        let vault = InMemoryVault::new();
         let invalid = SaveSettingsPayload {
             goal_kcal: None,
             provider: "otro".into(),
@@ -2112,8 +2423,12 @@ mod s31_settings_tests {
             adaptive: true,
             web_research: true,
         };
-        assert!(save_settings_into_log(&mut log, &invalid).is_err());
-        assert!(log.get_setting(PROVIDER_SETTING).unwrap().is_none());
+        assert!(save_settings_with_vault(&log, &vault, &invalid).is_err());
+        assert_eq!(vault.entry_count(), 0);
+        {
+            let guard = log.lock().unwrap();
+            assert!(guard.get_setting(PROVIDER_SETTING).unwrap().is_none());
+        }
 
         let refreshed = serde_json::to_string(&vec![
             calorias_core::recognition::AiModelOption {
@@ -2126,7 +2441,7 @@ mod s31_settings_tests {
             },
         ])
         .unwrap();
-        log.set_setting("models_openai", &refreshed).unwrap();
+        log.lock().unwrap().set_setting("models_openai", &refreshed).unwrap();
         let payload = SaveSettingsPayload {
             goal_kcal: None,
             provider: "openai".into(),
@@ -2135,19 +2450,18 @@ mod s31_settings_tests {
             adaptive: true,
             web_research: true,
         };
-        save_settings_into_log(&mut log, &payload).unwrap();
-        let dto = settings_dto_from_log(&mut log).unwrap();
+        save_settings_with_vault(&log, &vault, &payload).unwrap();
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(dto.model, "gpt-6-luna");
         assert_eq!(
             dto.model_notice.as_deref(),
             Some(backend::MODEL_FALLBACK_NOTICE)
         );
-        // The original saved model is not overwritten on read, so the notice stays.
         assert_eq!(
-            log.get_setting("model_openai").unwrap().as_deref(),
+            log.lock().unwrap().get_setting("model_openai").unwrap().as_deref(),
             Some("gpt-6.2-sol")
         );
-        let again = settings_dto_from_log(&mut log).unwrap();
+        let again = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(again.model, "gpt-6-luna");
         assert_eq!(
             again.model_notice.as_deref(),
@@ -2156,7 +2470,6 @@ mod s31_settings_tests {
         let serialized = serde_json::to_string(&again).unwrap();
         assert!(!serialized.contains("sk-openai-secret"));
 
-        // Persist only when the user saves the chosen fallback.
         let saved = SaveSettingsPayload {
             goal_kcal: None,
             provider: "openai".into(),
@@ -2165,8 +2478,8 @@ mod s31_settings_tests {
             adaptive: true,
             web_research: true,
         };
-        save_settings_into_log(&mut log, &saved).unwrap();
-        let after_save = settings_dto_from_log(&mut log).unwrap();
+        save_settings_with_vault(&log, &vault, &saved).unwrap();
+        let after_save = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(after_save.model, "gpt-6-luna");
         assert!(after_save.model_notice.is_none());
     }
@@ -2174,7 +2487,8 @@ mod s31_settings_tests {
     #[test]
     fn deleting_one_provider_key_keeps_other_keys_and_serialized_settings_safe() {
         let db = TempDb::new("deletekey");
-        let mut log = open_log(&db);
+        let log = Mutex::new(open_log(&db));
+        let vault = InMemoryVault::new();
         let payload = |provider: &str, key: &str, model: &str| SaveSettingsPayload {
             goal_kcal: None,
             provider: provider.into(),
@@ -2183,24 +2497,27 @@ mod s31_settings_tests {
             adaptive: true,
             web_research: true,
         };
-        save_settings_into_log(
-            &mut log,
+        save_settings_with_vault(
+            &log,
+            &vault,
             &payload("gemini", "AIza-gemini-key-1234567890abcdef", "gemini-3.5-flash-lite"),
         )
         .unwrap();
-        save_settings_into_log(
-            &mut log,
+        save_settings_with_vault(
+            &log,
+            &vault,
             &payload("openai", "sk-proj-openai-key-1234567890abcdef", "gpt-6-luna"),
         )
         .unwrap();
-        save_settings_into_log(
-            &mut log,
+        save_settings_with_vault(
+            &log,
+            &vault,
             &payload("anthropic", "sk-ant-anthropic-key-1234567890abcdef", "claude-sonnet-5-5"),
         )
         .unwrap();
 
-        delete_provider_key(&mut log, AiProvider::OpenAi).unwrap();
-        let dto = settings_dto_from_log(&mut log).unwrap();
+        delete_provider_key(&log, &vault, AiProvider::OpenAi).unwrap();
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
         let key_state = |id: &str| {
             dto.providers
                 .iter()
@@ -2212,13 +2529,14 @@ mod s31_settings_tests {
         assert!(key_state("gemini"));
         assert!(key_state("anthropic"));
         assert_eq!(
-            log.get_setting("api_key").unwrap().as_deref(),
-            Some("AIza-gemini-key-1234567890abcdef")
+            vault.get("api_key").unwrap().as_str(),
+            "AIza-gemini-key-1234567890abcdef"
         );
         assert_eq!(
-            log.get_setting("api_key_anthropic").unwrap().as_deref(),
-            Some("sk-ant-anthropic-key-1234567890abcdef")
+            vault.get("api_key_anthropic").unwrap().as_str(),
+            "sk-ant-anthropic-key-1234567890abcdef"
         );
+        assert!(vault.get("api_key_openai").is_err());
         let serialized = serde_json::to_string(&dto).unwrap();
         assert!(!serialized.contains("AIza-gemini-key"));
         assert!(!serialized.contains("sk-ant-anthropic-key"));
@@ -2228,9 +2546,10 @@ mod s31_settings_tests {
     #[test]
     fn missing_provider_key_message_matches_provider() {
         let db = TempDb::new("missing");
-        let mut log = open_log(&db);
-        log.set_setting(PROVIDER_SETTING, "anthropic").unwrap();
-        let dto = settings_dto_from_log(&mut log).unwrap();
+        let log = Mutex::new(open_log(&db));
+        log.lock().unwrap().set_setting(PROVIDER_SETTING, "anthropic").unwrap();
+        let vault = InMemoryVault::new();
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
         assert_eq!(dto.provider, "anthropic");
         assert!(!dto.has_api_key);
         assert!(!dto.web_research_supported);
@@ -2239,8 +2558,61 @@ mod s31_settings_tests {
             "Falta tu clave de Anthropic."
         );
     }
-}
 
+    #[test]
+    fn host_build_refuses_to_persist_and_keeps_key_out_of_sqlite() {
+        let db = TempDb::new("hostrefuse");
+        let log = Mutex::new(open_log(&db));
+        let vault = secrets::UnavailableVault;
+        let payload = SaveSettingsPayload {
+            goal_kcal: None,
+            provider: "gemini".into(),
+            api_key: "AIza-host-secret-1234567890".into(),
+            model: "gemini-3.5-flash-lite".into(),
+            adaptive: true,
+            web_research: true,
+        };
+        let err = save_settings_with_vault(&log, &vault, &payload).unwrap_err();
+        assert!(!err.contains("AIza-host-secret"));
+        let guard = log.lock().unwrap();
+        assert_eq!(guard.get_setting("api_key").unwrap(), None);
+        assert_eq!(guard.get_setting(PROVIDER_SETTING).unwrap(), None);
+        drop(guard);
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
+        assert!(!dto.has_api_key);
+    }
+
+    #[test]
+    fn permanently_undecryptable_key_reports_false_and_exact_message_without_crashing() {
+        let db = TempDb::new("undecryptable");
+        let log = Mutex::new(open_log(&db));
+        let vault = InMemoryVault::new();
+        vault.set("api_key", "AIza-undecryptable-1234567890").unwrap();
+        vault.set_faults(VaultFaults {
+            permanent_on_get: true,
+            ..Default::default()
+        });
+        let dto = settings_dto_with_vault(&log, &vault).unwrap();
+        assert!(!dto.has_api_key);
+        assert_eq!(
+            dto.key_notice.as_deref(),
+            Some("No pude leer tu clave guardada. Escríbela de nuevo en Ajustes.")
+        );
+        assert_eq!(
+            dto.model_notice.as_deref(),
+            Some("No pude leer tu clave guardada. Escríbela de nuevo en Ajustes.")
+        );
+        let serialized = serde_json::to_string(&dto).unwrap();
+        assert!(!serialized.contains("AIza-undecryptable"));
+        // Using the key fails with the same message and never crashes.
+        let err = recognizer_settings_with(&log, &vault).unwrap_err();
+        assert_eq!(err.kind, "missingKey");
+        assert_eq!(
+            err.message,
+            "No pude leer tu clave guardada. Escríbela de nuevo en Ajustes."
+        );
+    }
+}
 
 #[cfg(test)]
 mod meal_photo_persistence_tests {

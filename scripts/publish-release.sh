@@ -154,6 +154,42 @@ cargo tauri android build "${BUILD_ARGS[@]}"
 
 [[ -f "$APK" ]] || { echo "APK not found: $APK" >&2; exit 1; }
 
+# S42: refuse to publish an APK that is debuggable, belongs to another package,
+# or was signed with any certificate other than the project keystore.
+EXPECTED_PACKAGE="com.soma.calorias.debug"
+EXPECTED_SIGNER_SHA256="cff82a043c40719762ac8eaa80dd516e35ef405a786d92d49a024478b1ce1286"
+BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+AAPT2="${BUILD_TOOLS_DIR:+$BUILD_TOOLS_DIR/aapt2}"
+APKSIGNER="${BUILD_TOOLS_DIR:+$BUILD_TOOLS_DIR/apksigner}"
+[[ -x "$AAPT2" ]] || AAPT2="$(command -v aapt2 || true)"
+[[ -x "$APKSIGNER" ]] || APKSIGNER="$(command -v apksigner || true)"
+[[ -x "$AAPT2" ]] || { echo "aapt2 not found; cannot verify APK before publishing." >&2; exit 1; }
+[[ -x "$APKSIGNER" ]] || { echo "apksigner not found; cannot verify APK before publishing." >&2; exit 1; }
+
+BADGING="$("$AAPT2" dump badging "$APK")"
+if grep -q "application-debuggable" <<<"$BADGING"; then
+  echo "Built APK is debuggable (application-debuggable); refusing to publish." >&2
+  exit 1
+fi
+PACKAGE_LINE="$(grep -m1 '^package: name=' <<<"$BADGING" || true)"
+if [[ "$PACKAGE_LINE" != "package: name='$EXPECTED_PACKAGE'"* ]]; then
+  echo "APK package mismatch; expected $EXPECTED_PACKAGE, found: ${PACKAGE_LINE:-<none>}" >&2
+  exit 1
+fi
+SIGNER_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
+SIGNER_SHAS="$(awk -F': ' '/certificate SHA-256 digest:/ {print tolower($2)}' <<<"$SIGNER_OUT")"
+if [[ -z "$SIGNER_SHAS" ]]; then
+  echo "Could not read the APK signing certificate; refusing to publish." >&2
+  exit 1
+fi
+if [[ "$SIGNER_SHAS" != "$EXPECTED_SIGNER_SHA256" ]]; then
+  echo "APK signing certificate mismatch; refusing to publish." >&2
+  echo "Expected: $EXPECTED_SIGNER_SHA256" >&2
+  echo "Found: $SIGNER_SHAS" >&2
+  exit 1
+fi
+echo "APK verified: package=$EXPECTED_PACKAGE, non-debuggable, signer=$EXPECTED_SIGNER_SHA256"
+
 # Installed apps reject updates over 512 MB; stop well before that limit.
 MAX_APK_BYTES=$((400 * 1024 * 1024))
 APK_BYTES="$(stat -c %s "$APK")"

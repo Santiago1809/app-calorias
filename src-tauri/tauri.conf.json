@@ -1,13 +1,19 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "sôma",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "identifier": "com.soma.calorias",
   "build": {
     "frontendDist": "../ui/dist",
     "devUrl": "http://localhost:1420",
-    "beforeDevCommand": { "script": "trunk serve --config ui/Trunk.toml", "cwd": ".." },
-    "beforeBuildCommand": { "script": "trunk build --release --config ui/Trunk.toml", "cwd": ".." }
+    "beforeDevCommand": {
+      "script": "trunk serve --config ui/Trunk.toml",
+      "cwd": ".."
+    },
+    "beforeBuildCommand": {
+      "script": "trunk build --release --config ui/Trunk.toml",
+      "cwd": ".."
+    }
   },
   "app": {
     "withGlobalTauri": true,
@@ -17,7 +23,9 @@
         "width": 360,
         "height": 800,
         "resizable": false,
-        "fullscreen": false
+        "fullscreen": false,
+        "devtools": false,
+        "useHttpsScheme": true
       }
     ],
     "security": {

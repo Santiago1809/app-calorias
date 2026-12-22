@@ -27,6 +27,8 @@ Target platform: Android 10+. Performance and APK/model sizes matter.
 
 Hexagonal-ish: `calorias-core` holds the domain and ports/adapters and is the only place with business rules; `src-tauri` exposes them as Tauri commands (single `payload` argument convention) plus Android plugins in Kotlin (installer, widget, speech, photo, documents); `ui` is a Leptos CSR SPA talking to commands through `bridge.rs`. The UI is a single-page app with its own history-API navigation stack. Persistence is SQLite with additive migrations; settings are key/value rows (`adaptive`, `web_research`, …).
 
+AI keys live only in the Android Keystore vault (`VaultPlugin.kt`, `src-tauri/src/secrets.rs`), never in SQLite; see `docs/ai-keys.md`. The published APK keeps the `.debug` package but must not be debuggable (`publish-release.sh` enforces it). An encrypted sync engine (`cloud_sync`, `supabase/`, `docs/cloud-sync.md`) exists in the core but no screen or command uses it yet.
+
 ## Decisions worth knowing
 
 - Rust everywhere possible; Tauri 2 + Leptos replaced Dioxus (Dioxus 0.7 could not pick photos on Android).

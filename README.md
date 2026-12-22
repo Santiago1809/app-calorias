@@ -94,7 +94,7 @@ Gemini, OpenAI o Anthropic, con el modelo elegido desde una lista que puedes act
 ## Privacidad
 
 - **Sin cuentas ni servidor propio.** Comidas, peso y rutinas viven en una base SQLite en tu teléfono. Puedes llevarte una copia a un archivo (exportar/importar) o compartirla; las copias nunca incluyen claves de IA.
-- **Tu clave de IA es tuya:** se escribe en la app y solo se usa para llamar al proveedor que elegiste.
+- **Tu clave de IA es tuya:** se guarda cifrada en tu teléfono con Android Keystore, no sale en copias de seguridad y solo se usa para llamar al proveedor que elegiste ([detalles](docs/ai-keys.md)).
 - **Qué sale del teléfono, y solo cuando lo pides:**
   - la foto o el texto de una comida, a tu proveedor de IA;
   - tu perfil, meta, medidas y preferencias, al mismo proveedor, si generas una rutina;

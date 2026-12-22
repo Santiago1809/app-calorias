@@ -31,6 +31,7 @@ soma-stt = { path = "../crates/soma-stt" }
 tar = { version = "0.4.46", default-features = false }
 tauri = { version = "2.13.1", features = [] }
 tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "macros"] }
+zeroize = { version = "1.8", features = ["derive"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "time"] }

@@ -14,3 +14,4 @@ pub mod product_image;
 pub mod recognition;
 pub mod routine;
 pub mod routine_log;
+pub mod secret_scrub;

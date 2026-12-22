@@ -177,7 +177,8 @@ if [[ "$PACKAGE_LINE" != "package: name='$EXPECTED_PACKAGE'"* ]]; then
   exit 1
 fi
 SIGNER_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
-SIGNER_SHAS="$(awk -F': ' '/certificate SHA-256 digest:/ {print tolower($2)}' <<<"$SIGNER_OUT")"
+# Lines look like "V2 Signer: certificate SHA-256 digest: <hex>", one per scheme.
+SIGNER_SHAS="$(awk '/certificate SHA-256 digest:/ {print tolower($NF)}' <<<"$SIGNER_OUT" | sort -u)"
 if [[ -z "$SIGNER_SHAS" ]]; then
   echo "Could not read the APK signing certificate; refusing to publish." >&2
   exit 1

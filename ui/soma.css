@@ -560,3 +560,14 @@ svg { display: block; }
 .machines-footer .btn { flex: 1 1 auto; min-width: 0; white-space: normal; }
 .machines-field .notice { margin: var(--s-3) 0 0; }
 .machine-status, .machine-notice { overflow-wrap: anywhere; }
+
+/* S40: varios alimentos en una sola comida */
+.review-add { padding: var(--s-4) var(--pad) 0; }
+.review-add .btn { width: 100%; white-space: normal; }
+.item > div { min-width: 0; }
+.item .name { overflow-wrap: anywhere; }
+.item .item-remove { grid-column: 1 / -1; justify-self: end; display: inline-flex; align-items: center; gap: var(--s-2); min-height: var(--tap); max-width: 100%; margin: calc(-1 * var(--s-2)) calc(-1 * var(--s-3)) calc(-1 * var(--s-3)) 0; padding: 0 var(--s-3); border: 0; background: transparent; color: var(--text-2); font-size: var(--t-sm); white-space: normal; }
+.item .item-remove svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.dialog { max-height: calc(100dvh - var(--s-4) - env(safe-area-inset-bottom)); overflow-y: auto; }
+.dialog-add .dialog-actions { gap: var(--s-2); margin-top: var(--s-4); }
+.dialog-add .btn { white-space: normal; }

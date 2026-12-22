@@ -21,10 +21,10 @@ use bridge::{
     RoutineStateDto, SaveItemPayload, SettingsDto, SttModelTestDto, TodayDto,
     UpdateCheckDto, WeightSeriesDto,
 };
-use dialog::{ConfirmDialog, ConfirmDialogCopy};
+use dialog::{AddFoodDialog, AddFoodDialogCopy, ConfirmDialog, ConfirmDialogCopy};
 use logic::{
     ConfirmReason, NavStack, NavState, PopDecision, RoutineGuard, RoutinePrefs, ScreenKind,
-    adaptive_basis_line, adjusted_note, breakdown_rows, can_start_back, chart_layout, confirm_can_open,
+    adaptive_basis_line, adjusted_note, append_draft_items, breakdown_rows, can_start_back, chart_layout, choose_meal_photo, confirm_can_open, first_photo,
     confirm_copy as confirm_copy_for, confirm_request_is_valid, decide_popstate, detail_macros,
     equipment_label, error_code_line, error_copy_for,
     error_screen, gemini_error_overloaded, fmt_debit, fmt_decimal, fmt_number, fmt_plain, foods_summary, goal_headline,
@@ -33,7 +33,7 @@ use logic::{
     parse_nav_stack,
     plan_error_field,
     birth_date_bounds, pace_help, plan_goal_summary, progress_weight_label, qualifier,
-    retry_source, review_hint, validate_birth_date,
+    remove_draft_item, retry_source, return_to_screen, review_hint, validate_birth_date,
     can_start_update, install_outcome_view, settings_update_status, short_date,
     should_show_update_card, signed_weight, source_from_photo, source_from_text, today_variant,
     history_average_label, history_chart_layout, history_day_reading,
@@ -693,6 +693,12 @@ struct Ctx {
     today: RwSignal<TodayDto>,
     source: RwSignal<Option<MealSource>>,
     draft: RwSignal<Vec<DraftItem>>,
+    adding: RwSignal<bool>,
+    meal_photo: RwSignal<Option<String>>,
+    product_photo: RwSignal<Option<String>>,
+    meal_texts: RwSignal<Vec<String>>,
+    add_dialog: RwSignal<Option<AddFoodDialogCopy>>,
+    auto_dictate: RwSignal<bool>,
     error: RwSignal<Option<AnalyzeErrorDto>>,
     detail: RwSignal<Option<MealDto>>,
     photo_busy: RwSignal<bool>,
@@ -1132,6 +1138,7 @@ enum ConfirmAction {
     CancelUpdateDownload,
     CancelRoutineGenerationStay,
     RemoveAllMachines,
+    RemoveDraftItem(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1145,8 +1152,59 @@ struct ConfirmMeta {
 enum NavOp {
     Push(Screen),
     Replace(Screen),
+    ReturnToReview,
     ResetToHome,
     ResetToScan,
+}
+
+const ADD_PHOTO_UNREADABLE: &str = "No pude leer esa foto. Prueba con otra.";
+const ADD_NEEDS_KEY: &str = "Para añadir con foto, texto o voz necesitas tu clave de IA. Guarda esta comida y configúrala en Ajustes.";
+
+fn is_add_flow_screen(screen: Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Analizando
+            | Screen::SinRed
+            | Screen::Api
+            | Screen::Ilegible
+            | Screen::Texto
+            | Screen::Escanear
+            | Screen::ManualCodigo
+            | Screen::Buscando
+            | Screen::Producto
+            | Screen::ProductoSinDatos
+            | Screen::Etiqueta
+            | Screen::Manual
+    )
+}
+
+/// Drops the in-progress "add another food" attempt without touching the
+/// already-reviewed items or the meal photo/texts.
+fn clear_add_attempt(ctx: Ctx) {
+    next_request(ctx);
+    reset_barcode_flow(ctx);
+    ctx.source.set(None);
+    ctx.error.set(None);
+    ctx.save_error.set(None);
+    ctx.dictation_text.set(String::new());
+    ctx.auto_dictate.set(false);
+    #[cfg(feature = "dictation")]
+    {
+        abort_dictation(ctx);
+        ctx.dictation_confirm.set(None);
+    }
+    ctx.adding.set(false);
+}
+
+/// Clears everything tied to the current meal draft, including add mode (S40 i).
+fn reset_meal_state(ctx: Ctx) {
+    ctx.draft.set(vec![]);
+    ctx.meal_photo.set(None);
+    ctx.product_photo.set(None);
+    ctx.meal_texts.set(vec![]);
+    ctx.auto_dictate.set(false);
+    clear_add_attempt(ctx);
+    ctx.save_error.set(None);
 }
 
 fn nav_encode(stack: &NavStack<Screen>) -> String {
@@ -1187,6 +1245,9 @@ fn restore_current_history(stack: &NavStack<Screen>) -> bool {
 }
 
 fn apply_screen(ctx: Ctx, screen: Screen) {
+    if screen == Screen::Revisar && ctx.adding.get_untracked() {
+        clear_add_attempt(ctx);
+    }
     if screen != Screen::Rutina && ctx.machine_busy.get_untracked() {
         cancel_machine_analysis(ctx);
     }
@@ -1226,6 +1287,19 @@ fn nav(ctx: Ctx, op: NavOp) {
             if stack.current() == screen {
                 return;
             }
+            // While adding, keep exactly one working screen above the existing
+            // Revisar so back/history never creates a second Revisar (S40 c).
+            let collapse = ctx.adding.get_untracked()
+                && stack.current() != Screen::Revisar
+                && is_add_flow_screen(stack.current())
+                && is_add_flow_screen(screen);
+            if collapse {
+                stack.replace(screen);
+                ctx.nav_stack.set(stack.clone());
+                history_replace_state(&stack);
+                apply_screen(ctx, stack.current());
+                return;
+            }
             let new_entry = stack.push(screen);
             ctx.nav_stack.set(stack.clone());
             if new_entry {
@@ -1249,6 +1323,27 @@ fn nav(ctx: Ctx, op: NavOp) {
             ctx.nav_stack.set(stack.clone());
             history_replace_state(&stack);
             apply_screen(ctx, stack.current());
+        }
+        NavOp::ReturnToReview => {
+            let Some((stack, popped)) =
+                return_to_screen(&ctx.nav_stack.get_untracked(), Screen::Revisar)
+            else {
+                nav(ctx, NavOp::ResetToHome);
+                return;
+            };
+            ctx.nav_stack.set(stack.clone());
+            ctx.nav_history_pending.set(false);
+            ctx.nav_bypass_confirm.set(false);
+            apply_screen(ctx, Screen::Revisar);
+            if popped > 0 {
+                ctx.nav_resetting.set(true);
+                if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
+                    let _ = history.go_with_delta(-(popped as i32));
+                }
+            } else {
+                ctx.nav_resetting.set(false);
+                history_replace_state(&stack);
+            }
         }
         NavOp::ResetToScan => {
             let depth = ctx.nav_stack.get_untracked().depth();
@@ -1424,6 +1519,9 @@ fn nav_state_for(ctx: Ctx, screen: Screen) -> NavState {
 }
 
 fn nav_leave_reason(ctx: Ctx, screen: Screen) -> ConfirmReason {
+    if ctx.adding.get_untracked() && is_add_flow_screen(screen) {
+        return ConfirmReason::CancelAdd;
+    }
     match screen {
         Screen::Analizando | Screen::SinRed | Screen::Api | Screen::Ilegible => {
             if ctx
@@ -1523,11 +1621,13 @@ fn cancel_routine_generation(ctx: Ctx) {
 fn apply_leave_confirmation(ctx: Ctx, reason: ConfirmReason) {
     match reason {
         ConfirmReason::DiscardReview => {
-            ctx.draft.set(vec![]);
-            ctx.source.set(None);
-            ctx.error.set(None);
-            ctx.save_error.set(None);
+            reset_meal_state(ctx);
             nav(ctx, NavOp::ResetToHome);
+            return;
+        }
+        ConfirmReason::CancelAdd => {
+            clear_add_attempt(ctx);
+            nav(ctx, NavOp::ReturnToReview);
             return;
         }
         ConfirmReason::CancelAnalysisPhoto | ConfirmReason::CancelAnalysisText => {
@@ -1569,7 +1669,9 @@ fn apply_leave_confirmation(ctx: Ctx, reason: ConfirmReason) {
         ConfirmReason::CancelRoutineGeneration => {
             cancel_routine_generation(ctx);
         }
-        ConfirmReason::DeleteMeal | ConfirmReason::DeleteSavedProduct => {}
+        ConfirmReason::DeleteMeal
+        | ConfirmReason::DeleteSavedProduct
+        | ConfirmReason::RemoveDraftItem => {}
         ConfirmReason::CancelUpdateDownload | ConfirmReason::RemoveAllMachines => {}
     }
     perform_back(ctx);
@@ -1602,12 +1704,25 @@ fn confirm_danger(ctx: Ctx) {
         ConfirmAction::CancelUpdateDownload => cancel_update_download(ctx),
         ConfirmAction::CancelRoutineGenerationStay => cancel_routine_generation(ctx),
         ConfirmAction::RemoveAllMachines => remove_all_machines(ctx),
+        ConfirmAction::RemoveDraftItem(index) => remove_draft_item_at(ctx, index),
+    }
+}
+
+fn remove_draft_item_at(ctx: Ctx, index: usize) {
+    let mut copy = ctx.draft.get_untracked();
+    let removed = remove_draft_item(&mut copy, index);
+    if removed {
+        ctx.draft.set(copy);
+        announce(ctx, "Alimento quitado de la comida");
     }
 }
 
 fn close_all_dialogs_safe(ctx: Ctx) {
     if ctx.confirm_meta.get_untracked().is_some() {
         close_confirm(ctx);
+    }
+    if ctx.add_dialog.get_untracked().is_some() {
+        ctx.add_dialog.set(None);
     }
     ctx.confirm_guard.set(false);
     #[cfg(feature = "dictation")]
@@ -1619,6 +1734,7 @@ fn close_all_dialogs_safe(ctx: Ctx) {
 fn any_dialog_open(ctx: Ctx) -> bool {
     let _ = ctx.screen.get_untracked();
     ctx.confirm_meta.get_untracked().is_some()
+        || ctx.add_dialog.get_untracked().is_some()
         || {
             #[cfg(feature = "dictation")]
             {
@@ -1705,17 +1821,24 @@ fn start_analysis(ctx: Ctx, input: web_sys::HtmlInputElement) {
 }
 
 fn begin_analysis(ctx: Ctx, source: MealSource) {
+    let adding = ctx.adding.get_untracked();
     let seq = next_request(ctx);
     ctx.source.set(Some(source.clone()));
     ctx.error.set(None);
-    ctx.draft.set(vec![]);
     ctx.save_error.set(None);
+    if !adding {
+        ctx.draft.set(vec![]);
+        ctx.meal_photo.set(None);
+        ctx.product_photo.set(None);
+        ctx.meal_texts.set(vec![]);
+    }
     let current = ctx.screen.get_untracked();
     if current.kind() == ScreenKind::Transient {
         nav(ctx, NavOp::Replace(Screen::Analizando));
     } else {
         nav(ctx, NavOp::Push(Screen::Analizando));
     }
+    let source_for_commit = source.clone();
     spawn_local(async move {
         let outcome = match source {
             MealSource::Photo(data_url) => bridge::analyze_photo(&data_url).await,
@@ -1746,17 +1869,41 @@ fn begin_analysis(ctx: Ctx, source: MealSource) {
                         message: "Respuesta sin lista de alimentos".into(),
                     }));
                     nav(ctx, NavOp::Replace(Screen::Ilegible));
+                } else if adding {
+                    ctx.draft
+                        .update(|existing| *existing = append_draft_items(existing, draft));
+                    match &source_for_commit {
+                        MealSource::Photo(url) => {
+                            ctx.meal_photo.set(first_photo(
+                                ctx.meal_photo.get_untracked().as_deref(),
+                                Some(url.as_str()),
+                            ));
+                        }
+                        MealSource::Text(text) => {
+                            ctx.meal_texts.update(|texts| texts.push(text.clone()));
+                        }
+                    }
+                    nav(ctx, NavOp::ReturnToReview);
                 } else {
                     ctx.draft.set(draft);
+                    match &source_for_commit {
+                        MealSource::Photo(url) => ctx.meal_photo.set(Some(url.clone())),
+                        MealSource::Text(text) => ctx.meal_texts.set(vec![text.clone()]),
+                    }
                     nav(ctx, NavOp::Replace(Screen::Revisar));
                 }
             }
             Err(err) => match error_screen(&err.kind) {
                 ErrorScreen::PrimeraVez => {
-                    ctx.source.set(None);
-                    ctx.error.set(None);
-                    ctx.today.update(|t| t.has_api_key = false);
-                    nav(ctx, NavOp::ResetToHome);
+                    if adding {
+                        nav(ctx, NavOp::ReturnToReview);
+                        ctx.save_error.set(Some(ADD_NEEDS_KEY.into()));
+                    } else {
+                        ctx.source.set(None);
+                        ctx.error.set(None);
+                        ctx.today.update(|t| t.has_api_key = false);
+                        nav(ctx, NavOp::ResetToHome);
+                    }
                 }
                 ErrorScreen::SinRed => {
                     ctx.error.set(Some(err));
@@ -1783,6 +1930,37 @@ fn retry_analysis(ctx: Ctx) {
 
 fn cancel_analysis(ctx: Ctx) {
     request_back(ctx);
+}
+
+fn start_add_analysis(ctx: Ctx, input: web_sys::HtmlInputElement) {
+    let seq = ctx.request_seq.get_untracked();
+    ctx.save_error.set(None);
+    spawn_local(async move {
+        let source = bridge::read_file_data_url(&input)
+            .await
+            .and_then(source_from_photo);
+        // Reading a large photo takes a moment: the meal may have been saved,
+        // discarded or continued another way in the meantime.
+        if ctx.request_seq.get_untracked() != seq
+            || ctx.screen.get_untracked() != Screen::Revisar
+            || ctx.saving.get_untracked()
+        {
+            return;
+        }
+        let Some(source) = source else {
+            ctx.save_error.set(Some(ADD_PHOTO_UNREADABLE.into()));
+            return;
+        };
+        ctx.adding.set(true);
+        begin_analysis(ctx, source);
+    });
+}
+
+fn open_add_dialog(ctx: Ctx) {
+    refresh_voz_models(ctx);
+    let show_dictate =
+        cfg!(feature = "dictation") && dictation_has_model(&ctx.voz_models.get_untracked());
+    ctx.add_dialog.set(Some(AddFoodDialogCopy::new(show_dictate)));
 }
 
 fn open_text_screen(ctx: Ctx) {
@@ -2527,10 +2705,10 @@ fn save_draft(ctx: Ctx) {
     }
     let date = bridge::today_local_ymd();
     let eaten_at_unix = bridge::now_unix_secs();
-    let photo = ctx
-        .source
-        .get_untracked()
-        .and_then(|source| source.photo_data_url().map(str::to_string));
+    let photo = choose_meal_photo(
+        ctx.meal_photo.get_untracked().as_deref(),
+        ctx.product_photo.get_untracked().as_deref(),
+    );
     ctx.saving.set(true);
     ctx.save_error.set(None);
     spawn_local(async move {
@@ -2541,9 +2719,7 @@ fn save_draft(ctx: Ctx) {
                     ctx.today.set(today);
                 }
                 ctx.landing_id.set(Some(id));
-                ctx.draft.set(vec![]);
-                ctx.source.set(None);
-                ctx.save_error.set(None);
+                reset_meal_state(ctx);
                 nav(ctx, NavOp::ResetToHome);
                 announce(ctx, MEAL_SAVED_ANNOUNCEMENT);
             }
@@ -2763,7 +2939,10 @@ fn capture_dock(ctx: Ctx, cam: NodeRef<html::Input>, gal: NodeRef<html::Input>) 
                 class="btn btn-secondary btn-square"
                 aria-label=CAPTURE_TEXT_LABEL
                 title=CAPTURE_TEXT_LABEL
-                on:click=move |_| open_text_screen(ctx)
+                on:click=move |_| {
+                    ctx.auto_dictate.set(false);
+                    open_text_screen(ctx);
+                }
             >
                 <svg aria-hidden="true" focusable="false"><use href="#i-pencil"></use></svg>
             </button>
@@ -4058,6 +4237,21 @@ fn TextView(ctx: Ctx) -> impl IntoView {
         }
     });
 
+    Effect::new(move |_| {
+        if ctx.auto_dictate.get_untracked() {
+            ctx.auto_dictate.set(false);
+            if has_model() {
+                spawn_local(async move {
+                    sleep_ms(0).await;
+                    if ctx.screen.get_untracked() == Screen::Texto {
+                        ctx.voz_dictation_blocked.set(false);
+                        start_dictation(ctx);
+                    }
+                });
+            }
+        }
+    });
+
     on_cleanup(move || {
         abort_dictation(ctx);
     });
@@ -4621,7 +4815,8 @@ fn review_source_view(source: Option<&FoodSource>) -> Option<AnyView> {
 
 #[component]
 fn ReviewView(ctx: Ctx) -> impl IntoView {
-    let source = ctx.source.get_untracked();
+    let camera_input = NodeRef::<html::Input>::new();
+    let gallery_input = NodeRef::<html::Input>::new();
 
     let caption = move || ctx.draft.with(|items| items_caption(items.len()));
     let debit = move || {
@@ -4640,6 +4835,7 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
 
     let items_view = move || {
         ctx.draft.with(|items| {
+            let removable = items.len() > 1;
             items
                 .iter()
                 .enumerate()
@@ -4667,6 +4863,16 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
                             }
                         });
                     };
+                    let on_remove = move |_| {
+                        if ctx.draft.with(|items| items.len() <= 1) {
+                            return;
+                        }
+                        open_confirm(
+                            ctx,
+                            ConfirmReason::RemoveDraftItem,
+                            ConfirmAction::RemoveDraftItem(index),
+                        );
+                    };
                     let row_label = review_item_reading_with_source(
                         &name,
                         item.grams(),
@@ -4676,6 +4882,7 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
                         source.as_ref(),
                     );
                     let input_label = amount_label(&name, unit);
+                    let remove_label = format!("Quitar {name}");
                     let source_view = review_source_view(source.as_ref());
                     view! {
                         <div class=if changed { "item changed" } else { "item" } role="group" aria-label=row_label>
@@ -4701,6 +4908,21 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
                                 <span>{unit.short()}</span>
                             </label>
                             <div class="kcal">{fmt_number(nutrients.kcal)}</div>
+                            {if removable {
+                                Some(view! {
+                                    <button
+                                        type="button"
+                                        class="item-remove"
+                                        aria-label=remove_label
+                                        on:click=on_remove
+                                    >
+                                        <svg aria-hidden="true" focusable="false"><use href="#i-trash"></use></svg>
+                                        <span>"Quitar"</span>
+                                    </button>
+                                })
+                            } else {
+                                None
+                            }}
                         </div>
                     }
                 })
@@ -4708,22 +4930,73 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
         })
     };
 
-    let source_view = match source {
-        Some(MealSource::Text(description)) => view! {
-            <div class="quote">
-                <div class="label">{TEXT_QUOTE_LABEL}</div>
-                <p>{description}</p>
-            </div>
+    let source_view = move || {
+        let photo = choose_meal_photo(
+            ctx.meal_photo.get().as_deref(),
+            ctx.product_photo.get().as_deref(),
+        );
+        if let Some(src) = photo {
+            let count_caption = caption();
+            return view! {
+                <div class="review-photo">
+                    <img src=src alt="Foto del plato" />
+                    <p><strong>{count_caption}</strong>"Toca la cantidad solo si algo no cuadra."</p>
+                </div>
+            }
+            .into_any();
         }
-        .into_any(),
-        Some(MealSource::Photo(src)) => view! {
-            <div class="review-photo">
-                <img src=src alt="Foto del plato" />
-                <p><strong>{caption}</strong>"Toca la cantidad solo si algo no cuadra."</p>
-            </div>
+        let texts = ctx.meal_texts.get();
+        if !texts.is_empty() {
+            return view! {
+                <div class="review-texts">
+                    {texts.into_iter().map(|description| view! {
+                        <div class="quote">
+                            <div class="label">{TEXT_QUOTE_LABEL}</div>
+                            <p>{description}</p>
+                        </div>
+                    }).collect_view()}
+                </div>
+            }
+            .into_any();
         }
-        .into_any(),
-        None => view! { <div class="review-photo"></div> }.into_any(),
+        view! { <div class="review-photo"></div> }.into_any()
+    };
+
+    let open_add = move |_| open_add_dialog(ctx);
+    let on_photo = Callback::new(move |_: ()| {
+        if let Some(input) = camera_input.get() {
+            input.click();
+        }
+    });
+    let on_gallery_pick = Callback::new(move |_: ()| {
+        if let Some(input) = gallery_input.get() {
+            input.click();
+        }
+    });
+    let on_text = Callback::new(move |_: ()| {
+        ctx.adding.set(true);
+        ctx.auto_dictate.set(false);
+        open_text_screen(ctx);
+    });
+    let on_dictate = Callback::new(move |_: ()| {
+        ctx.adding.set(true);
+        ctx.auto_dictate.set(true);
+        open_text_screen(ctx);
+    });
+    let on_scan = Callback::new(move |_: ()| {
+        ctx.adding.set(true);
+        open_scan(ctx);
+    });
+    let on_cancel = Callback::new(move |_: ()| {});
+    let on_camera_change = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            start_add_analysis(ctx, input);
+        }
+    };
+    let on_gallery_change = move |ev: web_sys::Event| {
+        if let Some(input) = event_input(&ev) {
+            start_add_analysis(ctx, input);
+        }
     };
 
     view! {
@@ -4749,6 +5022,14 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
                     </dd>
                 </div>
             </dl>
+            <div class="review-add">
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled=move || ctx.saving.get()
+                    on:click=open_add
+                >"Añadir otro alimento"</button>
+            </div>
             <p class="hint" role=move || if ctx.save_error.get().is_some() { "alert" } else { "status" }>{hint}</p>
             <nav class="dock">
                 <button
@@ -4761,6 +5042,32 @@ fn ReviewView(ctx: Ctx) -> impl IntoView {
                     <svg aria-hidden="true" focusable="false"><use href="#i-check"></use></svg>"Guardar comida"
                 </button>
             </nav>
+            <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                class="visually-hidden"
+                aria-label="Tomar foto con la cámara"
+                node_ref=camera_input
+                on:change=on_camera_change
+            />
+            <input
+                type="file"
+                accept="image/*"
+                class="visually-hidden"
+                aria-label="Elegir foto de la galería"
+                node_ref=gallery_input
+                on:change=on_gallery_change
+            />
+            <AddFoodDialog
+                request=ctx.add_dialog
+                on_photo=on_photo
+                on_gallery=on_gallery_pick
+                on_text=on_text
+                on_dictate=on_dictate
+                on_scan=on_scan
+                on_cancel=on_cancel
+            />
         </main>
     }
 }
@@ -8847,8 +9154,15 @@ fn reset_barcode_flow(ctx: Ctx) {
 }
 
 fn open_scan(ctx: Ctx) {
-    reset_barcode_flow(ctx);
     let current = ctx.screen.get_untracked();
+    if ctx.adding.get_untracked() {
+        // From Revisar this pushes the scanner; from any later step it takes
+        // that step's place, so the meal below is never dropped (S40 b, c).
+        reset_barcode_flow(ctx);
+        nav(ctx, NavOp::Push(Screen::Escanear));
+        return;
+    }
+    reset_barcode_flow(ctx);
     if current == Screen::Hoy {
         nav(ctx, NavOp::Push(Screen::Escanear));
         return;
@@ -9202,8 +9516,12 @@ fn delete_manual_product_confirmed(ctx: Ctx) {
         ctx.bc_busy.set(false);
         match outcome {
             Ok(()) => {
-                reset_barcode_flow(ctx);
-                nav(ctx, NavOp::ResetToScan);
+                if ctx.adding.get_untracked() {
+                    open_scan(ctx);
+                } else {
+                    reset_barcode_flow(ctx);
+                    nav(ctx, NavOp::ResetToScan);
+                }
             }
             Err(raw) => {
                 ctx.bc_manual.update(|f| {
@@ -9231,15 +9549,29 @@ fn review_barcode_product(ctx: Ctx) {
     let name = product_food_name(&product.name, product.brand.as_deref());
     let unit = UnitKind::parse(&product.unit);
     let item = DraftItem::with_unit(name, grams, unit, scaled);
-    let photo_source = product
+    let product_photo = product
         .image_data_url
         .as_deref()
-        .filter(|src| src.starts_with("data:image/"))
-        .and_then(|src| source_from_photo(src.to_string()));
-    ctx.source.set(photo_source);
-    ctx.draft.set(vec![item]);
+        .filter(|src| src.starts_with("data:image/") && !src.trim().is_empty())
+        .map(str::to_string);
+    let adding = ctx.adding.get_untracked();
     ctx.save_error.set(None);
-    nav(ctx, NavOp::Push(Screen::Revisar));
+    if adding {
+        ctx.draft
+            .update(|existing| *existing = append_draft_items(existing, vec![item]));
+        ctx.product_photo.set(first_photo(
+            ctx.product_photo.get_untracked().as_deref(),
+            product_photo.as_deref(),
+        ));
+        nav(ctx, NavOp::ReturnToReview);
+    } else {
+        ctx.draft.set(vec![item]);
+        ctx.meal_photo.set(None);
+        ctx.product_photo.set(product_photo);
+        ctx.meal_texts.set(vec![]);
+        ctx.source.set(None);
+        nav(ctx, NavOp::Push(Screen::Revisar));
+    }
 }
 
 #[component]
@@ -10212,6 +10544,12 @@ fn App() -> impl IntoView {
         today: RwSignal::new(TodayDto::default()),
         source: RwSignal::new(None),
         draft: RwSignal::new(Vec::new()),
+        adding: RwSignal::new(false),
+        meal_photo: RwSignal::new(None),
+        product_photo: RwSignal::new(None),
+        meal_texts: RwSignal::new(Vec::new()),
+        add_dialog: RwSignal::new(None),
+        auto_dictate: RwSignal::new(false),
         error: RwSignal::new(None),
         detail: RwSignal::new(None),
         photo_busy: RwSignal::new(false),
@@ -10463,6 +10801,10 @@ fn App() -> impl IntoView {
         }
         fetch_routine_state(ctx).await;
         ctx.loaded.set(true);
+        if let Ok(mut models) = bridge::stt_models_list().await {
+            sort_voice_models(&mut models);
+            ctx.voz_models.set(models);
+        }
     });
 
     spawn_local(async move {

@@ -787,6 +787,40 @@ impl DraftItem {
     }
 }
 
+/// Appends incoming items at the end of the draft, preserving every earlier
+/// item and its edited amount text (S40 a).
+pub fn append_draft_items(existing: &[DraftItem], incoming: Vec<DraftItem>) -> Vec<DraftItem> {
+    let mut merged = existing.to_vec();
+    merged.extend(incoming);
+    merged
+}
+
+/// Removes one item from a meal draft. The last item is never removable and
+/// out-of-range indexes are ignored (S40 f).
+pub fn remove_draft_item(items: &mut Vec<DraftItem>, index: usize) -> bool {
+    if items.len() <= 1 || index >= items.len() {
+        return false;
+    }
+    items.remove(index);
+    true
+}
+
+/// Keeps the first non-empty value (S40 e).
+pub fn first_photo(current: Option<&str>, candidate: Option<&str>) -> Option<String> {
+    if let Some(current) = current.filter(|value| !value.trim().is_empty()) {
+        return Some(current.to_string());
+    }
+    candidate
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// One saved meal photo: a user's photo beats a product picture, and the first
+/// value within each kind wins (S40 e).
+pub fn choose_meal_photo(user_photo: Option<&str>, product_photo: Option<&str>) -> Option<String> {
+    first_photo(None, user_photo).or_else(|| first_photo(None, product_photo))
+}
+
 pub fn parse_grams(text: &str) -> f64 {
     let cleaned = text.trim().replace(',', ".");
     cleaned
@@ -6873,6 +6907,20 @@ impl<T: Copy + PartialEq + Eq> NavStack<T> {
     }
 }
 
+/// Truncates a stack back to the existing entry for `target`, returning the
+/// new stack and how many history entries must be popped. Never adds a second
+/// copy of `target` (S40 c).
+pub fn return_to_screen<T: Copy + PartialEq + Eq>(
+    stack: &NavStack<T>,
+    target: T,
+) -> Option<(NavStack<T>, usize)> {
+    let entries = stack.entries();
+    let position = entries.iter().rposition(|entry| *entry == target)?;
+    let kept = entries[..=position].to_vec();
+    let popped = entries.len() - kept.len();
+    NavStack::from_entries(kept).map(|stack| (stack, popped))
+}
+
 /// Parses a serialized history state (`name|name|...`). Unknown, malformed,
 /// over-deep or non-root-first states fall back to a root-only stack.
 pub fn parse_nav_stack<T: Copy + PartialEq + Eq>(
@@ -6929,6 +6977,7 @@ pub enum ConfirmReason {
     DiscardReview,
     CancelAnalysisPhoto,
     CancelAnalysisText,
+    CancelAdd,
     CancelLookup,
     CancelLabel,
     DiscardManual,
@@ -6940,6 +6989,7 @@ pub enum ConfirmReason {
     CancelRoutineGeneration,
     DeleteMeal,
     DeleteSavedProduct,
+    RemoveDraftItem,
     CancelUpdateDownload,
     RemoveAllMachines,
 }
@@ -6972,6 +7022,12 @@ pub fn confirm_copy(reason: ConfirmReason) -> ConfirmCopy {
             "¿Cancelar el análisis?",
             "Se pierde la descripción que escribiste y no se guarda ninguna comida.",
             "Seguir analizando",
+            "Sí, cancelar",
+        ),
+        ConfirmReason::CancelAdd => (
+            "¿Cancelar el nuevo alimento?",
+            "Se descarta este intento y vuelves a la revisión con lo anterior intacto.",
+            "Seguir aquí",
             "Sí, cancelar",
         ),
         ConfirmReason::CancelLookup => (
@@ -7039,6 +7095,12 @@ pub fn confirm_copy(reason: ConfirmReason) -> ConfirmCopy {
             "Se borra el producto guardado de este teléfono.",
             "Seguir aquí",
             "Sí, borrar",
+        ),
+        ConfirmReason::RemoveDraftItem => (
+            "¿Quitar este alimento?",
+            "Se quita de esta comida y se actualizan los totales.",
+            "Seguir aquí",
+            "Sí, quitar",
         ),
         ConfirmReason::CancelUpdateDownload => (
             "¿Cancelar la descarga?",
@@ -7454,6 +7516,7 @@ mod nav_tests {
             ConfirmReason::DiscardReview,
             ConfirmReason::CancelAnalysisPhoto,
             ConfirmReason::CancelAnalysisText,
+            ConfirmReason::CancelAdd,
             ConfirmReason::CancelLookup,
             ConfirmReason::CancelLabel,
             ConfirmReason::DiscardManual,
@@ -7465,6 +7528,7 @@ mod nav_tests {
             ConfirmReason::CancelRoutineGeneration,
             ConfirmReason::DeleteMeal,
             ConfirmReason::DeleteSavedProduct,
+            ConfirmReason::RemoveDraftItem,
             ConfirmReason::CancelUpdateDownload,
             ConfirmReason::RemoveAllMachines,
         ];
@@ -7486,8 +7550,12 @@ mod nav_tests {
                 ConfirmReason::RemoveAllMachines => {
                     assert_eq!(copy.danger_label, "Sí, quitar todas", "{reason:?}")
                 }
+                ConfirmReason::RemoveDraftItem => {
+                    assert_eq!(copy.danger_label, "Sí, quitar", "{reason:?}")
+                }
                 ConfirmReason::CancelAnalysisPhoto
                 | ConfirmReason::CancelAnalysisText
+                | ConfirmReason::CancelAdd
                 | ConfirmReason::CancelLookup
                 | ConfirmReason::CancelLabel
                 | ConfirmReason::CancelRoutineGeneration
@@ -8194,4 +8262,92 @@ mod backup_ui_tests {
         assert_eq!(copy.danger_label, "Sí, quitar todas");
     }
 
+}
+
+#[cfg(test)]
+mod s40_ui_tests {
+    use super::*;
+
+    fn n(kcal: f64) -> Nutrients {
+        Nutrients { kcal, protein_g: 0.0, carbs_g: 0.0, fat_g: 0.0 }
+    }
+
+    #[test]
+    fn append_keeps_edited_items_and_duplicates_are_separate_rows() {
+        let mut first = DraftItem::with_unit("Chocolate", 30.0, UnitKind::G, n(140.0));
+        first.set_grams_text("45".into());
+        let existing = vec![first.clone()];
+        let second = DraftItem::with_unit("Chocolate", 30.0, UnitKind::G, n(140.0));
+        let merged = append_draft_items(&existing, vec![second]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].grams_text, "45");
+        assert_eq!(merged[0].grams(), 45.0);
+        assert_eq!(merged[1].name, "Chocolate");
+        assert_eq!(merged[1].grams(), 30.0);
+        assert!(!merged[1].is_changed());
+        let total: f64 = merged.iter().map(|item| item.nutrients().kcal).sum();
+        assert!((total - 350.0).abs() < 1e-9, "{total}");
+    }
+
+    #[test]
+    fn remove_middle_item_keeps_other_rows_and_never_removes_the_last() {
+        let items = vec![
+            DraftItem::with_unit("A", 10.0, UnitKind::G, n(10.0)),
+            DraftItem::with_unit("B", 20.0, UnitKind::G, n(20.0)),
+            DraftItem::with_unit("C", 30.0, UnitKind::G, n(30.0)),
+        ];
+        let mut draft = items;
+        assert!(remove_draft_item(&mut draft, 1));
+        let names: Vec<&str> = draft.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["A", "C"]);
+        assert!(!remove_draft_item(&mut draft, 5));
+        assert!(remove_draft_item(&mut draft, 0));
+        assert_eq!(draft.len(), 1);
+        assert!(!remove_draft_item(&mut draft, 0));
+        assert_eq!(draft.len(), 1);
+    }
+
+    #[test]
+    fn meal_photo_prefers_first_user_photo_then_first_product_photo() {
+        assert_eq!(choose_meal_photo(Some("user1"), Some("prod1")), Some("user1".into()));
+        assert_eq!(choose_meal_photo(Some("user1"), None), Some("user1".into()));
+        assert_eq!(choose_meal_photo(None, Some("prod1")), Some("prod1".into()));
+        assert_eq!(choose_meal_photo(Some("  "), Some("prod1")), Some("prod1".into()));
+        assert_eq!(choose_meal_photo(None, None), None);
+        assert_eq!(first_photo(Some("first"), Some("second")), Some("first".into()));
+        assert_eq!(first_photo(None, Some("first")), Some("first".into()));
+        assert_eq!(first_photo(Some("first"), None), Some("first".into()));
+    }
+
+    #[test]
+    fn return_to_review_truncates_without_duplicate_entries() {
+        let mut stack = NavStack::new("hoy");
+        stack.push("revisar");
+        stack.push("escanear");
+        stack.push("producto");
+        let (back, popped) = return_to_screen(&stack, "revisar").unwrap();
+        assert_eq!(back.entries(), &["hoy", "revisar"]);
+        assert_eq!(popped, 2);
+        let (same, zero) = return_to_screen(&back, "revisar").unwrap();
+        assert_eq!(same.entries(), &["hoy", "revisar"]);
+        assert_eq!(zero, 0);
+        assert!(return_to_screen(&stack, "texto").is_none());
+        let (only, popped) = return_to_screen(&stack, "hoy").unwrap();
+        assert_eq!(only.entries(), &["hoy"]);
+        assert_eq!(popped, 3);
+    }
+
+    #[test]
+    fn cancel_add_copy_never_mentions_losing_the_meal() {
+        let copy = confirm_copy(ConfirmReason::CancelAdd);
+        assert_eq!(copy.title, "¿Cancelar el nuevo alimento?");
+        assert_eq!(copy.safe_label, "Seguir aquí");
+        assert_eq!(copy.danger_label, "Sí, cancelar");
+        assert!(!copy.body.contains("se pierde la comida"));
+        assert!(!copy.body.contains("no se guarda"));
+        assert!(copy.body.contains("lo anterior intacto"));
+        let remove = confirm_copy(ConfirmReason::RemoveDraftItem);
+        assert_eq!(remove.safe_label, "Seguir aquí");
+        assert_eq!(remove.danger_label, "Sí, quitar");
+    }
 }

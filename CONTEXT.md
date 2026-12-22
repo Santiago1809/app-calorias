@@ -10,7 +10,7 @@ Target platform: Android 10+. Performance and APK/model sizes matter.
 
 ## What it does
 
-- **Log meals** by photo, free text, voice dictation or barcode; review/edit items before saving ("Revisa y guarda"). Each item has an amount and a unit (`g` or `ml`).
+- **Log meals** by photo, free text, voice dictation or barcode; review/edit items before saving ("Revisa y guarda"). Each item has an amount and a unit (`g` or `ml`). Add more items to the same meal from review (photo, gallery, text, dictation, barcode): they append, keep edited amounts, can be removed individually, and save as one meal with one photo.
 - **Calories are researched, not guessed (S25):** after identifying items, a 3-voter "council" of light Gemini calls decides per item whether the value is well known or needs a web lookup; research uses Gemini with Google Search grounding (grounded text → schema-constrained conversion). Items show «Investigado» (with source link) or «Estimado»; failures degrade to the estimate. Toggle in Ajustes.
 - **Barcode / products:** Open Food Facts lookup, label reading, custom products.
 - **Daily balance:** remaining calories vs goal, macros, home-screen widget.

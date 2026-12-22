@@ -397,6 +397,7 @@ Arreglos: Cálculo del déficit corregido.
     <div><dt>Resta</dt><dd class="debit-total">180</dd></div>
     <div><dt>Te quedarán</dt><dd class="after-total"><span>955</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
   </dl>
+  <div class="review-add"><button class="btn btn-secondary" type="button">Añadir otro alimento</button></div>
   <p class="hint">Estimación de Gemini. Puedes corregirla.</p>
   <nav class="dock">
     <button class="btn btn-primary" data-action="save"><svg><use href="#i-check"/></svg>Guardar comida</button>
@@ -419,10 +420,54 @@ Arreglos: Cálculo del déficit corregido.
     <div><dt>Resta</dt><dd class="debit-total" data-bind="debit">665</dd></div>
     <div><dt>Te quedarán</dt><dd class="after-total"><span data-bind="after">470</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
   </dl>
+  <div class="review-add"><button class="btn btn-secondary" type="button">Añadir otro alimento</button></div>
   <p class="hint" data-bind="hint">Estimación de Gemini. Puedes corregirla.</p>
   <nav class="dock">
     <button class="btn btn-primary" data-action="save"><svg><use href="#i-check"/></svg>Guardar comida</button>
   </nav>
+</main>
+
+<!-- ============ REVISAR · AÑADIR OTRO ALIMENTO (S40) ============ -->
+<main data-screen="revisar-anadir" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#revisar" aria-label="Descartar comida"><svg><use href="#i-close"/></svg></a>
+    <div class="title">Revisa y guarda</div>
+  </header>
+  <div class="review-photo">
+    <img src="img/cena.svg" alt="Foto del plato">
+    <p><strong>2 alimentos</strong>Toca los gramos solo si algo no cuadra.</p>
+  </div>
+  <div class="items-head" aria-hidden="true"><span>Alimento</span><span>Porción</span><span>kcal</span></div>
+  <div class="item">
+    <div><div class="name">Arroz con pollo</div><div class="macro">P 35 · C 45 · G 12 g</div></div>
+    <label class="grams"><span class="visually-hidden">Gramos de Arroz con pollo</span><input inputmode="numeric" value="300"><span>g</span></label>
+    <div class="kcal">455</div>
+    <button class="item-remove" type="button" aria-label="Quitar Arroz con pollo"><svg aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Quitar</span></button>
+  </div>
+  <div class="item">
+    <div><div class="name">Ensalada</div><div class="macro">P 2 · C 8 · G 5 g</div></div>
+    <label class="grams"><span class="visually-hidden">Gramos de Ensalada</span><input inputmode="numeric" value="120"><span>g</span></label>
+    <div class="kcal">80</div>
+    <button class="item-remove" type="button" aria-label="Quitar Ensalada"><svg aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Quitar</span></button>
+  </div>
+  <dl class="summary">
+    <div><dt>Resta</dt><dd class="debit-total">535</dd></div>
+    <div><dt>Te quedarán</dt><dd class="after-total"><span>600</span> <span class="unit" style="font:500 var(--t-sm) var(--font-ui);color:var(--text-3)">kcal</span></dd></div>
+  </dl>
+  <div class="review-add"><button class="btn btn-secondary" type="button">Añadir otro alimento</button></div>
+  <div class="dialog-backdrop" role="presentation"></div>
+  <div class="dialog dialog-add" role="alertdialog" aria-modal="true" aria-labelledby="add-food-title" aria-describedby="add-food-body" data-dialog-kind="choice">
+    <h2 id="add-food-title">¿Cómo quieres añadirlo?</h2>
+    <p id="add-food-body">Elige el método para sumar otro alimento a esta comida.</p>
+    <div class="dialog-actions dialog-methods">
+      <button class="btn btn-secondary" type="button"><svg aria-hidden="true" focusable="false"><use href="#i-camera"/></svg>Tomar foto</button>
+      <button class="btn btn-secondary" type="button"><svg aria-hidden="true" focusable="false"><use href="#i-gallery"/></svg>Elegir de la galería</button>
+      <button class="btn btn-secondary" type="button"><svg aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg>Escribir</button>
+      <button class="btn btn-secondary" type="button"><svg aria-hidden="true" focusable="false"><use href="#i-mic"/></svg>Dictar</button>
+      <button class="btn btn-secondary" type="button"><svg aria-hidden="true" focusable="false"><use href="#i-barcode"/></svg>Escanear código</button>
+      <button class="btn btn-secondary dialog-cancel" type="button">Cancelar</button>
+    </div>
+  </div>
 </main>
 
 <!-- ============ DETALLE ============ -->
@@ -1340,10 +1385,13 @@ function renderItems() {
   const host = document.querySelector('[data-bind="items"]');
   host.innerHTML = draft.map((i, n) => {
     const k = i.kcal * i.g / i.g0, changed = i.g !== i.g0;
+    const remove = draft.length > 1
+      ? `<button class="item-remove" type="button" aria-label="Quitar ${i.name}"><svg aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Quitar</span></button>`
+      : '';
     return `<div class="item${changed ? ' changed' : ''}">
       <div><div class="name">${i.name}</div><div class="macro">P ${fmt(i.p*i.g/i.g0)} · C ${fmt(i.c*i.g/i.g0)} · G ${fmt(i.f*i.g/i.g0)} g</div></div>
       <label class="grams"><span class="visually-hidden">Gramos de ${i.name}</span><input inputmode="numeric" value="${i.g}" data-i="${n}"><span>g</span></label>
-      <div class="kcal">${fmt(k)}</div></div>`;
+      <div class="kcal">${fmt(k)}</div>${remove}</div>`;
   }).join('');
   const debit = draft.reduce((s, i) => s + i.kcal * i.g / i.g0, 0);
   document.querySelector('[data-bind="debit"]').textContent = fmt(debit);

@@ -57,6 +57,7 @@
 - **Foto:** reconoce los alimentos del plato, estima cantidades y calorías, y te deja revisar y corregir antes de guardar.
 - **Texto y voz:** escribe o dicta «dos arepas con queso y un jugo de naranja». El dictado funciona **sin conexión**, en el teléfono, con modelos que descargas bajo demanda.
 - **Código de barras:** consulta [Open Food Facts](https://world.openfoodfacts.org) y permite crear productos propios.
+- **Varios alimentos en una sola comida:** desde «Revisa y guarda» añade otro alimento por foto, galería, texto, voz o código de barras; se suman a la misma comida y se guardan juntos.
 - **Cada alimento con su medida:** gramos o mililitros, según corresponda.
 
 **Calorías investigadas, no inventadas**

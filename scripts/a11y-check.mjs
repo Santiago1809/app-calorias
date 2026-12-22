@@ -141,6 +141,10 @@ function mockScript() {
     };
     const smallPhoto =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nWQAAAAASUVORK5CYII=';
+    const s40ProductPhoto =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    window.__smallPhoto = smallPhoto;
+    window.__productPhoto = s40ProductPhoto;
     let largePhotoCache = '';
     const largeJpegPhoto = () => {
       if (largePhotoCache) return largePhotoCache;
@@ -627,7 +631,7 @@ function mockScript() {
         serving_g: 30,
         package_g: 100,
         unit: 'g',
-        image_data_url: smallPhoto,
+        image_data_url: scenario.startsWith('s40') ? s40ProductPhoto : smallPhoto,
       };
       if (scenario === 'product-long') {
         return {
@@ -932,13 +936,21 @@ function mockScript() {
         case 'analyze_text':
         case 'analyze_photo':
           if (scenario === 'analyze-network') throw { kind: 'network', message: 'Sin conexión' };
+          if (scenario === 's40-nokey') throw { kind: 'missingKey', message: 'Falta la clave' };
+          if (scenario === 's40-error') throw { kind: 'network', message: 'Sin conexión' };
+          if (scenario === 's40-api') {
+            throw { kind: 'api', message: 'API key not valid. Please pass a valid API key.' };
+          }
+          if (scenario === 's40-bad') {
+            throw { kind: 'badResponse', message: 'Respuesta sin alimentos' };
+          }
           if (scenario === 'analyze-api') {
             throw { kind: 'api', message: 'API key not valid. Please pass a valid API key.' };
           }
           if (scenario === 'analyze-bad') {
             throw { kind: 'badResponse', message: 'Respuesta sin alimentos' };
           }
-          await delay(scenario === 'analyze-slow' ? 2000 : 700);
+          await delay(scenario === 'analyze-slow' ? 2000 : scenario === 's40-slow' ? 1400 : 700);
           const sourced = (item, source) =>
             scenario === 'research-off' ? item : { ...item, source };
           if (scenario === 'analyze-mixed') {
@@ -966,6 +978,16 @@ function mockScript() {
         case 'lookup_barcode':
           await delay(scenario === 'lookup-slow' ? 2000 : 350);
           if (scenario === 'lookup-error') throw 'No hay conexión con Open Food Facts.';
+          window.__s40LookupCalls = (window.__s40LookupCalls || 0) + 1;
+          if (scenario === 's40-404-second' && window.__s40LookupCalls > 1) {
+            return {
+              status: 'not_found',
+              product: null,
+              from_cache: false,
+              stale: false,
+              source: 'openfoodfacts',
+            };
+          }
           return productFor();
         case 'decode_barcode_image':
           throw { kind: 'noBarcode', message: 'No se detectó un código' };
@@ -981,6 +1003,13 @@ function mockScript() {
             unit: 'g',
           };
         case 'save_meal':
+          window.__savedMeals = window.__savedMeals || [];
+          window.__savedMeals.push({
+            date: p.date,
+            eaten_at_unix: p.eaten_at_unix,
+            photo: p.photo ?? null,
+            items: p.items || [],
+          });
           return 99;
         case 'delete_meal':
           return null;
@@ -1433,9 +1462,10 @@ function checkBrowser() {
       issues.push('el diálogo no tiene aria-describedby válido');
     }
     const dialogButtons = Array.from(dialog.querySelectorAll('button,a[href]'));
+    const isChoiceDialog = dialog.getAttribute('data-dialog-kind') === 'choice';
     if (dialogButtons.length < 2) {
       issues.push('el diálogo necesita dos botones');
-    } else {
+    } else if (!isChoiceDialog) {
       if (!dialogButtons[0].classList.contains('btn-primary')) {
         issues.push('la opción segura del diálogo debe ir primero y ser principal');
       }
@@ -4816,6 +4846,451 @@ async function main() {
         console.log(`FAIL Producto 404\n     - ${notFoundIssues.join('\n     - ')}`);
       } else {
         console.log('OK   Producto 404  aviso de no encontrado, código conservado y opciones Leer etiqueta/Escribir');
+      }
+    }
+
+    // ---------- S40: varios alimentos en una sola comida ----------
+    {
+      const issues = [];
+      const snap = () => evaluate(`(() => {
+        const num = (s) => Number(String(s || '').replace(/[^0-9-]/g, '')) || 0;
+        const items = Array.from(document.querySelectorAll('main .item')).map((el) => ({
+          name: el.querySelector('.name')?.textContent.trim() || '',
+          grams: el.querySelector('input')?.value || '',
+          kcal: num(el.querySelector('.kcal')?.textContent || ''),
+          aria: el.getAttribute('aria-label') || '',
+          remove: el.querySelector('.item-remove')?.getAttribute('aria-label') || null,
+        }));
+        const debit = num(document.querySelector('main .debit-total')?.textContent || '');
+        const after = num(document.querySelector('main .after-total')?.textContent || '');
+        return {
+          items,
+          debit,
+          after,
+          photo: document.querySelector('main .review-photo img')?.getAttribute('src') || null,
+          quotes: Array.from(document.querySelectorAll('main .review-texts .quote p')).map((p) => p.textContent.trim()),
+          add: !!Array.from(document.querySelectorAll('main button')).find((b) => b.textContent.trim() === 'Añadir otro alimento'),
+        };
+      })()`);
+      const startBarcodeReview = async (scenario, expectedName = 'Chocolate') => {
+        await load(scenario);
+        await waitH1('Hoy');
+        await openTodayBarcode();
+        await goManualCodeAndSearch('7702004003508');
+        await waitDocTitle('Producto', 6000);
+        await waitH1(expectedName, 6000);
+        await clickText('Revisar y guardar');
+        await waitH1('Revisa y guarda', 6000);
+      };
+      const openAdd = async () => {
+        await clickText('Añadir otro alimento');
+        await waitFor(`!!document.querySelector('[data-dialog-kind="choice"]')`, 2000);
+      };
+      const addBarcodeFromReview = async (code = '7702004003508', expectedName = 'Chocolate', grams = null) => {
+        await openAdd();
+        await clickText('Escanear código');
+        await waitH1('Escanear código');
+        await clickText('Número');
+        await waitH1('Número del código');
+        await fill('#bc', code);
+        await clickText('Buscar producto');
+        await waitDocTitle('Producto', 6000);
+        await waitH1(expectedName, 6000);
+        if (grams !== null) await fill('.grams-row input', grams);
+        await clickText('Revisar y guardar');
+        await waitH1('Revisa y guarda', 6000);
+      };
+      const addTextFromReview = async (description) => {
+        await openAdd();
+        await clickText('Escribir');
+        await waitH1('Nueva comida');
+        await fill('#meal-text', description);
+        await clickText('Estimar comida');
+        await waitH1('Revisa y guarda', 7000);
+      };
+
+      // 1) Barcode + barcode (same product twice), edited grams, one save, product photo.
+      await startBarcodeReview('s40');
+      let state = await snap();
+      if (state.items.length !== 1 || state.items[0].remove !== null || !state.add) {
+        issues.push(`revisión inicial S40 inesperada: ${JSON.stringify(state)}`);
+      }
+      await fill('main .item input', '45');
+      await addBarcodeFromReview('7702004003508', 'Chocolate', '60');
+      await waitFor(`String(history.state || '').split('|').filter((x) => x === 'revisar').length === 1`, 2000);
+      const historyState = await evaluate(`String(history.state || '')`);
+      state = await snap();
+      const revisarCount = historyState.split('|').filter((x) => x === 'revisar').length;
+      if (revisarCount !== 1 || !historyState.endsWith('revisar')) {
+        issues.push(`historial con Revisar duplicado o inestable: ${historyState}`);
+      }
+      if (state.items.length !== 2 || state.items[0].grams !== '45' || state.items[1].grams !== '60') {
+        issues.push(`barcode+barcode no conservó gramos/orden: ${JSON.stringify(state.items)}`);
+      }
+      if (!state.items.every((i) => i.name.includes('Chocolate') && i.remove === `Quitar ${i.name}`)) {
+        issues.push(`filas barcode+barcode inesperadas: ${JSON.stringify(state.items)}`);
+      }
+      if (!state.items[0].aria.includes('modificado sin guardar')) issues.push('la primera fila editada perdió su marca');
+      if (state.debit !== 478 || state.after !== 657) issues.push(`totales barcode+barcode: debit=${state.debit} after=${state.after}`);
+      if (state.photo !== await evaluate('window.__productPhoto')) issues.push('foto de producto incorrecta en revisión');
+      await clickText('Guardar comida');
+      await waitH1('Hoy');
+      const savedOne = await evaluate(`window.__savedMeals || []`);
+      const productPhoto = await evaluate('window.__productPhoto');
+      if (savedOne.length !== 1) issues.push(`save_meal llamado ${savedOne.length} veces`);
+      const mealOne = savedOne[0] || { items: [] };
+      if ((mealOne.items || []).length !== 2 || mealOne.items[0].grams !== 45 || mealOne.items[1].grams !== 60 ||
+          !mealOne.items[0].name.includes('Chocolate') || !mealOne.items[1].name.includes('Chocolate')) {
+        issues.push(`payload guardado barcode+barcode: ${JSON.stringify(mealOne)}`);
+      }
+      if (mealOne.photo !== productPhoto) issues.push('el payload no guardó la imagen del producto');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Comida nueva');
+      await clickText('Estimar comida');
+      await waitH1('Revisa y guarda', 7000);
+      const nextMeal = await snap();
+      if (nextMeal.items.length !== 2 || nextMeal.items.some((i) => i.name.includes('Chocolate'))) {
+        issues.push(`la siguiente comida tras guardar no empezó vacía: ${JSON.stringify(nextMeal.items)}`);
+      }
+
+      // 2) Barcode + text, edited grams survive, remove middle item and discard everything.
+      await startBarcodeReview('s40');
+      await fill('main .item input', '45');
+      await addTextFromReview('Una manzana');
+      state = await snap();
+      if (state.items.length !== 3 ||
+          !state.items[0].name.includes('Chocolate') || !state.items[1].name.includes('Arroz con pollo') ||
+          !state.items[2].name.includes('Ensalada') || state.items[0].grams !== '45') {
+        issues.push(`barcode+text orden/gramos inesperado: ${JSON.stringify(state.items)}`);
+      }
+      if (state.photo !== await evaluate('window.__productPhoto')) issues.push('barcode+text no mostró la foto del producto');
+      if (state.debit !== 740 || state.after !== 395) issues.push(`totales barcode+text: debit=${state.debit} after=${state.after}`);
+      await clickSelector('button[aria-label="Quitar Arroz con pollo"]');
+      await expectDialog('S40 quitar alimento', '¿Quitar este alimento?', 'Seguir aquí', 'Sí, quitar');
+      await clickText('Seguir aquí');
+      await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+      await sleep(60);
+      if ((await snap()).items.length !== 3) issues.push('la opción segura no conservó los 3 alimentos');
+      await clickSelector('button[aria-label="Quitar Arroz con pollo"]');
+      await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2000);
+      await clickText('Sí, quitar');
+      await waitFor(`document.querySelectorAll('main .item').length === 2`, 2000);
+      await sleep(60);
+      state = await snap();
+      if (state.items.length !== 2 || !state.items[0].name.includes('Chocolate') || !state.items[1].name.includes('Ensalada')) {
+        issues.push(`quitar el del medio dejó filas incorrectas: ${JSON.stringify(state.items)}`);
+      }
+      await evaluate(`(() => {
+        const el = document.querySelectorAll('main .item input')[1];
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(el, '200');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(80);
+      const editedRows = await evaluate(`Array.from(document.querySelectorAll('main .item')).map((el) => ({ name: el.querySelector('.name')?.textContent.trim(), grams: el.querySelector('input')?.value }))`);
+      if (editedRows[0]?.grams !== '45' || editedRows[1]?.grams !== '200' || !editedRows[1].name.includes('Ensalada')) {
+        issues.push(`editar tras quitar el del medio afectó otra fila: ${JSON.stringify(editedRows)}`);
+      }
+      await clickSelector('button[aria-label="Quitar Ensalada"]');
+      await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2000);
+      await clickText('Sí, quitar');
+      await waitFor(`document.querySelectorAll('main .item').length === 1`, 2000);
+      await sleep(60);
+      state = await snap();
+      if (state.items.length !== 1 || state.items[0].remove !== null) {
+        issues.push(`con un solo alimento no debe aparecer Quitar: ${JSON.stringify(state.items)}`);
+      }
+      await clickSelector('button[aria-label="Descartar comida"]');
+      await expectDialog('S40 descartar comida', '¿Descartar esta comida?', 'Seguir aquí', 'Sí, descartar');
+      await clickText('Sí, descartar');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Otra comida');
+      await clickText('Estimar comida');
+      await waitH1('Revisa y guarda', 7000);
+      const afterDiscard = await snap();
+      if (afterDiscard.items.length !== 2 || afterDiscard.items.some((i) => i.name.includes('Chocolate'))) {
+        issues.push(`no se limpió el borrador al descartar: ${JSON.stringify(afterDiscard.items)}`);
+      }
+
+      // 3) Barcode + photo: user photo beats product photo, saved in one call with all items.
+      await startBarcodeReview('s40');
+      await openAdd();
+      await clickText('Elegir de la galería');
+      await waitFor(`!document.querySelector('[data-dialog-kind="choice"]')`, 2000);
+      await sleep(60);
+      await setFile('main input[aria-label="Elegir foto de la galería"]');
+      await waitH1('Revisa y guarda', 7000);
+      state = await snap();
+      const userPhoto = state.photo;
+      if (state.items.length !== 3) issues.push(`barcode+photo items=${state.items.length}`);
+      if (!userPhoto || !userPhoto.startsWith('data:image/') || userPhoto === await evaluate('window.__productPhoto')) {
+        issues.push('la foto del usuario no reemplazó a la del producto');
+      }
+      await clickText('Guardar comida');
+      await waitH1('Hoy');
+      const savedPhoto = await evaluate(`window.__savedMeals || []`);
+      const mealPhoto = savedPhoto[0] || { items: [] };
+      if (savedPhoto.length !== 1 || (mealPhoto.items || []).length !== 3 ||
+          !mealPhoto.items[0].name.includes('Chocolate') ||
+          !mealPhoto.items[1].name.includes('Arroz con pollo') ||
+          !mealPhoto.items[2].name.includes('Ensalada')) {
+        issues.push(`payload barcode+photo inesperado: ${JSON.stringify(savedPhoto)}`);
+      }
+      if (mealPhoto.photo !== userPhoto) issues.push('el payload no priorizó la foto del usuario');
+
+      // 4) Barcode + text + text without product photo: one quote per text attempt, no photo.
+      await startBarcodeReview('product-plain', 'Avena en hojuelas');
+      await addTextFromReview('Primer texto');
+      await addTextFromReview('Segundo texto');
+      state = await snap();
+      if (state.items.length !== 5 || state.photo !== null ||
+          JSON.stringify(state.quotes) !== JSON.stringify(['Primer texto', 'Segundo texto'])) {
+        issues.push(`textos mixtos sin foto incorrectos: ${JSON.stringify({ items: state.items.length, photo: state.photo, quotes: state.quotes })}`);
+      }
+      await clickText('Guardar comida');
+      await waitH1('Hoy');
+      const savedTextOnly = await evaluate(`window.__savedMeals || []`);
+      if (savedTextOnly.length !== 1 || savedTextOnly[0]?.photo !== null || (savedTextOnly[0]?.items || []).length !== 5) {
+        issues.push(`payload mixto sin foto incorrecto: ${JSON.stringify(savedTextOnly)}`);
+      }
+
+      // 5) Cancel mid-analysis: returns to previous review and ignores the late answer.
+      await startBarcodeReview('s40-slow');
+      await openAdd();
+      await clickText('Escribir');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Intento lento');
+      await clickText('Estimar comida');
+      await waitFor(`!!Array.from(document.querySelectorAll('main h2')).find((h) => h.textContent.includes('Identificando'))`, 2000);
+      await clickSelector('button[aria-label="Cancelar"]');
+      const cancelCopy = await expectDialog('S40 cancelar añadir', '¿Cancelar el nuevo alimento?', 'Seguir aquí', 'Sí, cancelar');
+      if (/se pierde la comida|no se guarda ninguna comida/i.test(cancelCopy?.text || '')) {
+        issues.push(`aviso de cancelar menciona perder la comida: ${cancelCopy?.text}`);
+      }
+      await clickText('Sí, cancelar');
+      await waitH1('Revisa y guarda');
+      state = await snap();
+      if (state.items.length !== 1 || !state.items[0].name.includes('Chocolate')) {
+        issues.push(`cancelar análisis alteró la revisión: ${JSON.stringify(state.items)}`);
+      }
+      await sleep(1700);
+      state = await snap();
+      if (state.items.length !== 1) issues.push(`respuesta tardía añadió alimentos: ${JSON.stringify(state.items)}`);
+
+      // 6) Network error while adding then going back to review.
+      await startBarcodeReview('s40-error');
+      await openAdd();
+      await clickText('Escribir');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Sin red');
+      await clickText('Estimar comida');
+      await waitFor(`!!Array.from(document.querySelectorAll('[role="alert"]')).find((e) => e.textContent.includes('Sin conexión'))`, 5000);
+      await clickText('Descartar');
+      const errorBackCopy = await expectDialog('S40 cancelar tras error', '¿Cancelar el nuevo alimento?', 'Seguir aquí', 'Sí, cancelar');
+      if (/se pierde la comida|no se guarda ninguna comida/i.test(errorBackCopy?.text || '')) {
+        issues.push(`aviso tras error menciona perder la comida: ${errorBackCopy?.text}`);
+      }
+      await clickText('Sí, cancelar');
+      await waitH1('Revisa y guarda');
+      state = await snap();
+      if (state.items.length !== 1 || !state.items[0].name.includes('Chocolate')) {
+        issues.push(`error de red alteró la revisión: ${JSON.stringify(state.items)}`);
+      }
+
+      // 7) Product not found then back (button and system back) returns to review.
+      await startBarcodeReview('s40-404-second');
+      await openAdd();
+      await clickText('Escanear código');
+      await waitH1('Escanear código');
+      await clickText('Número');
+      await waitH1('Número del código');
+      await fill('#bc', '7702004003508');
+      await clickText('Buscar producto');
+      await waitDocTitle('Producto', 6000);
+      const notFoundOk = await waitFor(`!!Array.from(document.querySelectorAll('main .notice h2')).find((h) => h.textContent.includes('No encontré este código'))`, 3000);
+      if (!notFoundOk) issues.push('no apareció No encontré este código mientras se añadía');
+      await clickSelector('button[aria-label="Escanear otro"]');
+      await waitH1('Escanear código', 4000);
+      const rescanHistory = await evaluate(`String(history.state || '')`);
+      if (!/\|revisar\|escanear$/.test(rescanHistory)) {
+        issues.push(`«Escanear otro» perdió la revisión: ${rescanHistory}`);
+      }
+      await browserBack();
+      await waitH1('Revisa y guarda', 4000);
+      state = await snap();
+      if (state.items.length !== 1 || !state.items[0].name.includes('Chocolate')) {
+        issues.push(`volver tras producto no encontrado alteró la revisión: ${JSON.stringify(state.items)}`);
+      }
+      await openAdd();
+      await clickText('Escanear código');
+      await waitH1('Escanear código');
+      await clickText('Número');
+      await waitH1('Número del código');
+      await fill('#bc', '7702004003508');
+      await clickText('Buscar producto');
+      await waitDocTitle('Producto', 6000);
+      await waitFor(`!!Array.from(document.querySelectorAll('main .notice h2')).find((h) => h.textContent.includes('No encontré este código'))`, 3000);
+      await browserBack();
+      await waitH1('Revisa y guarda', 4000);
+      state = await snap();
+      if (state.items.length !== 1) issues.push(`atrás del sistema tras 404 alteró la revisión: ${JSON.stringify(state.items)}`);
+
+      // 8) Product created while adding (not found -> manual) appends to the draft.
+      await startBarcodeReview('s40-404-second');
+      await openAdd();
+      await clickText('Escanear código');
+      await waitH1('Escanear código');
+      await clickText('Número');
+      await waitH1('Número del código');
+      await fill('#bc', '7709027046062');
+      await clickText('Buscar producto');
+      await waitDocTitle('Producto', 6000);
+      await waitFor(`!!Array.from(document.querySelectorAll('main .notice h2')).find((h) => h.textContent.includes('No encontré este código'))`, 3000);
+      await clickText('Escribir');
+      await waitH1('Datos del producto', 5000);
+      await fill('#pn', 'Galleta casera');
+      await fill('#pk', '400');
+      await fill('#pp', '30');
+      await clickText('Guardar y usar');
+      await waitH1('Galleta casera', 6000);
+      await clickText('Revisar y guardar');
+      await waitH1('Revisa y guarda', 6000);
+      state = await snap();
+      if (state.items.length !== 2 || !state.items[0].name.includes('Chocolate') ||
+          !state.items[1].name.includes('Galleta casera')) {
+        issues.push(`producto creado al añadir no se sumó: ${JSON.stringify(state.items)}`);
+      }
+
+      // 9) Dictation option only appears when a model is installed; Cancelar closes the chooser.
+      await load('dictation-ok');
+      await waitH1('Hoy');
+      await clickSelector('button[aria-label="Escribir comida"]');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Una pera');
+      await clickText('Estimar comida');
+      await waitH1('Revisa y guarda', 7000);
+      await openAdd();
+      const dictationDialog = await evaluate(`(() => {
+        const d = document.querySelector('[data-dialog-kind="choice"]');
+        return Array.from(d?.querySelectorAll('button') || []).map((b) => b.textContent.replace(/\\s+/g, ' ').trim());
+      })()`);
+      if (!dictationDialog.includes('Dictar') ||
+          !dictationDialog.includes('Tomar foto') || !dictationDialog.includes('Elegir de la galería') ||
+          !dictationDialog.includes('Escribir') || !dictationDialog.includes('Escanear código') ||
+          !dictationDialog.includes('Cancelar')) {
+        issues.push(`diálogo con dictado disponible incorrecto: ${JSON.stringify(dictationDialog)}`);
+      }
+      await clickText('Cancelar');
+      await waitFor(`!document.querySelector('[data-dialog-kind="choice"]')`, 2000);
+      await waitH1('Revisa y guarda');
+
+      // 10) Back from Review asks once for the whole meal; discard clears everything.
+      await startBarcodeReview('s40');
+      await addTextFromReview('Otra cosa');
+      await browserBack();
+      await expectDialog('S40 atrás desde revisar', '¿Descartar esta comida?', 'Seguir aquí', 'Sí, descartar');
+      await clickText('Sí, descartar');
+      await waitH1('Hoy');
+
+      // 10b) No AI key: the reviewed food stays and the reason is shown.
+      await startBarcodeReview('s40-nokey');
+      await openAdd();
+      await clickText('Escribir');
+      await waitH1('Nueva comida');
+      await fill('#meal-text', 'Una pera');
+      await clickText('Estimar comida');
+      await waitH1('Revisa y guarda', 7000);
+      const noKey = await evaluate(`document.querySelector('main .hint[role="alert"]')?.textContent || ''`);
+      if (!noKey.includes('clave de IA')) issues.push(`añadir sin clave no explicó el motivo: ${noKey}`);
+      if ((await snap()).items.length !== 1) issues.push('añadir sin clave alteró la revisión');
+
+      // 10c) Deleting an own product while adding goes back to the scanner with the meal intact.
+      await startBarcodeReview('product-custom');
+      await openAdd();
+      await clickText('Escanear código');
+      await waitH1('Escanear código');
+      await clickText('Número');
+      await waitH1('Número del código');
+      await fill('#bc', '7702004003508');
+      await clickText('Buscar producto');
+      await waitDocTitle('Producto', 6000);
+      await clickText('Corregir datos');
+      await waitH1('Datos del producto', 5000);
+      await clickText('Borrar producto guardado');
+      await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2000);
+      await clickText('Sí, borrar');
+      await waitH1('Escanear código', 4000);
+      await browserBack();
+      await waitH1('Revisa y guarda', 4000);
+      if ((await snap()).items.length !== 1) issues.push('borrar un producto propio al añadir perdió la comida');
+
+      // 10d) A photo that finishes loading after saving must not touch anything.
+      await startBarcodeReview('s40');
+      await evaluate(`(() => {
+        const original = FileReader.prototype.readAsDataURL;
+        FileReader.prototype.readAsDataURL = function (file) { setTimeout(() => original.call(this, file), 1500); };
+        return true;
+      })()`);
+      await setFile('main input[aria-label="Elegir foto de la galería"]');
+      await clickText('Guardar comida');
+      await waitH1('Hoy');
+      await sleep(2000);
+      await waitH1('Hoy', 500);
+      if ((await evaluate(`(window.__savedMeals || []).length`)) !== 1) issues.push('una foto tardía cambió lo guardado');
+
+      // 11) 320 px layout: review rows, add button, chooser and remove confirmation without clipping.
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 2, mobile: true });
+      await startBarcodeReview('s40');
+      await addTextFromReview('Adaptable');
+      await check('S40 Revisa 320');
+      const mobileReview = await evaluate(`(() => {
+        const doc = document.documentElement;
+        const buttons = Array.from(document.querySelectorAll('main .item-remove, main .review-add .btn')).map((b) => {
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent.trim() || b.getAttribute('aria-label') || '', w: Math.round(r.width), h: Math.round(r.height) };
+        });
+        return {
+          scrollWidth: doc.scrollWidth,
+          innerWidth: window.innerWidth,
+          small: buttons.filter((b) => b.h < 44 || b.w < 44),
+        };
+      })()`);
+      if (mobileReview.scrollWidth > mobileReview.innerWidth + 1) issues.push(`desborde horizontal S40 320px: ${JSON.stringify(mobileReview)}`);
+      if (mobileReview.small.length) issues.push(`objetivos táctiles pequeños S40 320px: ${JSON.stringify(mobileReview.small)}`);
+      await openAdd();
+      await check('S40 diálogo añadir 320');
+      const mobileDialog = await evaluate(`(() => {
+        const d = document.querySelector('[data-dialog-kind="choice"]');
+        const doc = document.documentElement;
+        const buttons = Array.from(d?.querySelectorAll('button') || []).map((b) => {
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent.replace(/\\s+/g, ' ').trim(), w: Math.round(r.width), h: Math.round(r.height), clipped: b.scrollWidth > b.clientWidth };
+        });
+        return { scrollWidth: doc.scrollWidth, innerWidth: window.innerWidth, buttons };
+      })()`);
+      if (mobileDialog.scrollWidth > mobileDialog.innerWidth + 1) issues.push(`desborde horizontal diálogo S40 320px: ${JSON.stringify(mobileDialog)}`);
+      if ((mobileDialog.buttons || []).some((b) => b.h < 44 || b.w < 44 || b.clipped)) {
+        issues.push(`botones del diálogo S40 cortados/pequeños a 320px: ${JSON.stringify(mobileDialog.buttons)}`);
+      }
+      await clickText('Cancelar');
+      await waitFor(`!document.querySelector('[data-dialog-kind="choice"]')`, 2000);
+      await clickSelector('button[aria-label="Quitar Ensalada"]');
+      await waitFor(`!!document.querySelector('[role="alertdialog"]')`, 2000);
+      await check('S40 quitar 320');
+      await clickText('Seguir aquí');
+      await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+
+      if (issues.length) {
+        failures.push({ name: 'S40 varios alimentos', issues });
+        console.log(`FAIL S40 varios alimentos\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   S40 varios alimentos  añadir por foto/texto/dictado/código, conserva gramos, quita filas, una sola comida y una sola foto');
       }
     }
 

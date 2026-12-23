@@ -15,6 +15,7 @@ pub const MANIFEST_URL: &str =
 const RELEASES_PAGE_URL: &str =
     "https://github.com/Santiago1809/app-calorias/releases/latest";
 const ALLOWED_APK_PREFIX: &str = "https://github.com/Santiago1809/app-calorias/releases/";
+pub const PRIVACY_POLICY_URL: &str = "https://aioniq-soma.vercel.app/privacidad";
 const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_NOTES_CHARS: usize = 300;
@@ -581,13 +582,7 @@ async fn resolve_browser_url(client: &reqwest::Client, manifest_url: &str) -> St
     }
 }
 
-#[tauri::command]
-pub async fn open_update_url(app: AppHandle) -> Result<(), String> {
-    let url = match build_client() {
-        Ok(client) => resolve_browser_url(&client, MANIFEST_URL).await,
-        Err(_) => RELEASES_PAGE_URL.to_string(),
-    };
-    validate_apk_url(&url)?;
+async fn open_external_url(app: &AppHandle, url: &str) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         let handle = app
@@ -608,6 +603,21 @@ pub async fn open_update_url(app: AppHandle) -> Result<(), String> {
         let _ = app;
         Err(format!("Abre este enlace en tu navegador: {url}"))
     }
+}
+
+#[tauri::command]
+pub async fn open_update_url(app: AppHandle) -> Result<(), String> {
+    let url = match build_client() {
+        Ok(client) => resolve_browser_url(&client, MANIFEST_URL).await,
+        Err(_) => RELEASES_PAGE_URL.to_string(),
+    };
+    validate_apk_url(&url)?;
+    open_external_url(&app, &url).await
+}
+
+#[tauri::command]
+pub async fn open_privacy_policy(app: AppHandle) -> Result<(), String> {
+    open_external_url(&app, PRIVACY_POLICY_URL).await
 }
 
 #[cfg(test)]
@@ -1479,6 +1489,16 @@ mod tests {
             RELEASES_PAGE_URL
         );
         assert!(validate_apk_url(RELEASES_PAGE_URL).is_ok());
+    }
+
+    #[test]
+    fn privacy_policy_url_matches_android_plugin() {
+        let plugin = include_str!(
+            "../gen/android/app/src/main/java/com/soma/calorias/InstallerPlugin.kt"
+        );
+        assert!(plugin.contains(&format!(
+            "PRIVACY_POLICY_URL = \"{PRIVACY_POLICY_URL}\""
+        )));
     }
 
     #[test]

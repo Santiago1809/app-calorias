@@ -2207,6 +2207,7 @@ pub fn run() {
             updater::download_update,
             updater::install_update,
             updater::open_update_url,
+            updater::open_privacy_policy,
             stt::transcribe_audio,
             stt::cancel_transcription,
             stt::release_stt_model,

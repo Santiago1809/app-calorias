@@ -575,7 +575,8 @@ svg { display: block; }
 /* ---- cuenta y nube (S43) ---- */
 .data-intro { padding: var(--s-4) var(--pad) 0; }
 .facts { list-style: none; margin: var(--s-3) var(--pad) 0; display: grid; gap: var(--s-3); color: var(--text-2); }
-.facts li { padding-top: var(--s-3); border-top: 1px solid var(--seam); }
+.facts li { padding-top: var(--s-3); border-top: 1px solid var(--seam); overflow-wrap: anywhere; }
+.policy-link { display: flex; width: calc(100% - 2 * var(--pad)); margin: var(--s-4) var(--pad) 0; white-space: normal; text-align: center; overflow-wrap: anywhere; }
 .check { display: grid; grid-template-columns: 28px 1fr; gap: var(--s-3); align-items: start; min-height: var(--tap); padding: var(--s-3) var(--s-4); border: 1px solid var(--seam); border-radius: var(--r-md); background: var(--surface); }
 .check input { width: 24px; height: 24px; margin: 0; accent-color: var(--orange); }
 .phrase { margin: var(--s-4) var(--pad) 0; padding: 0; list-style: none; counter-reset: w; display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1px; background: var(--seam); border: 1px solid var(--seam); border-radius: var(--r-md); overflow: hidden; }

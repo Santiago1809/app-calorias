@@ -12047,6 +12047,15 @@ fn CloudConsentView(ctx: Ctx) -> impl IntoView {
         ctx.cloud.error.set(None);
         request_back(ctx);
     };
+    let read_policy = move |_| {
+        ctx.cloud.error.set(None);
+        spawn_local(async move {
+            match bridge::open_privacy_policy().await {
+                Ok(()) => ctx.cloud.error.set(None),
+                Err(message) => ctx.cloud.error.set(Some(message)),
+            }
+        });
+    };
     view! {
         <main class="screen">
             <header class="topbar sub">
@@ -12060,7 +12069,7 @@ fn CloudConsentView(ctx: Ctx) -> impl IntoView {
             <ul class="facts">
                 <li>"Tus comidas, medidas, plan, metas, rutina, registros de ejercicio, productos propios y algunos ajustes."</li>
                 <li>"Se cifran en tu teléfono antes de salir. Nosotros no podemos leerlos."</li>
-                <li>"El servidor ve tu correo, tu dirección IP y datos técnicos como la fecha y el tamaño de cada cambio."</li>
+                <li>"El servidor ve tu correo, tu dirección IP y datos técnicos como la fecha y el tamaño de cada cambio. Google puede incluir tu nombre y tu foto de perfil."</li>
                 <li>"Nunca se suben tus claves de IA ni tus fotos."</li>
             </ul>
             <h2 class="subhead">"Dónde y para qué"</h2>
@@ -12069,7 +12078,18 @@ fn CloudConsentView(ctx: Ctx) -> impl IntoView {
                 <li>"Solo para sincronizar tus teléfonos. Sin publicidad y sin vender nada."</li>
                 <li>"Se conserva hasta que borres la cuenta. Puedes hacerlo aquí cuando quieras."</li>
             </ul>
+            <h2 class="subhead">"Quién responde y tus derechos"</h2>
+            <ul class="facts">
+                <li>"Santiago Aristizabal Henao, Calle 91c #84-97, Medellín, Colombia. Correo aioniqsas@gmail.com, teléfono 301 525 3814."</li>
+                <li>"Puedes conocer, corregir y borrar tus datos, pedir prueba de este permiso, retirarlo cuando quieras y quejarte ante la Superintendencia de Industria y Comercio."</li>
+            </ul>
+            <button
+                type="button"
+                class="btn btn-secondary policy-link"
+                on:click=read_policy
+            >"Leer la política de privacidad"</button>
             <h2 class="subhead">"Tu permiso"</h2>
+            <p class="help data-intro">"Tus comidas y medidas son datos sensibles: no estás obligado a autorizar que se guarden en la nube."</p>
             <form class="form" on:submit=move |ev| ev.prevent_default()>
                 <label class="check">
                     <input

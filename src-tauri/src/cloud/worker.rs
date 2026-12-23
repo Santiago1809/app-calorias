@@ -36,7 +36,8 @@ pub const DEFAULT_DEBOUNCE: Duration = Duration::from_secs(3);
 pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(5);
 pub const DEFAULT_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 pub const DEFAULT_REFRESH_MARGIN_MS: i64 = 60_000;
-const CONSENT_VERSION: &str = "2026-12-cloud-v1";
+// Must match `version` in landing/src/pages/privacidad.astro.
+const CONSENT_VERSION: &str = "2026-12-cloud-v2";
 const CLOUD_SYNC_ERROR_FALLBACK: &str = "No pude sincronizar con la nube.";
 const VAULT_KEY_ERROR: &str =
     "No pude leer la clave de la cuenta en este teléfono. Se reintentará.";
@@ -1905,5 +1906,17 @@ impl CloudSession {
             email: self.email.clone(),
             signed_out: self.signed_out,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn consent_version_matches_privacy_policy() {
+        let policy = include_str!("../../../landing/src/pages/privacidad.astro");
+        assert!(policy.contains(&format!(
+            "version = '{}'",
+            super::CONSENT_VERSION
+        )));
     }
 }

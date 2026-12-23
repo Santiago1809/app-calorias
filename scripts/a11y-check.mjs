@@ -1182,6 +1182,10 @@ function mockScript() {
           return { needs_permission: false };
         case 'open_update_url':
           return null;
+        case 'open_privacy_policy':
+          window.__cloudCalls.push({ cmd: 'open_privacy_policy' });
+          if (scenario === 'cloud-policy-error') throw 'No pude abrir el navegador.';
+          return null;
         case 'load_backup_summary':
           return {
             meals: 214,
@@ -5481,11 +5485,35 @@ async function main() {
         'Entiendo que si pierdo mi frase de 24 palabras nadie podrá recuperar lo que hay en la nube.',
         'En Supabase, en Fráncfort (Alemania). Entras con tu cuenta de Google.',
         'Nunca se suben tus claves de IA ni tus fotos.',
+        'El servidor ve tu correo, tu dirección IP y datos técnicos como la fecha y el tamaño de cada cambio. Google puede incluir tu nombre y tu foto de perfil.',
+        'Quién responde y tus derechos',
+        'Santiago Aristizabal Henao, Calle 91c #84-97, Medellín, Colombia. Correo aioniqsas@gmail.com, teléfono 301 525 3814.',
+        'Puedes conocer, corregir y borrar tus datos, pedir prueba de este permiso, retirarlo cuando quieras y quejarte ante la Superintendencia de Industria y Comercio.',
+        'Leer la política de privacidad',
+        'Tus comidas y medidas son datos sensibles: no estás obligado a autorizar que se guarden en la nube.',
         'Seguir sin cuenta',
         'Entrar con Google',
       ]) {
         if (!consentInfo.text.includes(expected)) issues.push(`falta texto de permiso: ${expected}`);
       }
+      await evaluate(`document.querySelectorAll('main input[type="checkbox"]')[0].click()`);
+      await sleep(60);
+      await clickText('Leer la política de privacidad');
+      await sleep(100);
+      const policyCall = await evaluate(`(() => {
+        const boxes = Array.from(document.querySelectorAll('main input[type="checkbox"]')).map((c) => c.checked);
+        return {
+          calls: (window.__cloudCalls || []).filter((c) => c.cmd === 'open_privacy_policy').length,
+          boxes,
+          alert: document.querySelector('main [role="alert"]')?.textContent || '',
+        };
+      })()`);
+      if (policyCall.calls !== 1 || policyCall.alert) issues.push(`botón política: ${JSON.stringify(policyCall)}`);
+      if (JSON.stringify(policyCall.boxes) !== JSON.stringify([true, false, false])) {
+        issues.push(`las casillas no se conservaron al abrir la política: ${JSON.stringify(policyCall.boxes)}`);
+      }
+      await evaluate(`document.querySelectorAll('main input[type="checkbox"]')[0].click()`);
+      await sleep(60);
       await clickText('Entrar con Google');
       await sleep(100);
       const missingFirst = await evaluate(`({ alert: document.querySelector('main [role="alert"]')?.textContent || '', calls: (window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_sign_in').length })`);
@@ -5519,6 +5547,27 @@ async function main() {
       await overflowCheck('S43 permiso');
       await clickText('Seguir sin cuenta');
       await waitH1('Ajustes');
+
+      // Privacy policy failure shows the cloud alert and keeps checkbox state.
+      await load('cloud-policy-error');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await check('S43 permiso política error');
+      await evaluate(`document.querySelectorAll('main input[type="checkbox"]')[1].click()`);
+      await sleep(60);
+      await clickText('Leer la política de privacidad');
+      await sleep(120);
+      const policyError = await evaluate(`({
+        alert: document.querySelector('main [role="alert"]')?.textContent || '',
+        boxes: Array.from(document.querySelectorAll('main input[type="checkbox"]')).map((c) => c.checked),
+        calls: (window.__cloudCalls || []).filter((c) => c.cmd === 'open_privacy_policy').length,
+      })`);
+      if (!policyError.alert.includes('No pude abrir el navegador') || policyError.calls !== 1 || JSON.stringify(policyError.boxes) !== JSON.stringify([false, true, false])) {
+        issues.push(`error de política: ${JSON.stringify(policyError)}`);
+      }
 
       // Cancelled Google stays without error.
       await load('cloud-cancel');

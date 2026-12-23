@@ -844,6 +844,12 @@ pub async fn open_update_url() -> Result<(), String> {
         .map(|_| ())
 }
 
+pub async fn open_privacy_policy() -> Result<(), String> {
+    invoke::<serde::de::IgnoredAny>("open_privacy_policy", None)
+        .await
+        .map(|_| ())
+}
+
 async fn analyze_command(
     cmd: &str,
     payload: Result<JsValue, String>,

@@ -4,6 +4,7 @@
     <string name="widget_label">"sôma · Balance"</string>
     <string name="widget_description">"Tu saldo de calorías del día, sin abrir la app."</string>
     <string name="widget_remaining_label">"Te quedan hoy"</string>
+    <string name="widget_remaining_short">"Te quedan"</string>
     <string name="widget_unit">"kcal"</string>
     <string name="widget_empty_balance">"—"</string>
     <string name="widget_empty_subtitle">"Abre sôma"</string>

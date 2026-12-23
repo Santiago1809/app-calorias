@@ -25,3 +25,6 @@
 __pycache__/
 *.pyc
 *.jsonl
+
+# Datos públicos del servidor propio; cada compilación usa los suyos
+/src-tauri/cloud.env

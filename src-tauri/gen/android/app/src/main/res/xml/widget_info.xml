@@ -3,6 +3,8 @@
     android:description="@string/widget_description"
     android:initialLayout="@layout/widget_balance"
     android:minHeight="110dp"
+    android:minResizeHeight="40dp"
+    android:minResizeWidth="110dp"
     android:minWidth="250dp"
     android:resizeMode="horizontal|vertical"
     android:targetCellHeight="2"

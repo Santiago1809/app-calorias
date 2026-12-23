@@ -310,8 +310,24 @@ a:hover { text-decoration-thickness: 2px; }
 .proveedores li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 24px; align-items: center; border-top: 1px solid var(--seam); }
 .proveedores a { padding: 13px 0; font-weight: 600; }
 .proveedores span { color: var(--text-3); }
+/* Privacy policy */
+.legal h1 { font-size: clamp(2.75rem, 7.4vw, 6rem); max-width: none; }
+.resumen { display: grid; gap: 16px; margin-top: 32px; }
+.resumen p:not(.letra) { font-size: 1.25rem; line-height: 1.45; }
+.legal .lista > section { display: grid; grid-template-columns: 5fr 7fr; gap: 20px clamp(32px, 6vw, 96px); padding: clamp(28px, 4vw, 48px) 0; border-top: 1px solid var(--seam); }
+.legal .lista h2 { display: block; font-size: clamp(1.5rem, 2.4vw, 2rem); }
+.legal .lista h2::before { content: none; }
+.legal .lista section > div { display: grid; gap: 18px; min-width: 0; }
+.legal section li { max-width: 62ch; padding-left: 22px; position: relative; font-size: 1.125rem; color: var(--text-2); }
+.legal section li + li { margin-top: 12px; }
+.legal section li::before { content: ''; position: absolute; left: 2px; top: 0.68em; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+.legal strong { color: var(--text); font-weight: 600; }
+.legal dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 24px; padding: 13px 0; border-top: 1px solid var(--seam); }
+.legal dl > div:first-child { border-top: 0; padding-top: 0; }
+.legal dt { color: var(--text-3); }
+.legal dd { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .cabeza, .lista > li { grid-template-columns: 1fr; }
+  .cabeza, .lista > li, .legal .lista > section { grid-template-columns: 1fr; }
   .cabeza .comida { width: 62vw; justify-self: end; }
   .proveedores li { padding-bottom: 12px; } .proveedores a { padding-bottom: 0; } .proveedores span { flex-basis: 100%; }
 }

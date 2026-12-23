@@ -1,0 +1,160 @@
+---
+import Base from '../layouts/Base.astro';
+
+// Single source of the policy. When what is collected, why, or who receives it changes, update
+// `version` here and CONSENT_VERSION in src-tauri/src/cloud/worker.rs together.
+const version = '2026-12-cloud-v2';
+const vigencia = '23 de diciembre de 2026';
+const responsable = {
+  nombre: 'Santiago Aristizabal Henao',
+  domicilio: 'Medellín, Colombia',
+  direccion: 'Calle 91c #84-97, Medellín, Colombia',
+  correo: 'aioniqsas@gmail.com',
+  telefono: '301 525 3814',
+  marcar: '+573015253814',
+};
+const LEY = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php?i=49981';
+const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php?i=76608#sp2';
+---
+<Base titulo="Privacidad en sôma" descripcion="Qué datos trata sôma, para qué, quién los recibe, cuánto se guardan y cómo pedir que se corrijan o se borren.">
+  <main id="contenido" class="guia legal">
+    <h1>Privacidad</h1>
+    <div class="resumen">
+      <p>sôma funciona completa sin cuenta. Así, lo que registras se queda en tu teléfono y nosotros no lo recibimos.</p>
+      <p>Si activas la nube, tus comidas y medidas se cifran en el teléfono antes de subir. La llave es tu frase de 24 palabras, que no tenemos. No vendemos datos ni mostramos publicidad.</p>
+      <p class="letra">Política de tratamiento de datos personales. Vigente desde el {vigencia}. Versión {version}.</p>
+    </div>
+    <div class="lista">
+      <section id="responsable">
+        <h2>Quién responde</h2>
+        <div>
+          <dl>
+            <div><dt>Responsable</dt><dd>{responsable.nombre}</dd></div>
+            <div><dt>Domicilio</dt><dd>{responsable.domicilio}</dd></div>
+            <div><dt>Dirección</dt><dd>{responsable.direccion}</dd></div>
+            <div><dt>Correo</dt><dd><a href={`mailto:${responsable.correo}`}>{responsable.correo}</a></dd></div>
+            <div><dt>Teléfono</dt><dd><a href={`tel:${responsable.marcar}`}>{responsable.telefono}</a></dd></div>
+          </dl>
+          <p>{responsable.nombre} atiende en persona las peticiones, consultas y reclamos sobre tus datos.</p>
+        </div>
+      </section>
+
+      <section id="telefono">
+        <h2>Lo que se queda en tu teléfono</h2>
+        <div>
+          <p>Comidas y sus fotos, medidas, perfil, plan, rutinas y ajustes. También tus claves de IA, que se guardan cifradas y nunca se suben a la nube.</p>
+          <p>El dictado se convierte en texto dentro del teléfono. El audio no se envía.</p>
+        </div>
+      </section>
+
+      <section id="terceros">
+        <h2>Lo que envías a otros servicios</h2>
+        <div>
+          <p>Tu teléfono se comunica directamente con estos servicios, sin pasar por nosotros. Cada uno aplica su propia política y puede estar fuera de Colombia.</p>
+          <ul>
+            <li><strong>Gemini, OpenAI o Anthropic,</strong> el que elijas y con tu clave: las fotos y textos de comida que pides analizar, los nombres de alimentos que se buscan en la web y las fotos de máquinas de gimnasio. Si generas una rutina, también tu perfil, meta, medidas y preferencias.</li>
+            <li><strong>Open Food Facts:</strong> el código de barras que escaneas.</li>
+            <li><strong>GitHub:</strong> la descarga de actualizaciones, voces para el dictado e imágenes de ejercicios.</li>
+          </ul>
+          <p>Todos ven tu dirección IP, como cualquier sitio que visitas.</p>
+        </div>
+      </section>
+
+      <section id="nube">
+        <h2>Lo que guarda la nube</h2>
+        <div>
+          <p>Solo si creas una cuenta. Está pensada para personas de 18 años o más que viven en Colombia.</p>
+          <ul>
+            <li><strong>Cifrado, no podemos leerlo:</strong> comidas, medidas, perfil, plan, metas, rutina, registros de ejercicio, productos propios y algunos ajustes.</li>
+            <li><strong>De tu cuenta de Google:</strong> tu correo, un identificador y, si Google los incluye, tu nombre y foto de perfil. No recibimos tu contraseña.</li>
+            <li><strong>Datos técnicos:</strong> dirección IP, tipo de dispositivo, un identificador del teléfono en sôma, y la fecha y el tamaño de cada cambio.</li>
+            <li><strong>Tu autorización:</strong> qué versión aceptaste, cuándo, y que confirmaste ser mayor de edad.</li>
+          </ul>
+          <p>Las fotos de tus comidas y tus claves de IA no se suben.</p>
+        </div>
+      </section>
+
+      <section id="finalidad">
+        <h2>Para qué se usan</h2>
+        <div>
+          <ul>
+            <li>Reconocer tu cuenta y sincronizar tus teléfonos.</li>
+            <li>Mantener el servicio seguro y resolver fallas.</li>
+            <li>Responder cuando nos escribes y cumplir la ley.</li>
+          </ul>
+          <p>Nada más. No hacemos perfiles ni usamos tus datos para publicidad.</p>
+        </div>
+      </section>
+
+      <section id="sensibles">
+        <h2>Datos de salud</h2>
+        <div>
+          <p>Tus comidas, medidas y ejercicio pueden revelar información sobre tu salud, y la ley los trata como datos sensibles. No estás obligado a autorizar que se guarden en la nube. Si no lo haces, sôma sigue funcionando igual en tu teléfono.</p>
+        </div>
+      </section>
+
+      <section id="lugar">
+        <h2>Dónde están</h2>
+        <div>
+          <p>En servidores de Supabase en Fráncfort, Alemania. Supabase aloja la base de datos y el acceso por encargo nuestro. Google confirma tu identidad cuando entras.</p>
+          <p>Esta página está alojada en Vercel, que recibe tu dirección IP al visitarla. No usa cookies de seguimiento ni analítica.</p>
+        </div>
+      </section>
+
+      <section id="plazos">
+        <h2>Cuánto tiempo se guardan</h2>
+        <div>
+          <dl>
+            <div><dt>Cuenta y datos cifrados</dt><dd>Hasta que borres la cuenta</dd></div>
+            <div><dt>Registros técnicos del servidor</dt><dd>1 día</dd></div>
+            <div><dt>Mensajes que nos envías</dt><dd>1 año después de resolverlos</dd></div>
+          </dl>
+          <p>La base de datos estará vigente mientras exista el servicio de nube. Si lo cerramos, te avisaremos antes para que conserves tus datos en el teléfono y luego la borraremos.</p>
+        </div>
+      </section>
+
+      <section id="derechos">
+        <h2>Tus derechos</h2>
+        <div>
+          <ul>
+            <li>Conocer, actualizar y corregir tus datos.</li>
+            <li>Pedir prueba de la autorización que diste.</li>
+            <li>Saber cómo se han usado.</li>
+            <li>Retirar la autorización o pedir que se borren.</li>
+            <li>Consultarlos gratis.</li>
+            <li>Presentar una queja ante la <a href="https://www.sic.gov.co">Superintendencia de Industria y Comercio</a>, después de habernos hecho la consulta o el reclamo.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="borrar">
+        <h2>Borrar tu cuenta</h2>
+        <div>
+          <p>En sôma, abre Ajustes, Cuenta y nube, Borrar cuenta y nube. Se eliminan la cuenta, los datos cifrados y el registro de tu autorización, y con eso la retiras. Lo que hay en tu teléfono se conserva.</p>
+          <p>Cerrar sesión no borra nada de la nube. Si ya no tienes la app, pídelo por correo.</p>
+        </div>
+      </section>
+
+      <section id="solicitudes">
+        <h2>Cómo hacer una solicitud</h2>
+        <div>
+          <p>Escribe a <a href={`mailto:${responsable.correo}`}>{responsable.correo}</a> desde el correo de tu cuenta y cuéntanos qué necesitas. Si es un reclamo, incluye los hechos, una dirección de contacto y los documentos que quieras aportar.</p>
+          <ul>
+            <li><strong>Consultas:</strong> respondemos en máximo 10 días hábiles. Si no alcanzamos, te decimos por qué y respondemos en los 5 días hábiles siguientes.</li>
+            <li><strong>Reclamos:</strong> respondemos en máximo 15 días hábiles, que pueden extenderse 8 más si te explicamos el motivo.</li>
+            <li><strong>Si falta información,</strong> te la pedimos en los 5 días siguientes. Si pasan 2 meses sin respuesta, se entiende que desististe.</li>
+          </ul>
+          <p>Como tus datos van cifrados, no podemos leerlos ni corregirlos por ti. Los ves y los corriges desde la app. Nunca te pediremos tu frase de 24 palabras.</p>
+        </div>
+      </section>
+
+      <section id="cambios">
+        <h2>Cambios en esta política</h2>
+        <div>
+          <p>Los cambios importantes se avisan aquí y en la app antes de aplicarse. Si cambia para qué usamos tus datos, te pediremos una autorización nueva.</p>
+          <p class="letra">Normas aplicables: <a href={LEY}>Ley 1581 de 2012</a> y <a href={DECRETO}>Decreto 1074 de 2015</a>.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+</Base>

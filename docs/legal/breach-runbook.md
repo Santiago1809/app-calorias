@@ -1,15 +1,15 @@
 # Runbook de incidentes de seguridad
 
-> **BORRADOR — plantilla por revisar por un abogado antes de su uso.** No es asesoría legal. No afirma certificación ni cumplimiento. Sustituye los marcadores `[...]`.
+> **BORRADOR — plantilla por revisar por un abogado antes de su uso.** No es asesoría legal. No afirma certificación ni cumplimiento. Las plantillas de la sección 7 se rellenan en cada incidente.
 
 Objetivo: detectar, contener y documentar un incidente, y decidir con criterio —no por reflejo— cuándo notificar. Los plazos y umbrales dependen de la jurisdicción y de los hechos; el abogado debe validar este procedimiento antes de abrir el servicio.
 
 ## 0. Antes de que ocurra
 
-- Dueño del incidente: `[NOMBRE_RESPONSABLE]` · correo `[CORREO_CONTACTO]` · teléfono `[TELEFONO_CONTACTO]`.
+- Dueño del incidente: el responsable indicado en la [política publicada](../../landing/src/pages/privacidad.astro).
 - Contacto del encargado: Supabase (según el DPA, notifica «without undue delay, and where feasible, within forty-eight (48) hours»: https://supabase.com/legal/customer-resources/data-processing-addendum).
-- Autoridades: `[AUTORIDAD_DE_CONTROL]` (UE), SIC (Colombia), fiscalía estatal de California y fiscalía general de Washington si procede.
-- Bitácora de incidentes: `[RUTA_PRIVADA_FUERA_DEL_REPO]`. **Nunca** registrar datos de comidas ni claves en la bitácora.
+- Autoridades: SIC (Colombia). Si hubiera usuarios fuera de Colombia: autoridad de control de la UE, fiscalía estatal de California y fiscalía general de Washington si procede.
+- Bitácora de incidentes: en un lugar privado, fuera del repositorio. **Nunca** registrar datos de comidas ni claves en la bitácora.
 
 ## 1. Detección
 
@@ -35,7 +35,7 @@ Contención: rotar credenciales del proyecto, revocar sesiones, revisar polític
 
 El artículo 33.1 establece: «In the case of a personal data breach, the controller shall without undue delay and, where feasible, not later than 72 hours after having become aware of it, notify the personal data breach to the supervisory authority ... unless the personal data breach is unlikely to result in a risk to the rights and freedoms of natural persons», y añade que si la notificación se hace fuera de plazo debe ir acompañada de las razones del retraso. Fuente: https://gdpr-info.eu/art-33-gdpr/ .
 
-Si el responsable no está establecido en la UE, debe designar representante conforme al art. 27 y notificar a la autoridad competente; `[AUTORIDAD_DE_CONTROL]` debe confirmarse con abogado. La notificación debe contener, como mínimo (art. 33.3):
+Si el responsable no está establecido en la UE, debe designar representante conforme al art. 27 y notificar a la autoridad competente, que debe confirmarse con abogado. La notificación debe contener, como mínimo (art. 33.3):
 
 1. Naturaleza del incidente, categorías y número aproximado de interesados y de registros.
 2. Nombre y contacto del DPO o punto de contacto.
@@ -90,7 +90,7 @@ Responsable de la decisión: [nombre]
 Notificación de violación de datos personales — [ID]
 
 Responsable: [NOMBRE_RESPONSABLE]
-Contacto: [CORREO_CONTACTO] / [DPO_O_NO_PROCEDE]
+Contacto: [CORREO_CONTACTO]
 Fecha y hora de conocimiento: [UTC]
 Naturaleza del incidente: [descripción factual]
 Categorías de interesados: [..]
@@ -116,8 +116,7 @@ Qué pasó: [..]
 Qué datos se vieron afectados: [..]
 Qué consecuencias puede tener: [..]
 Qué hemos hecho: [..]
-Qué puedes hacer tú: [cambiar contraseña, revisar la frase de recuperación,
-etc.]
+Qué puedes hacer tú: [revisar la cuenta de Google, la frase de recuperación, etc.]
 Contacto para preguntas: [CORREO_CONTACTO]
 
 No te pediremos tu frase de recuperación ni tu clave de IA por correo.

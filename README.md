@@ -5,7 +5,7 @@
 <h3 align="center">Tu balance de calorías, en una foto.</h3>
 
 <p align="center">
-  Registra lo que comes con una foto, texto, voz o código de barras, ve cuántas calorías te quedan hoy y sigue tu progreso. Gratis, sin cuentas y con tus datos solo en tu teléfono.
+  Registra lo que comes con una foto, texto, voz o código de barras, ve cuántas calorías te quedan hoy y sigue tu progreso. Gratis y sin cuenta obligatoria: tus datos se quedan en tu teléfono, salvo que actives la nube cifrada.
 </p>
 
 <p align="center">
@@ -93,7 +93,8 @@ Gemini, OpenAI o Anthropic, con el modelo elegido desde una lista que puedes act
 
 ## Privacidad
 
-- **Sin cuentas ni servidor propio.** Comidas, peso y rutinas viven en una base SQLite en tu teléfono. Puedes llevarte una copia a un archivo (exportar/importar) o compartirla; las copias nunca incluyen claves de IA.
+- **Funciona completa sin cuenta.** Comidas, peso y rutinas viven en una base SQLite en tu teléfono. Puedes llevarte una copia a un archivo (exportar/importar) o compartirla; las copias nunca incluyen claves de IA.
+- **La nube es opcional.** Entras con Google y tus datos se cifran en el teléfono antes de subir, con una frase de 24 palabras que solo tienes tú ([cómo funciona](docs/cloud-sync.md)). Las fotos y las claves de IA no se suben.
 - **Tu clave de IA es tuya:** se guarda cifrada en tu teléfono con Android Keystore, no sale en copias de seguridad y solo se usa para llamar al proveedor que elegiste ([detalles](docs/ai-keys.md)).
 - **Qué sale del teléfono, y solo cuando lo pides:**
   - la foto o el texto de una comida, a tu proveedor de IA;
@@ -101,6 +102,7 @@ Gemini, OpenAI o Anthropic, con el modelo elegido desde una lista que puedes act
   - las fotos de las máquinas de gimnasio, al mismo proveedor, para identificarlas; no se guardan en el teléfono;
   - nombres de alimentos, para buscar sus calorías en la web;
   - el código de barras, a Open Food Facts.
+- **Política completa:** [aioniq-soma.vercel.app/privacidad](https://aioniq-soma.vercel.app/privacidad).
 - Las descargas (actualizaciones, modelos de voz, imágenes de ejercicios) solo se aceptan desde orígenes permitidos, con tamaño máximo y verificación de contenido.
 
 ## Cómo está hecha

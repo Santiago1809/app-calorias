@@ -15,7 +15,7 @@ mod logic;
 
 use bridge::{
     AnalyzeErrorDto, BackupPreviewDto, BackupSummaryDto, BarcodeLookupDto,
-    BarcodeProductDto, DayStatusDto, HistoryReportDto,
+    BarcodeProductDto, CloudChangedEvent, CloudStatusDto, DayStatusDto, HistoryReportDto,
     LabelReadingDto, MealDto, MeasurementDto, NutrientsDto, PlanOverviewDto, ProfileDto,
     ModelOptionDto, ProviderSettingsDto, RoutineLogDto, RoutinePreferencesDto, RoutineRecordDto,
     RoutineStateDto, SaveItemPayload, SettingsDto, SttModelTestDto, TodayDto,
@@ -97,6 +97,11 @@ use logic::{
     VoiceCardState, VoiceModel, DICTATION_GO_TO_VOICE_LABEL, DICTATION_NO_MODEL_MESSAGE,
     backup_photo_note, backup_period_label, backup_preview_meta, export_password_values,
     export_result_message, import_preview_line, import_result_summary, safety_location,
+    cloud_check_answers_payload, cloud_check_answers_valid, cloud_consent_error,
+    cloud_data_dialog_suffix, cloud_data_intro, cloud_finish_stack, cloud_is_linked,
+    cloud_last_sync_label, cloud_leave_flow_stack, cloud_phrase_count_label,
+    cloud_phrase_payload, cloud_phrase_ready, cloud_refresh_allowed, cloud_settings_subtitle,
+    cloud_skipped_note, cloud_status_label,
 };
 
 #[cfg(feature = "dictation")]
@@ -149,6 +154,11 @@ enum Screen {
     VozPrueba,
     Datos,
     DatosImportar,
+    Nube,
+    NubeFrase,
+    NubeComprobar,
+    NubeEscribir,
+    NubeActiva,
 }
 
 impl Screen {
@@ -176,6 +186,10 @@ impl Screen {
             Screen::VozPrueba => "Probar modelo de voz",
             Screen::Datos => "Tus datos",
             Screen::DatosImportar => "Importar",
+            Screen::Nube | Screen::NubeActiva => "Cuenta y nube",
+            Screen::NubeFrase => "Tu frase",
+            Screen::NubeComprobar => "Comprueba tu frase",
+            Screen::NubeEscribir => "Escribe tu frase",
         }
     }
 
@@ -206,6 +220,11 @@ impl Screen {
             Screen::VozPrueba => "voz_prueba",
             Screen::Datos => "datos",
             Screen::DatosImportar => "datos_importar",
+            Screen::Nube => "nube",
+            Screen::NubeFrase => "nube_frase",
+            Screen::NubeComprobar => "nube_comprobar",
+            Screen::NubeEscribir => "nube_escribir",
+            Screen::NubeActiva => "nube_activa",
         }
     }
 
@@ -251,6 +270,11 @@ impl Screen {
             "voz_prueba" => Screen::VozPrueba,
             "datos" => Screen::Datos,
             "datos_importar" => Screen::DatosImportar,
+            "nube" => Screen::Nube,
+            "nube_frase" => Screen::NubeFrase,
+            "nube_comprobar" => Screen::NubeComprobar,
+            "nube_escribir" => Screen::NubeEscribir,
+            "nube_activa" => Screen::NubeActiva,
             _ => return None,
         })
     }
@@ -666,6 +690,37 @@ impl ManualForm {
 }
 
 #[derive(Clone, Copy)]
+struct CloudUi {
+    status: RwSignal<Option<CloudStatusDto>>,
+    words: RwSignal<Vec<String>>,
+    check_positions: RwSignal<Vec<usize>>,
+    answers: RwSignal<[String; 3]>,
+    phrase_input: RwSignal<String>,
+    busy: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+    seq: RwSignal<u64>,
+    sync_busy: RwSignal<bool>,
+    status_seq: RwSignal<u64>,
+}
+
+impl CloudUi {
+    fn new() -> Self {
+        Self {
+            status: RwSignal::new(None),
+            words: RwSignal::new(Vec::new()),
+            check_positions: RwSignal::new(Vec::new()),
+            answers: RwSignal::new([String::new(), String::new(), String::new()]),
+            phrase_input: RwSignal::new(String::new()),
+            busy: RwSignal::new(false),
+            error: RwSignal::new(None),
+            seq: RwSignal::new(0),
+            sync_busy: RwSignal::new(false),
+            status_seq: RwSignal::new(0),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Ctx {
     screen: RwSignal<Screen>,
     nav_stack: RwSignal<NavStack<Screen>>,
@@ -674,6 +729,8 @@ struct Ctx {
     nav_restoring: RwSignal<bool>,
     nav_bypass_confirm: RwSignal<bool>,
     nav_resetting: RwSignal<bool>,
+    nav_settle_replace: RwSignal<Option<NavStack<Screen>>>,
+    cloud: CloudUi,
     confirm_copy: RwSignal<Option<ConfirmDialogCopy>>,
     confirm_meta: RwSignal<Option<ConfirmMeta>>,
     confirm_guard: RwSignal<bool>,
@@ -1139,6 +1196,8 @@ enum ConfirmAction {
     CancelRoutineGenerationStay,
     RemoveAllMachines,
     RemoveDraftItem(usize),
+    CloudSignOut,
+    CloudDeleteAccount,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1506,6 +1565,7 @@ fn nav_state_for(ctx: Ctx, screen: Screen) -> NavState {
         Screen::Texto => {
             !ctx.dictation_text.get_untracked().trim().is_empty() || dictation_is_busy(ctx)
         }
+        Screen::NubeFrase | Screen::NubeComprobar | Screen::NubeEscribir => true,
         _ => false,
     };
     NavState {
@@ -1550,6 +1610,9 @@ fn nav_leave_reason(ctx: Ctx, screen: Screen) -> ConfirmReason {
             }
         }
         Screen::Texto => ConfirmReason::DiscardText,
+        Screen::NubeFrase | Screen::NubeComprobar | Screen::NubeEscribir => {
+            ConfirmReason::CloudLeaveSetup
+        }
         _ => ConfirmReason::DiscardText,
     }
 }
@@ -1669,6 +1732,13 @@ fn apply_leave_confirmation(ctx: Ctx, reason: ConfirmReason) {
         ConfirmReason::CancelRoutineGeneration => {
             cancel_routine_generation(ctx);
         }
+        ConfirmReason::CloudLeaveSetup => {
+            cloud_leave_flow(ctx, true);
+            return;
+        }
+        ConfirmReason::CloudSignOut
+        | ConfirmReason::CloudDeleteAccount
+        | ConfirmReason::CloudLostPhrase => {}
         ConfirmReason::DeleteMeal
         | ConfirmReason::DeleteSavedProduct
         | ConfirmReason::RemoveDraftItem => {}
@@ -1705,6 +1775,8 @@ fn confirm_danger(ctx: Ctx) {
         ConfirmAction::CancelRoutineGenerationStay => cancel_routine_generation(ctx),
         ConfirmAction::RemoveAllMachines => remove_all_machines(ctx),
         ConfirmAction::RemoveDraftItem(index) => remove_draft_item_at(ctx, index),
+        ConfirmAction::CloudSignOut => cloud_sign_out_confirmed(ctx),
+        ConfirmAction::CloudDeleteAccount => cloud_delete_account_confirmed(ctx),
     }
 }
 
@@ -1748,6 +1820,17 @@ fn any_dialog_open(ctx: Ctx) -> bool {
 }
 
 fn handle_popstate(ctx: Ctx, raw: Option<&str>) {
+    if let Some(target) = ctx.nav_settle_replace.get_untracked() {
+        ctx.nav_settle_replace.set(None);
+        ctx.nav_restoring.set(false);
+        ctx.nav_resetting.set(false);
+        ctx.nav_history_pending.set(false);
+        ctx.nav_bypass_confirm.set(false);
+        ctx.nav_stack.set(target.clone());
+        history_replace_state(&target);
+        apply_screen(ctx, target.current());
+        return;
+    }
     if ctx.nav_restoring.get_untracked() {
         ctx.nav_restoring.set(false);
         ctx.nav_history_pending.set(false);
@@ -6059,6 +6142,20 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
                     </span>
                     <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
                 </button>
+                {move || {
+                    ctx.cloud.status.get().filter(|s| s.available).map(|status| {
+                        let subtitle = cloud_settings_subtitle(&status.state, status.email.as_deref());
+                        view! {
+                            <button type="button" class="nav-row" on:click=move |_| open_cloud(ctx)>
+                                <span>
+                                    <strong>"Cuenta y nube"</strong>
+                                    <small>{subtitle}</small>
+                                </span>
+                                <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                            </button>
+                        }
+                    })
+                }}
                 <button type="button" class="nav-row" on:click=move |_| open_datos(ctx)>
                     <span>
                         <strong>"Tus datos"</strong>
@@ -10525,6 +10622,8 @@ fn App() -> impl IntoView {
         nav_restoring: RwSignal::new(false),
         nav_bypass_confirm: RwSignal::new(false),
         nav_resetting: RwSignal::new(false),
+        nav_settle_replace: RwSignal::new(None),
+        cloud: CloudUi::new(),
         confirm_copy: RwSignal::new(None),
         confirm_meta: RwSignal::new(None),
         confirm_guard: RwSignal::new(false),
@@ -10661,6 +10760,33 @@ fn App() -> impl IntoView {
     };
 
     history_replace_state(&ctx.nav_stack.get_untracked());
+    refresh_cloud_status(ctx);
+
+    spawn_local(async move {
+        let listener = bridge::listen_cloud_changed(move |evt| render_cloud_changed(ctx, evt)).await;
+        if let Some(listener) = listener {
+            CLOUD_CHANGED_LISTENER.with(|slot| {
+                *slot.borrow_mut() = Some(listener);
+            });
+        }
+    });
+
+    // Leave the cloud flow (phrase/check/write) clears the in-memory phrase.
+    Effect::new(move |_| {
+        let screen = ctx.screen.get();
+        if cloud_is_flow_screen(screen) {
+            return;
+        }
+        let cloud = ctx.cloud;
+        let has_phrase = !cloud.words.get_untracked().is_empty()
+            || !cloud.check_positions.get_untracked().is_empty()
+            || !cloud.phrase_input.get_untracked().is_empty()
+            || cloud.answers.with(|a| a.iter().any(|v| !v.is_empty()));
+        if has_phrase || cloud.busy.get_untracked() {
+            cloud_clear_phrase(cloud);
+            cloud.busy.set(false);
+        }
+    });
 
     // popstate keeps the S16 stack aligned with browser/Android back.
     Effect::new(move |_| {
@@ -10758,8 +10884,11 @@ fn App() -> impl IntoView {
                             announce(ctx, DICTATION_ANNOUNCE_CANCELLED_BG);
                         }
                     }
-                } else if ctx.screen.get_untracked() == Screen::Escanear {
-                    start_live_scan(ctx);
+                } else {
+                    cloud_sync_on_foreground(ctx);
+                    if ctx.screen.get_untracked() == Screen::Escanear {
+                        start_live_scan(ctx);
+                    }
                 }
             });
             let _ = doc.add_event_listener_with_callback(
@@ -10854,6 +10983,11 @@ fn App() -> impl IntoView {
                 Screen::VozPrueba => view! { <VoiceTestView ctx=ctx /> }.into_any(),
                 Screen::Datos => view! { <DatosView ctx=ctx /> }.into_any(),
                 Screen::DatosImportar => view! { <DatosImportarView ctx=ctx /> }.into_any(),
+                Screen::Nube => view! { <CloudConsentView ctx=ctx /> }.into_any(),
+                Screen::NubeFrase => view! { <CloudPhraseView ctx=ctx /> }.into_any(),
+                Screen::NubeComprobar => view! { <CloudCheckView ctx=ctx /> }.into_any(),
+                Screen::NubeEscribir => view! { <CloudWriteView ctx=ctx /> }.into_any(),
+                Screen::NubeActiva => view! { <CloudActiveView ctx=ctx /> }.into_any(),
             }
         }}
         <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
@@ -10865,6 +10999,36 @@ fn App() -> impl IntoView {
 }
 
 
+fn cloud_sync_on_foreground(ctx: Ctx) {
+    let linked = ctx
+        .cloud
+        .status
+        .with(|s| s.as_ref().is_some_and(|v| cloud_is_linked(&v.state)));
+    if !linked {
+        return;
+    }
+    spawn_local(async move {
+        let _ = bridge::cloud_sync_now().await;
+        refresh_cloud_status(ctx);
+    });
+}
+
+fn open_cloud(ctx: Ctx) {
+    ctx.cloud.error.set(None);
+    ctx.cloud.busy.set(false);
+    let state = ctx
+        .cloud
+        .status
+        .with(|s| s.as_ref().map(|v| v.state.clone()))
+        .unwrap_or_default();
+    if state == "linked" || state == "signed_out" {
+        refresh_cloud_status(ctx);
+        nav(ctx, NavOp::Push(Screen::NubeActiva));
+    } else {
+        nav(ctx, NavOp::Push(Screen::Nube));
+    }
+}
+
 fn open_datos(ctx: Ctx) {
     ctx.backup_error.set(None);
     ctx.backup_message.set(None);
@@ -10875,6 +11039,399 @@ fn open_datos(ctx: Ctx) {
         }
         nav(ctx, NavOp::Push(Screen::Datos));
     });
+}
+
+fn cloud_clear_phrase(cloud: CloudUi) {
+    cloud.words.set(Vec::new());
+    cloud.check_positions.set(Vec::new());
+    cloud.answers.set([String::new(), String::new(), String::new()]);
+    cloud.phrase_input.set(String::new());
+}
+
+fn cloud_is_flow_screen(screen: Screen) -> bool {
+    matches!(
+        screen,
+        Screen::NubeFrase | Screen::NubeComprobar | Screen::NubeEscribir
+    )
+}
+
+fn refresh_cloud_status(ctx: Ctx) {
+    let cloud = ctx.cloud;
+    let seq = cloud.status_seq.get_untracked().wrapping_add(1);
+    cloud.status_seq.set(seq);
+    spawn_local(async move {
+        if let Ok(status) = bridge::cloud_status().await
+            && cloud.status_seq.get_untracked() == seq
+        {
+            cloud.status.set(Some(status));
+        }
+    });
+}
+
+fn replace_stack_landing(ctx: Ctx, new_stack: NavStack<Screen>, current_depth: usize) {
+    let target_depth = new_stack.depth();
+    let delta = target_depth as isize - current_depth as isize;
+    ctx.nav_stack.set(new_stack.clone());
+    ctx.nav_history_pending.set(false);
+    ctx.nav_bypass_confirm.set(false);
+    if delta == 0 {
+        ctx.nav_resetting.set(false);
+        history_replace_state(&new_stack);
+    } else if delta < 0 {
+        ctx.nav_settle_replace.set(Some(new_stack.clone()));
+        ctx.nav_resetting.set(true);
+        if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
+            let _ = history.go_with_delta(delta as i32);
+        }
+    } else {
+        ctx.nav_resetting.set(false);
+        history_push_state(&new_stack);
+    }
+    apply_screen(ctx, new_stack.current());
+}
+
+fn cloud_finish_to_active(ctx: Ctx) {
+    let stack = ctx.nav_stack.get_untracked();
+    let depth = stack.depth();
+    cloud_clear_phrase(ctx.cloud);
+    ctx.cloud.busy.set(false);
+    let target = match cloud_finish_stack(&stack, Screen::Ajustes, Screen::NubeActiva) {
+        Some((target, _)) => target,
+        None => {
+            let mut fallback = NavStack::new(Screen::Hoy);
+            fallback.push(Screen::Ajustes);
+            fallback.push(Screen::NubeActiva);
+            fallback
+        }
+    };
+    replace_stack_landing(ctx, target, depth);
+}
+
+fn cloud_return_to_ajustes(ctx: Ctx) {
+    let stack = ctx.nav_stack.get_untracked();
+    let depth = stack.depth();
+    cloud_clear_phrase(ctx.cloud);
+    ctx.cloud.busy.set(false);
+    if let Some((target, _)) = return_to_screen(&stack, Screen::Ajustes) {
+        replace_stack_landing(ctx, target, depth);
+    } else {
+        nav(ctx, NavOp::ResetToHome);
+    }
+}
+
+fn cloud_leave_flow(ctx: Ctx, call_cancel_setup: bool) {
+    let cloud = ctx.cloud;
+    let seq = cloud.seq.get_untracked().wrapping_add(1);
+    cloud.seq.set(seq);
+    cloud.busy.set(false);
+    cloud_clear_phrase(cloud);
+    if call_cancel_setup {
+        spawn_local(async move {
+            let _ = bridge::cloud_cancel_setup().await;
+        });
+    }
+    let stack = ctx.nav_stack.get_untracked();
+    let depth = stack.depth();
+    if let Some((target, _)) =
+        cloud_leave_flow_stack(&stack, &[Screen::Nube, Screen::NubeActiva])
+    {
+        replace_stack_landing(ctx, target, depth);
+    } else if let Some((target, _)) = return_to_screen(&stack, Screen::Ajustes) {
+        replace_stack_landing(ctx, target, depth);
+    } else {
+        nav(ctx, NavOp::ResetToHome);
+    }
+}
+
+fn cloud_sign_in_clicked(ctx: Ctx, adult: bool, health: bool, phrase_loss: bool) {
+    let cloud = ctx.cloud;
+    if cloud.busy.get_untracked() {
+        return;
+    }
+    if let Some(message) = cloud_consent_error(adult, health, phrase_loss) {
+        cloud.error.set(Some(message.to_string()));
+        return;
+    }
+    cloud.error.set(None);
+    cloud.busy.set(true);
+    let seq = cloud.seq.get_untracked().wrapping_add(1);
+    cloud.seq.set(seq);
+    let origin = ctx.screen.get_untracked();
+    spawn_local(async move {
+        let result = bridge::cloud_sign_in(adult, health, phrase_loss).await;
+        if cloud.seq.get_untracked() != seq {
+            return;
+        }
+        if ctx.screen.get_untracked() != origin {
+            cloud.busy.set(false);
+            // The person left while Google was open: drop the half-made setup.
+            if matches!(&result, Ok(dto) if dto.outcome == "new" || dto.outcome == "existing") {
+                let _ = bridge::cloud_cancel_setup().await;
+            }
+            refresh_cloud_status(ctx);
+            return;
+        }
+        match result {
+            Ok(dto) => {
+                cloud.error.set(None);
+                match dto.outcome.as_str() {
+                    "cancelled" => cloud.busy.set(false),
+                    "new" => {
+                        let words = dto.words.unwrap_or_default();
+                        let check = dto.check.unwrap_or_default();
+                        if words.len() != 24 || check.len() != 3 {
+                            cloud.busy.set(false);
+                            cloud.error.set(Some(
+                                "No se pudo preparar tu frase. Inténtalo de nuevo.".into(),
+                            ));
+                            return;
+                        }
+                        cloud_clear_phrase(cloud);
+                        cloud.words.set(words);
+                        cloud.check_positions.set(check);
+                        cloud.busy.set(false);
+                        nav(ctx, NavOp::Push(Screen::NubeFrase));
+                    }
+                    "existing" => {
+                        cloud_clear_phrase(cloud);
+                        cloud.busy.set(false);
+                        nav(ctx, NavOp::Push(Screen::NubeEscribir));
+                    }
+                    "linked" => {
+                        let status_seq = cloud.status_seq.get_untracked().wrapping_add(1);
+                        cloud.status_seq.set(status_seq);
+                        if let Ok(status) = bridge::cloud_status().await
+                            && cloud.status_seq.get_untracked() == status_seq
+                        {
+                            cloud.status.set(Some(status));
+                        }
+                        if cloud.seq.get_untracked() != seq
+                            || ctx.screen.get_untracked() != origin
+                        {
+                            cloud.busy.set(false);
+                            return;
+                        }
+                        cloud_finish_to_active(ctx);
+                    }
+                    _ => {
+                        cloud.busy.set(false);
+                        cloud.error.set(Some(
+                            "Respuesta inesperada del servicio de cuentas.".into(),
+                        ));
+                    }
+                }
+            }
+            Err(message) => {
+                cloud.busy.set(false);
+                cloud.error.set(Some(message));
+            }
+        }
+    });
+}
+
+fn cloud_create_clicked(ctx: Ctx) {
+    let cloud = ctx.cloud;
+    if cloud.busy.get_untracked() {
+        return;
+    }
+    let answers = cloud.answers.get_untracked();
+    if !cloud_check_answers_valid(&answers) {
+        cloud.error.set(Some("Escribe las tres palabras que te pedimos.".into()));
+        return;
+    }
+    let Some(payload) = cloud_check_answers_payload(&answers) else {
+        cloud.error.set(Some("Escribe las tres palabras que te pedimos.".into()));
+        return;
+    };
+    cloud.error.set(None);
+    cloud.busy.set(true);
+    let seq = cloud.seq.get_untracked().wrapping_add(1);
+    cloud.seq.set(seq);
+    let origin = ctx.screen.get_untracked();
+    spawn_local(async move {
+        let result = bridge::cloud_create(&payload).await;
+        if cloud.seq.get_untracked() != seq {
+            return;
+        }
+        cloud.busy.set(false);
+        if ctx.screen.get_untracked() != origin {
+            return;
+        }
+        match result {
+            Ok(status) => {
+                cloud.status.set(Some(status));
+                cloud_finish_to_active(ctx);
+            }
+            Err(message) => cloud.error.set(Some(message)),
+        }
+    });
+}
+
+fn cloud_enter_clicked(ctx: Ctx) {
+    let cloud = ctx.cloud;
+    if cloud.busy.get_untracked() {
+        return;
+    }
+    let input = cloud.phrase_input.get_untracked();
+    let Some(phrase) = cloud_phrase_payload(&input) else {
+        cloud.error.set(Some("Escribe las 24 palabras de tu frase.".into()));
+        return;
+    };
+    cloud.error.set(None);
+    cloud.busy.set(true);
+    let seq = cloud.seq.get_untracked().wrapping_add(1);
+    cloud.seq.set(seq);
+    let origin = ctx.screen.get_untracked();
+    spawn_local(async move {
+        let result = bridge::cloud_enter(&phrase).await;
+        if cloud.seq.get_untracked() != seq {
+            return;
+        }
+        cloud.busy.set(false);
+        if ctx.screen.get_untracked() != origin {
+            return;
+        }
+        match result {
+            Ok(status) => {
+                cloud.status.set(Some(status));
+                cloud_finish_to_active(ctx);
+            }
+            Err(message) => cloud.error.set(Some(message)),
+        }
+    });
+}
+
+fn cloud_sync_clicked(ctx: Ctx) {
+    let cloud = ctx.cloud;
+    if cloud.sync_busy.get_untracked() {
+        return;
+    }
+    cloud.error.set(None);
+    cloud.sync_busy.set(true);
+    let seq = cloud.seq.get_untracked().wrapping_add(1);
+    cloud.seq.set(seq);
+    spawn_local(async move {
+        let result = bridge::cloud_sync_now().await;
+        cloud.sync_busy.set(false);
+        if cloud.seq.get_untracked() != seq {
+            return;
+        }
+        match result {
+            Ok(status) => cloud.status.set(Some(status)),
+            Err(message) => cloud.error.set(Some(message)),
+        }
+    });
+}
+
+fn cloud_sign_out_confirmed(ctx: Ctx) {
+    let cloud = ctx.cloud;
+    if cloud.busy.get_untracked() {
+        return;
+    }
+    cloud.error.set(None);
+    cloud.busy.set(true);
+    let seq = cloud.seq.get_untracked().wrapping_add(1);
+    cloud.seq.set(seq);
+    spawn_local(async move {
+        let result = bridge::cloud_sign_out().await;
+        if cloud.seq.get_untracked() != seq {
+            return;
+        }
+        cloud.busy.set(false);
+        match result {
+            Ok(status) => {
+                cloud.status.set(Some(status));
+                if ctx.screen.get_untracked() == Screen::NubeActiva {
+                    cloud_return_to_ajustes(ctx);
+                } else {
+                    cloud_clear_phrase(cloud);
+                }
+            }
+            Err(message) => cloud.error.set(Some(message)),
+        }
+    });
+}
+
+fn cloud_delete_account_confirmed(ctx: Ctx) {
+    let cloud = ctx.cloud;
+    if cloud.busy.get_untracked() {
+        return;
+    }
+    cloud.error.set(None);
+    cloud.busy.set(true);
+    let seq = cloud.seq.get_untracked().wrapping_add(1);
+    cloud.seq.set(seq);
+    let origin = ctx.screen.get_untracked();
+    spawn_local(async move {
+        let result = bridge::cloud_delete_account().await;
+        if cloud.seq.get_untracked() != seq {
+            return;
+        }
+        cloud.busy.set(false);
+        match result {
+            Ok(status) => {
+                cloud.status.set(Some(status));
+                if cloud_is_flow_screen(origin) {
+                    cloud_leave_flow(ctx, false);
+                } else {
+                    cloud_return_to_ajustes(ctx);
+                }
+            }
+            Err(message) => cloud.error.set(Some(message)),
+        }
+    });
+}
+
+fn request_cloud_sign_out(ctx: Ctx) {
+    open_confirm(
+        ctx,
+        ConfirmReason::CloudSignOut,
+        ConfirmAction::CloudSignOut,
+    );
+}
+
+fn request_cloud_delete_account(ctx: Ctx) {
+    let reason = if ctx.screen.get_untracked() == Screen::NubeEscribir {
+        ConfirmReason::CloudLostPhrase
+    } else {
+        ConfirmReason::CloudDeleteAccount
+    };
+    open_confirm(ctx, reason, ConfirmAction::CloudDeleteAccount);
+}
+
+fn render_cloud_changed(ctx: Ctx, evt: CloudChangedEvent) {
+    refresh_cloud_status(ctx);
+    if !evt.data_changed {
+        return;
+    }
+    let screen = ctx.screen.get_untracked();
+    let dirty = nav_state_for(ctx, screen).dirty;
+    if !cloud_refresh_allowed(screen.nav_name(), dirty) {
+        return;
+    }
+    match screen {
+        Screen::Hoy => {
+            spawn_local(async move {
+                let date = bridge::today_local_ymd();
+                if let Ok(today) = bridge::load_today(&date).await {
+                    ctx.today.set(today);
+                }
+                if let Ok(overview) = bridge::load_plan_overview(&date).await {
+                    ctx.overview.set(overview);
+                }
+            });
+        }
+        Screen::Historial => {
+            let range = ctx.history_range.get_untracked();
+            request_history(ctx, range);
+        }
+        _ => {}
+    }
+}
+
+thread_local! {
+    static CLOUD_CHANGED_LISTENER: RefCell<Option<bridge::CloudChangedListener>> =
+        const { RefCell::new(None) };
 }
 
 fn refresh_backup_summary(ctx: Ctx) {
@@ -11136,11 +11693,13 @@ fn DatosView(ctx: Ctx) -> impl IntoView {
         if let Some(summary) = ctx.backup_summary.get_untracked()
             && let Some(name) = summary.latest_safety
         {
+            let linked = ctx.cloud.status.with(|s| s.as_ref().is_some_and(|v| cloud_is_linked(&v.state)));
             restore_confirm.set(Some(ConfirmDialogCopy::new(
                 "¿Restaurar la copia de seguridad?",
                 format!(
-                    "Tus datos actuales se sustituyen por los de {}. Antes guardaremos otra copia automática.",
-                    safety_location(&name)
+                    "Tus datos actuales se sustituyen por los de {}. Antes guardaremos otra copia automática.{}",
+                    safety_location(&name),
+                    cloud_data_dialog_suffix(linked)
                 ),
                 "Mejor no",
                 "Sí, restaurar",
@@ -11181,7 +11740,7 @@ fn DatosView(ctx: Ctx) -> impl IntoView {
                 </button>
                 <h1 class="title" tabindex="-1">"Tus datos"</h1>
             </header>
-            <p class="help data-intro">"Todo vive en este teléfono. Aquí puedes llevarte una copia a un archivo y volver a cargarla cuando quieras, por ejemplo en otro teléfono."</p>
+            <p class="help data-intro">{move || cloud_data_intro(ctx.cloud.status.with(|s| s.as_ref().is_some_and(|v| cloud_is_linked(&v.state))))}</p>
             {move || ctx.backup_message.get().map(|message| view! {
                 <p class="help pending" role="status">{message}</p>
             })}
@@ -11311,9 +11870,13 @@ fn DatosImportarView(ctx: Ctx) -> impl IntoView {
     let retry_click = move |_| retry_import_preview(ctx);
     let merge_click = move |_| ctx.import_error.set(None);
     let replace_click = move |_| {
+        let linked = ctx.cloud.status.with(|s| s.as_ref().is_some_and(|v| cloud_is_linked(&v.state)));
         replace_confirm.set(Some(ConfirmDialogCopy::new(
             "¿Reemplazar todo lo que tienes?",
-            "Tus datos actuales se sustituyen por los del archivo. Antes guardaremos una copia de seguridad para que puedas volver atrás.",
+            format!(
+                "Tus datos actuales se sustituyen por los del archivo. Antes guardaremos una copia de seguridad para que puedas volver atrás.{}",
+                cloud_data_dialog_suffix(linked)
+            ),
             "Mejor fusionar",
             "Sí, reemplazar",
         )));
@@ -11451,6 +12014,376 @@ fn DatosImportarView(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// Error above the fixed buttons. It scrolls into view because on long screens
+/// it would otherwise appear behind them and the tap would seem to do nothing.
+#[component]
+fn CloudError(message: String) -> impl IntoView {
+    let node = NodeRef::<leptos::html::P>::new();
+    Effect::new(move |_| {
+        if let Some(element) = node.get() {
+            element.scroll_into_view_with_bool(false);
+        }
+    });
+    view! {
+        <p node_ref=node class="help" role="alert" style="color:var(--danger)">{message}</p>
+    }
+}
+
+#[component]
+fn CloudConsentView(ctx: Ctx) -> impl IntoView {
+    let adult = RwSignal::new(false);
+    let health = RwSignal::new(false);
+    let phrase_loss = RwSignal::new(false);
+    let back = move |_| request_back(ctx);
+    let submit = move |_| {
+        cloud_sign_in_clicked(
+            ctx,
+            adult.get_untracked(),
+            health.get_untracked(),
+            phrase_loss.get_untracked(),
+        );
+    };
+    let skip = move |_| {
+        ctx.cloud.error.set(None);
+        request_back(ctx);
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
+                <h1 class="title" tabindex="-1">"Cuenta y nube"</h1>
+            </header>
+            <p class="help data-intro">"Es opcional: sôma funciona completa sin cuenta. Si la activas, tus datos se guardan también en la nube y puedes verlos en otro teléfono."</p>
+            <h2 class="subhead">"Qué se guarda"</h2>
+            <ul class="facts">
+                <li>"Tus comidas, medidas, plan, metas, rutina, registros de ejercicio, productos propios y algunos ajustes."</li>
+                <li>"Se cifran en tu teléfono antes de salir. Nosotros no podemos leerlos."</li>
+                <li>"El servidor ve tu correo, tu dirección IP y datos técnicos como la fecha y el tamaño de cada cambio."</li>
+                <li>"Nunca se suben tus claves de IA ni tus fotos."</li>
+            </ul>
+            <h2 class="subhead">"Dónde y para qué"</h2>
+            <ul class="facts">
+                <li>"En Supabase, en Fráncfort (Alemania). Entras con tu cuenta de Google."</li>
+                <li>"Solo para sincronizar tus teléfonos. Sin publicidad y sin vender nada."</li>
+                <li>"Se conserva hasta que borres la cuenta. Puedes hacerlo aquí cuando quieras."</li>
+            </ul>
+            <h2 class="subhead">"Tu permiso"</h2>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || adult.get()
+                        on:change=move |ev| adult.set(event_input(&ev).map(|i| i.checked()).unwrap_or(false))
+                    />
+                    <span>"Tengo 18 años o más."</span>
+                </label>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || health.get()
+                        on:change=move |ev| health.set(event_input(&ev).map(|i| i.checked()).unwrap_or(false))
+                    />
+                    <span>"Autorizo guardar en la nube, cifrados, mis datos de comidas, medidas y ejercicio, que son datos de salud."</span>
+                </label>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || phrase_loss.get()
+                        on:change=move |ev| phrase_loss.set(event_input(&ev).map(|i| i.checked()).unwrap_or(false))
+                    />
+                    <span>"Entiendo que si pierdo mi frase de 24 palabras nadie podrá recuperar lo que hay en la nube."</span>
+                </label>
+            </form>
+            {move || ctx.cloud.error.get().map(|message| view! { <CloudError message/> })}
+            <nav class="dock">
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled=move || ctx.cloud.busy.get()
+                    on:click=skip
+                >"Seguir sin cuenta"</button>
+                <button
+                    type="button"
+                    class="btn btn-primary"
+                    class:loading=move || ctx.cloud.busy.get()
+                    disabled=move || ctx.cloud.busy.get()
+                    on:click=submit
+                >
+                    {move || if ctx.cloud.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                    {move || if ctx.cloud.busy.get() { "Entrando…" } else { "Entrar con Google" }}
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn CloudPhraseView(ctx: Ctx) -> impl IntoView {
+    let back = move |_| request_back(ctx);
+    let continue_click = move |_| {
+        ctx.cloud.error.set(None);
+        nav(ctx, NavOp::Push(Screen::NubeComprobar));
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
+                <h1 class="title" tabindex="-1">"Tu frase"</h1>
+            </header>
+            <p class="help data-intro">"Estas 24 palabras son la única llave de tus datos en la nube. Están en inglés: escríbelas en papel, tal cual y en orden. No volveremos a mostrarlas."</p>
+            <ol class="phrase">
+                {move || ctx.cloud.words.get().into_iter().map(|word| view! { <li>{word}</li> }).collect_view()}
+            </ol>
+            <p class="help data-intro">"La necesitarás para entrar en otro teléfono. No la envíes por chat ni la dejes en una captura de pantalla."</p>
+            <nav class="dock">
+                <button type="button" class="btn btn-primary" on:click=continue_click>"Ya la escribí"</button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn CloudCheckView(ctx: Ctx) -> impl IntoView {
+    let back = move |_| request_back(ctx);
+    let see_phrase = move |_| {
+        if ctx.cloud.busy.get_untracked() {
+            return;
+        }
+        ctx.cloud.error.set(None);
+        nav(ctx, NavOp::Replace(Screen::NubeFrase));
+    };
+    let activate = move |_| cloud_create_clicked(ctx);
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
+                <h1 class="title" tabindex="-1">"Comprueba tu frase"</h1>
+            </header>
+            <p class="help data-intro">"Escribe estas tres palabras para confirmar que la tienes bien apuntada."</p>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                {(0..3).map(|idx| {
+                    let input_id = format!("w{}", idx + 1);
+                    let label_for = input_id.clone();
+                    let label = move || {
+                        let position = ctx
+                            .cloud
+                            .check_positions
+                            .with(|p| p.get(idx).copied().unwrap_or(idx + 1));
+                        format!("Palabra {position}")
+                    };
+                    view! {
+                        <div class="field">
+                            <label for=label_for>{label}</label>
+                            <div class="input">
+                                <input
+                                    id=input_id
+                                    type="text"
+                                    autocomplete="off"
+                                    autocapitalize="none"
+                                    spellcheck="false"
+                                    prop:value=move || ctx.cloud.answers.with(|a| a[idx].clone())
+                                    on:input=move |ev| {
+                                        let text = event_value(&ev);
+                                        ctx.cloud.error.set(None);
+                                        ctx.cloud.answers.update(|a| a[idx] = text);
+                                    }
+                                />
+                            </div>
+                        </div>
+                    }
+                }).collect_view()}
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled=move || ctx.cloud.busy.get()
+                    on:click=see_phrase
+                >"Ver la frase"</button>
+            </form>
+            {move || ctx.cloud.error.get().map(|message| view! { <CloudError message/> })}
+            <nav class="dock">
+                <button
+                    type="button"
+                    class="btn btn-primary"
+                    class:loading=move || ctx.cloud.busy.get()
+                    disabled=move || ctx.cloud.busy.get()
+                    on:click=activate
+                >
+                    {move || if ctx.cloud.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                    {move || if ctx.cloud.busy.get() { "Activando…" } else { "Activar sincronización" }}
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn CloudWriteView(ctx: Ctx) -> impl IntoView {
+    let back = move |_| request_back(ctx);
+    let lost = move |_| request_cloud_delete_account(ctx);
+    let enter = move |_| cloud_enter_clicked(ctx);
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
+                <h1 class="title" tabindex="-1">"Escribe tu frase"</h1>
+            </header>
+            <p class="help data-intro">"Esta cuenta ya tiene datos en la nube. Escribe las 24 palabras que apuntaste, separadas por espacios."</p>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                <div class="field">
+                    <label for="fr">"Frase de 24 palabras"</label>
+                    <textarea
+                        id="fr"
+                        class="textarea"
+                        rows="5"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        prop:value=move || ctx.cloud.phrase_input.get()
+                        on:input=move |ev| {
+                            ctx.cloud.phrase_input.set(event_textarea_value(&ev));
+                            ctx.cloud.error.set(None);
+                        }
+                    ></textarea>
+                    <p class="help" role="status">{move || cloud_phrase_count_label(&ctx.cloud.phrase_input.get())}</p>
+                </div>
+                <p class="help">"Lo que ya tienes en este teléfono se junta con lo de la nube. Si algo no coincide, se queda la versión de la nube."</p>
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled=move || ctx.cloud.busy.get()
+                    on:click=lost
+                >"Perdí mi frase"</button>
+            </form>
+            {move || ctx.cloud.error.get().map(|message| view! { <CloudError message/> })}
+            <nav class="dock">
+                <button
+                    type="button"
+                    class="btn btn-primary"
+                    class:loading=move || ctx.cloud.busy.get()
+                    disabled=move || ctx.cloud.busy.get() || !cloud_phrase_ready(&ctx.cloud.phrase_input.get())
+                    on:click=enter
+                >
+                    {move || if ctx.cloud.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                    {move || if ctx.cloud.busy.get() { "Entrando…" } else { "Entrar" }}
+                </button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn CloudActiveView(ctx: Ctx) -> impl IntoView {
+    let back = move |_| request_back(ctx);
+    let sync = move |_| cloud_sync_clicked(ctx);
+    let sign_out = move |_| request_cloud_sign_out(ctx);
+    let delete_account = move |_| request_cloud_delete_account(ctx);
+    let sign_in_again = move |_| cloud_sign_in_clicked(ctx, true, true, true);
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
+                <h1 class="title" tabindex="-1">"Cuenta y nube"</h1>
+            </header>
+            {move || {
+                let Some(status) = ctx.cloud.status.get() else {
+                    return view! {
+                        <p class="help data-intro">"Cargando…"</p>
+                    }.into_any();
+                };
+                if status.state == "signed_out" {
+                    return view! {
+                        <p class="help data-intro">"Tu sesión se cerró en este teléfono. Tus datos siguen aquí y no se borró nada de la nube. Entra otra vez con la misma cuenta de Google para seguir sincronizando."</p>
+                        {status.error.filter(|e| !e.trim().is_empty()).map(|message| view! {
+                            <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                        })}
+                        {move || ctx.cloud.error.get().map(|message| view! { <CloudError message/> })}
+                        <nav class="dock">
+                            <button
+                                type="button"
+                                class="btn btn-secondary"
+                                disabled=move || ctx.cloud.busy.get()
+                                on:click=sign_out
+                            >"Quitar cuenta"</button>
+                            <button
+                                type="button"
+                                class="btn btn-primary"
+                                class:loading=move || ctx.cloud.busy.get()
+                                disabled=move || ctx.cloud.busy.get()
+                                on:click=sign_in_again
+                            >
+                                {move || if ctx.cloud.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                                {move || if ctx.cloud.busy.get() { "Entrando…" } else { "Entrar con Google" }}
+                            </button>
+                        </nav>
+                    }.into_any();
+                }
+                if status.state != "linked" {
+                    return view! {
+                        <p class="help data-intro">"No hay una cuenta vinculada en este teléfono."</p>
+                    }.into_any();
+                }
+                let email = status.email.clone().unwrap_or_else(|| "—".into());
+                let skipped = cloud_skipped_note(status.skipped);
+                view! {
+                    <dl class="summary">
+                        <div><dt>"Cuenta"</dt><dd>{email}</dd></div>
+                        <div><dt>"Estado"</dt><dd>{move || ctx.cloud.status.with(|s| s.as_ref().map(|v| cloud_status_label(v.syncing, v.error.as_deref())).unwrap_or_else(|| "Al día".into()))}</dd></div>
+                        <div><dt>"Última vez"</dt><dd>{move || ctx.cloud.status.with(|s| s.as_ref().map(|v| cloud_last_sync_label(v.last_sync_ms, js_sys::Date::now() as i64, bridge::local_offset_minutes())).unwrap_or_else(|| "Aún no se ha sincronizado.".into()))}</dd></div>
+                    </dl>
+                    {skipped.map(|note| view! { <p class="help" role="status">{note}</p> })}
+                    {move || ctx.cloud.error.get().map(|message| view! { <CloudError message/> })}
+                    <div class="form">
+                        <p class="help">"Los cambios se suben solos cuando hay internet. Las fotos y las claves de IA se quedan en este teléfono."</p>
+                        <button
+                            type="button"
+                            class="btn btn-secondary"
+                            class:loading=move || ctx.cloud.sync_busy.get()
+                            disabled=move || ctx.cloud.sync_busy.get() || ctx.cloud.busy.get()
+                            on:click=sync
+                        >
+                            {move || if ctx.cloud.sync_busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                            {move || if ctx.cloud.sync_busy.get() { "Sincronizando…" } else { "Sincronizar ahora" }}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-secondary"
+                            class:loading=move || ctx.cloud.busy.get()
+                            disabled=move || ctx.cloud.busy.get() || ctx.cloud.sync_busy.get()
+                            on:click=sign_out
+                        >
+                            {move || if ctx.cloud.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                            {move || if ctx.cloud.busy.get() { "Cerrando sesión…" } else { "Cerrar sesión" }}
+                        </button>
+                    </div>
+                    <section class="danger-zone">
+                        <p class="help">"Borra la cuenta y todo lo que hay en la nube. Lo de este teléfono no se toca."</p>
+                        <button
+                            type="button"
+                            class="btn btn-danger-outline"
+                            class:loading=move || ctx.cloud.busy.get()
+                            disabled=move || ctx.cloud.busy.get() || ctx.cloud.sync_busy.get()
+                            on:click=delete_account
+                        >
+                            {move || if ctx.cloud.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                            {move || if ctx.cloud.busy.get() { "Borrando…" } else { "Borrar cuenta y nube" }}
+                        </button>
+                    </section>
+                }.into_any()
+            }}
+        </main>
+    }
+}
+
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
@@ -11485,6 +12418,11 @@ mod nav_ui_tests {
             Screen::Manual,
             Screen::Datos,
             Screen::DatosImportar,
+            Screen::Nube,
+            Screen::NubeFrase,
+            Screen::NubeComprobar,
+            Screen::NubeEscribir,
+            Screen::NubeActiva,
         ]
     }
 

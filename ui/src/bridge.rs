@@ -1612,3 +1612,160 @@ pub async fn cleanup_backup_file(path: &str) -> Result<(), String> {
         .await
         .map(|_| ())
 }
+
+// ---------- cuenta y nube (S43) ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct CloudStatusDto {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub syncing: bool,
+    #[serde(default)]
+    pub last_sync_ms: Option<i64>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub skipped: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct CloudSignInDto {
+    #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
+    pub words: Option<Vec<String>>,
+    #[serde(default)]
+    pub check: Option<Vec<usize>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct CloudChangedEvent {
+    #[serde(default)]
+    pub data_changed: bool,
+}
+
+#[derive(Serialize)]
+struct CloudSignInPayload {
+    adult: bool,
+    health: bool,
+    phrase_loss: bool,
+}
+
+#[derive(Serialize)]
+struct CloudCreatePayload<'a> {
+    answers: &'a [String],
+}
+
+#[derive(Serialize)]
+struct CloudEnterPayload<'a> {
+    phrase: &'a str,
+}
+
+pub async fn cloud_status() -> Result<CloudStatusDto, String> {
+    invoke("cloud_status", None).await
+}
+
+pub async fn cloud_sign_in(
+    adult: bool,
+    health: bool,
+    phrase_loss: bool,
+) -> Result<CloudSignInDto, String> {
+    let payload = payload_of(&CloudSignInPayload {
+        adult,
+        health,
+        phrase_loss,
+    })?;
+    invoke("cloud_sign_in", Some(payload)).await
+}
+
+pub async fn cloud_create(answers: &[String]) -> Result<CloudStatusDto, String> {
+    let payload = payload_of(&CloudCreatePayload { answers })?;
+    invoke("cloud_create", Some(payload)).await
+}
+
+pub async fn cloud_enter(phrase: &str) -> Result<CloudStatusDto, String> {
+    let payload = payload_of(&CloudEnterPayload { phrase })?;
+    invoke("cloud_enter", Some(payload)).await
+}
+
+pub async fn cloud_sync_now() -> Result<CloudStatusDto, String> {
+    invoke("cloud_sync_now", None).await
+}
+
+pub async fn cloud_sign_out() -> Result<CloudStatusDto, String> {
+    invoke("cloud_sign_out", None).await
+}
+
+pub async fn cloud_delete_account() -> Result<CloudStatusDto, String> {
+    invoke("cloud_delete_account", None).await
+}
+
+pub async fn cloud_cancel_setup() -> Result<(), String> {
+    invoke::<serde::de::IgnoredAny>("cloud_cancel_setup", None)
+        .await
+        .map(|_| ())
+}
+
+/// Keeps the `cloud-changed` Tauri listener alive until dropped.
+pub struct CloudChangedListener {
+    _callback: Closure<dyn FnMut(JsValue)>,
+    unlisten: Option<js_sys::Function>,
+}
+
+impl Drop for CloudChangedListener {
+    fn drop(&mut self) {
+        if let Some(unlisten) = self.unlisten.take() {
+            let _ = unlisten.call0(&JsValue::UNDEFINED);
+        }
+    }
+}
+
+pub async fn listen_cloud_changed<F: Fn(CloudChangedEvent) + 'static>(
+    handler: F,
+) -> Option<CloudChangedListener> {
+    let window = web_sys::window()?;
+    let tauri = ["__TAURI__", "__TAURI_INTERNALS__"]
+        .iter()
+        .find_map(|name| {
+            js_sys::Reflect::get(&window, &JsValue::from_str(name))
+                .ok()
+                .filter(|v| !v.is_undefined() && !v.is_null())
+        })?;
+    let event = js_sys::Reflect::get(&tauri, &JsValue::from_str("event"))
+        .ok()
+        .filter(|v| !v.is_undefined() && !v.is_null())?;
+    let listen_fn = js_sys::Reflect::get(&event, &JsValue::from_str("listen"))
+        .ok()
+        .and_then(|f| f.dyn_into::<js_sys::Function>().ok())?;
+    let callback = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+        let payload = js_sys::Reflect::get(&ev, &JsValue::from_str("payload"))
+            .ok()
+            .filter(|v| !v.is_undefined() && !v.is_null())
+            .unwrap_or_else(|| ev.clone());
+        if let Ok(event) = serde_wasm_bindgen::from_value::<CloudChangedEvent>(payload) {
+            handler(event);
+        }
+    });
+    let promise = listen_fn
+        .call2(
+            &event,
+            &JsValue::from_str("cloud-changed"),
+            callback.as_ref().unchecked_ref(),
+        )
+        .ok()?
+        .dyn_into::<js_sys::Promise>()
+        .ok()?;
+    let unlisten = JsFuture::from(promise)
+        .await
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok());
+    Some(CloudChangedListener {
+        _callback: callback,
+        unlisten,
+    })
+}

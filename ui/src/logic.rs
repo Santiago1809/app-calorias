@@ -6992,6 +6992,10 @@ pub enum ConfirmReason {
     RemoveDraftItem,
     CancelUpdateDownload,
     RemoveAllMachines,
+    CloudLeaveSetup,
+    CloudSignOut,
+    CloudDeleteAccount,
+    CloudLostPhrase,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7113,6 +7117,30 @@ pub fn confirm_copy(reason: ConfirmReason) -> ConfirmCopy {
             "Se borra la lista de máquinas disponibles para la rutina.",
             "Conservar",
             "Sí, quitar todas",
+        ),
+        ConfirmReason::CloudLeaveSetup => (
+            "¿Salir de la configuración de la nube?",
+            "Se descartan las palabras y este inicio de cuenta. Tus datos de este teléfono no se tocan.",
+            "Seguir aquí",
+            "Sí, salir",
+        ),
+        ConfirmReason::CloudSignOut => (
+            "¿Cerrar sesión?",
+            "Se cierra la sesión en este teléfono. Tus datos del teléfono y de la nube se conservan; para volver necesitarás tu frase de 24 palabras.",
+            "Seguir conectado",
+            "Sí, cerrar sesión",
+        ),
+        ConfirmReason::CloudDeleteAccount => (
+            "¿Borrar cuenta y nube?",
+            "Se borra tu cuenta y todo lo que hay en la nube. Los datos de este teléfono no se tocan.",
+            "Mejor no",
+            "Sí, borrar cuenta y nube",
+        ),
+        ConfirmReason::CloudLostPhrase => (
+            "¿Perdiste tu frase?",
+            "Se borra tu cuenta y todo lo que hay en la nube, y se empieza de nuevo con lo de este teléfono. Los datos de este teléfono no se tocan.",
+            "Mejor no",
+            "Sí, borrar cuenta y nube",
         ),
     };
     ConfirmCopy {
@@ -7531,6 +7559,10 @@ mod nav_tests {
             ConfirmReason::RemoveDraftItem,
             ConfirmReason::CancelUpdateDownload,
             ConfirmReason::RemoveAllMachines,
+            ConfirmReason::CloudLeaveSetup,
+            ConfirmReason::CloudSignOut,
+            ConfirmReason::CloudDeleteAccount,
+            ConfirmReason::CloudLostPhrase,
         ];
         for reason in reasons {
             let copy = confirm_copy(reason);
@@ -7561,6 +7593,16 @@ mod nav_tests {
                 | ConfirmReason::CancelRoutineGeneration
                 | ConfirmReason::CancelUpdateDownload => {
                     assert_eq!(copy.danger_label, "Sí, cancelar", "{reason:?}")
+                }
+                ConfirmReason::CloudLeaveSetup => {
+                    assert_eq!(copy.danger_label, "Sí, salir", "{reason:?}")
+                }
+                ConfirmReason::CloudSignOut => {
+                    assert_eq!(copy.danger_label, "Sí, cerrar sesión", "{reason:?}")
+                }
+                ConfirmReason::CloudDeleteAccount
+                | ConfirmReason::CloudLostPhrase => {
+                    assert_eq!(copy.danger_label, "Sí, borrar cuenta y nube", "{reason:?}")
                 }
                 _ => assert_eq!(copy.danger_label, "Sí, descartar", "{reason:?}"),
             }
@@ -8349,5 +8391,428 @@ mod s40_ui_tests {
         let remove = confirm_copy(ConfirmReason::RemoveDraftItem);
         assert_eq!(remove.safe_label, "Seguir aquí");
         assert_eq!(remove.danger_label, "Sí, quitar");
+    }
+}
+
+// ---------- cuenta y nube (S43) ----------
+
+/// Normalizes a Spanish cloud-phrase word: lowercase, no diacritics, letters/digits only.
+pub fn cloud_normalize_word(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ('\u{0300}'..='\u{036f}').contains(&ch) {
+            continue;
+        }
+        for lower in ch.to_lowercase() {
+            let mapped = match lower {
+                'á' | 'à' | 'ä' | 'â' | 'ã' | 'å' => 'a',
+                'é' | 'è' | 'ë' | 'ê' | 'ẽ' => 'e',
+                'í' | 'ì' | 'ï' | 'î' | 'ĩ' => 'i',
+                'ó' | 'ò' | 'ö' | 'ô' | 'õ' | 'ø' => 'o',
+                'ú' | 'ù' | 'ü' | 'û' | 'ũ' => 'u',
+                'ç' => 'c',
+                'ñ' | 'ń' => 'n',
+                other => other,
+            };
+            if mapped.is_alphanumeric() {
+                out.push(mapped);
+            }
+        }
+    }
+    out
+}
+
+/// Splits a 24-word phrase tolerating capitals, accents, extra spaces, line
+/// breaks and numbering such as `1. abeja`. Pure tokens without a word
+/// (numbering, punctuation) are discarded.
+pub fn cloud_phrase_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for raw in input.split_whitespace() {
+        let mut token = raw;
+        // Strip leading numbering like "1.", "2)", "3-", "4:" from the token.
+        let starts_digit = token.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if starts_digit {
+            let trimmed = token.trim_start_matches(|c: char| c.is_ascii_digit());
+            let trimmed = trimmed.trim_start_matches(['.', ')', '-', ':', ']', '}']);
+            if trimmed.is_empty() {
+                continue;
+            }
+            token = trimmed;
+        }
+        let normalized = cloud_normalize_word(token);
+        if !normalized.is_empty() {
+            words.push(normalized);
+        }
+    }
+    words
+}
+
+/// Status text next to the phrase textarea: `N de 24 palabras`.
+pub fn cloud_phrase_count_label(input: &str) -> String {
+    format!("{} de 24 palabras", cloud_phrase_words(input).len())
+}
+
+/// Whether the phrase input is ready to submit (exactly 24 words).
+pub fn cloud_phrase_ready(input: &str) -> bool {
+    cloud_phrase_words(input).len() == 24
+}
+
+/// Canonical phrase to send to the backend after UI normalization.
+pub fn cloud_phrase_payload(input: &str) -> Option<String> {
+    let words = cloud_phrase_words(input);
+    if words.len() != 24 {
+        return None;
+    }
+    Some(words.join(" "))
+}
+
+/// Checks a typed word against one expected word (case/accent/numbering tolerant).
+#[cfg(test)]
+pub fn cloud_word_matches(input: &str, expected: &str) -> bool {
+    let expected = cloud_normalize_word(expected);
+    let words = cloud_phrase_words(input);
+    words.len() == 1 && words[0] == expected
+}
+
+/// Validates the three check answers before sending them.
+pub fn cloud_check_answers_valid(answers: &[String; 3]) -> bool {
+    answers.iter().all(|answer| cloud_phrase_words(answer).len() == 1)
+}
+
+/// Canonical check answers to send.
+pub fn cloud_check_answers_payload(answers: &[String; 3]) -> Option<Vec<String>> {
+    let mut out = Vec::with_capacity(3);
+    for answer in answers {
+        let mut words = cloud_phrase_words(answer);
+        if words.len() != 1 {
+            return None;
+        }
+        out.push(words.remove(0));
+    }
+    Some(out)
+}
+
+/// Returns which consent checkbox is missing, if any.
+pub fn cloud_consent_error(adult: bool, health: bool, phrase_loss: bool) -> Option<&'static str> {
+    if !adult {
+        Some("Marca que tienes 18 años o más.")
+    } else if !health {
+        Some("Marca que autorizas guardar tus datos de salud en la nube.")
+    } else if !phrase_loss {
+        Some("Marca que entiendes que sin tu frase nadie podrá recuperar tus datos de la nube.")
+    } else {
+        None
+    }
+}
+
+/// Settings row subtitle for «Cuenta y nube».
+pub fn cloud_settings_subtitle(state: &str, email: Option<&str>) -> String {
+    match state {
+        "linked" => email
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Cuenta vinculada")
+            .to_string(),
+        "signed_out" => "Vuelve a entrar".to_string(),
+        _ => "Opcional · sin activar".to_string(),
+    }
+}
+
+/// Estado shown on the active cloud screen.
+pub fn cloud_status_label(syncing: bool, error: Option<&str>) -> String {
+    if syncing {
+        return "Sincronizando…".to_string();
+    }
+    if let Some(error) = error.map(str::trim).filter(|e| !e.is_empty()) {
+        return error.to_string();
+    }
+    "Al día".to_string()
+}
+
+/// Short note when some records were skipped during sync.
+pub fn cloud_skipped_note(skipped: u32) -> Option<String> {
+    match skipped {
+        0 => None,
+        1 => Some("No se pudo sincronizar 1 registro; se reintentará.".to_string()),
+        n => Some(format!(
+            "No se pudieron sincronizar {n} registros; se reintentará."
+        )),
+    }
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Human form for the last sync time: `hoy, 14:32`, `ayer, 23:05` or a date.
+pub fn cloud_last_sync_label(last_ms: Option<i64>, now_ms: i64, offset_minutes: i32) -> String {
+    let Some(last_ms) = last_ms else {
+        return "Aún no se ha sincronizado.".to_string();
+    };
+    let now_min = now_ms.div_euclid(60_000) + offset_minutes as i64;
+    let last_min = last_ms.div_euclid(60_000) + offset_minutes as i64;
+    let now_day = now_min.div_euclid(1440);
+    let last_day = last_min.div_euclid(1440);
+    let mins = last_min.rem_euclid(1440);
+    let hhmm = format!("{:02}:{:02}", mins / 60, mins % 60);
+    match now_day - last_day {
+        0 => format!("hoy, {hhmm}"),
+        1 => format!("ayer, {hhmm}"),
+        _ => {
+            let (_, month, day) = civil_from_days(last_day);
+            format!("{day:02}/{month:02}, {hhmm}")
+        }
+    }
+}
+
+/// Whether a `cloud-changed` event with `data_changed=true` may reload data on
+/// the visible screen: read-only screens only, never a form, review or draft.
+pub fn cloud_refresh_allowed(screen_name: &str, dirty: bool) -> bool {
+    !dirty && matches!(screen_name, "hoy" | "historial")
+}
+
+/// Whether a cloud status counts as linked.
+pub fn cloud_is_linked(state: &str) -> bool {
+    state == "linked"
+}
+
+/// S43 (k): extra sentence in destructive data dialogs when linked.
+pub fn cloud_data_dialog_suffix(linked: bool) -> &'static str {
+    if linked {
+        " También cambiará en la nube y en tus otros teléfonos."
+    } else {
+        ""
+    }
+}
+
+/// S43 (k): «Tus datos» intro stops claiming everything lives only on this phone when linked.
+pub fn cloud_data_intro(linked: bool) -> &'static str {
+    if linked {
+        "Todo vive en este teléfono y, con tu cuenta, también en la nube. Aquí puedes llevarte una copia a un archivo y volver a cargarla cuando quieras, por ejemplo en otro teléfono."
+    } else {
+        "Todo vive en este teléfono. Aquí puedes llevarte una copia a un archivo y volver a cargarla cuando quieras, por ejemplo en otro teléfono."
+    }
+}
+
+/// After a cloud flow finishes, stacks only `[..., Ajustes, Activa]`: flow
+/// screens (phrase/check/write) never remain and Back from Activa returns to Ajustes.
+pub fn cloud_finish_stack<T: Copy + PartialEq + Eq>(
+    stack: &NavStack<T>,
+    ajustes: T,
+    active: T,
+) -> Option<(NavStack<T>, usize)> {
+    let (mut kept, popped) = return_to_screen(stack, ajustes)?;
+    kept.push(active);
+    Some((kept, popped))
+}
+
+/// Truncates a leaving cloud flow back to its nearest anchor (consent or active).
+pub fn cloud_leave_flow_stack<T: Copy + PartialEq + Eq>(
+    stack: &NavStack<T>,
+    anchors: &[T],
+) -> Option<(NavStack<T>, usize)> {
+    let entries = stack.entries();
+    if entries.len() < 2 {
+        return None;
+    }
+    let position = entries[..entries.len() - 1]
+        .iter()
+        .rposition(|entry| anchors.contains(entry))?;
+    let kept = entries[..=position].to_vec();
+    let popped = entries.len() - kept.len();
+    NavStack::from_entries(kept).map(|stack| (stack, popped))
+}
+
+#[cfg(test)]
+mod cloud_ui_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_phrase_parser_tolerates_capitals_accents_spaces_lines_and_numbering() {
+        let input = "  1. Abeja\n2) BARCO\n3- cielo 4: DEDO\n5. eco 6. farol\n7. gato 8. hielo 9. isla 10. JABÓN 11. LÁPIZ 12. mano\n13. nube 14. oveja 15. pan 16. queso 17. río 18. sol\n19. taza 20. uva 21. vaso 22. yate 23. zorro 24. árbol ";
+        let words = cloud_phrase_words(input);
+        assert_eq!(words.len(), 24);
+        assert_eq!(words[0], "abeja");
+        assert_eq!(words[3], "dedo");
+        assert_eq!(words[17], "sol");
+        assert_eq!(words[21], "yate");
+        assert_eq!(words[23], "arbol");
+        assert!(cloud_phrase_ready(input));
+        assert_eq!(cloud_phrase_payload(input).unwrap().split(' ').count(), 24);
+        assert_eq!(cloud_phrase_count_label("abeja 2. barco"), "2 de 24 palabras");
+        assert_eq!(cloud_phrase_count_label(""), "0 de 24 palabras");
+        assert_eq!(cloud_phrase_words("1. 2. 3."), Vec::<String>::new());
+        assert!(!cloud_phrase_ready("abeja barco"));
+        assert!(cloud_phrase_payload("solo dos palabras").is_none());
+    }
+
+    #[test]
+    fn cloud_word_and_answer_checks_are_adversarial_but_tolerant() {
+        assert!(cloud_word_matches("  JABÓN ", "jabon"));
+        assert!(cloud_word_matches("1. arbol", "árbol"));
+        assert!(cloud_word_matches("NIÑO", "nino"));
+        assert!(!cloud_word_matches("abeja extra", "abeja"));
+        assert!(!cloud_word_matches("", "abeja"));
+        assert!(!cloud_word_matches("2", "dos"));
+        let ok = [
+            "1. ABEJA".to_string(),
+            "  barco ".to_string(),
+            "Cielo.".to_string(),
+        ];
+        assert!(cloud_check_answers_valid(&ok));
+        assert_eq!(
+            cloud_check_answers_payload(&ok).unwrap(),
+            vec!["abeja".to_string(), "barco".to_string(), "cielo".to_string()]
+        );
+        let missing = [String::new(), "barco".into(), "cielo".into()];
+        assert!(!cloud_check_answers_valid(&missing));
+        assert!(cloud_check_answers_payload(&missing).is_none());
+        let two = ["a b".into(), "barco".into(), "cielo".into()];
+        assert!(!cloud_check_answers_valid(&two));
+    }
+
+    #[test]
+    fn cloud_consent_names_the_missing_checkbox_and_passes_only_with_all_three() {
+        assert_eq!(
+            cloud_consent_error(false, true, true),
+            Some("Marca que tienes 18 años o más.")
+        );
+        assert!(cloud_consent_error(true, false, true).unwrap().contains("datos de salud"));
+        assert!(cloud_consent_error(true, true, false).unwrap().contains("frase"));
+        assert_eq!(cloud_consent_error(false, false, false), Some("Marca que tienes 18 años o más."));
+        assert_eq!(cloud_consent_error(true, true, true), None);
+    }
+
+    #[test]
+    fn cloud_status_texts_cover_syncing_error_offline_skipped_and_subtitles() {
+        assert_eq!(cloud_status_label(true, Some("error viejo")), "Sincronizando…");
+        assert_eq!(cloud_status_label(false, Some("Sin conexión")), "Sin conexión");
+        assert_eq!(cloud_status_label(false, Some("  ")), "Al día");
+        assert_eq!(cloud_status_label(false, None), "Al día");
+        assert_eq!(cloud_skipped_note(0), None);
+        assert!(cloud_skipped_note(1).unwrap().contains("1 registro"));
+        assert!(cloud_skipped_note(4).unwrap().contains("4 registros"));
+        assert_eq!(
+            cloud_settings_subtitle("off", None),
+            "Opcional · sin activar"
+        );
+        assert_eq!(
+            cloud_settings_subtitle("linked", Some("correo@ejemplo.com")),
+            "correo@ejemplo.com"
+        );
+        assert_eq!(
+            cloud_settings_subtitle("linked", Some("  ")),
+            "Cuenta vinculada"
+        );
+        assert_eq!(cloud_settings_subtitle("signed_out", None), "Vuelve a entrar");
+        assert!(cloud_is_linked("linked"));
+        assert!(!cloud_is_linked("signed_out"));
+    }
+
+    #[test]
+    fn cloud_last_sync_label_is_human_and_timezone_aware() {
+        let day = 20_000i64 * 86_400_000;
+        let now = day + (15 * 60 + 5) * 60_000;
+        let last = day + (14 * 60 + 32) * 60_000;
+        assert_eq!(cloud_last_sync_label(Some(last), now, 0), "hoy, 14:32");
+        assert_eq!(
+            cloud_last_sync_label(Some(day - 55 * 60_000), now, 0),
+            "ayer, 23:05"
+        );
+        let older = cloud_last_sync_label(Some(now - 3 * 86_400_000), now, 0);
+        assert!(older.contains('/') && older.ends_with(", 15:05"), "{older}");
+        // Offset moves the displayed local time and can cross the day boundary.
+        assert_eq!(
+            cloud_last_sync_label(Some(last), now, -300),
+            "hoy, 09:32"
+        );
+        assert_eq!(
+            cloud_last_sync_label(Some(day - 4 * 3_600_000), day + 3_600_000, 0),
+            "ayer, 20:00"
+        );
+        assert_eq!(
+            cloud_last_sync_label(None, now, 0),
+            "Aún no se ha sincronizado."
+        );
+    }
+
+    #[test]
+    fn cloud_refresh_is_limited_to_read_only_screens_and_not_dirty_ones() {
+        assert!(cloud_refresh_allowed("hoy", false));
+        assert!(cloud_refresh_allowed("historial", false));
+        assert!(!cloud_refresh_allowed("hoy", true));
+        for screen in [
+            "ajustes", "plan", "progreso", "revisar", "rutina", "texto", "nube",
+            "nube_frase", "nube_comprobar", "nube_escribir", "nube_activa", "manual",
+        ] {
+            assert!(!cloud_refresh_allowed(screen, false), "{screen}");
+        }
+    }
+
+    #[test]
+    fn cloud_data_copy_changes_when_linked() {
+        assert!(!cloud_data_intro(false).contains("nube"));
+        assert!(cloud_data_intro(false).contains("Todo vive en este teléfono"));
+        assert!(cloud_data_intro(true).contains("también en la nube"));
+        assert_eq!(cloud_data_dialog_suffix(false), "");
+        assert_eq!(
+            cloud_data_dialog_suffix(true),
+            " También cambiará en la nube y en tus otros teléfonos."
+        );
+    }
+
+    #[test]
+    fn cloud_navigation_finishes_without_flow_screens_and_back_returns_to_settings() {
+        let mut stack = NavStack::new("hoy");
+        stack.push("ajustes");
+        stack.push("nube");
+        stack.push("nube_frase");
+        stack.push("nube_comprobar");
+        let (finished, popped) = cloud_finish_stack(&stack, "ajustes", "nube_activa").unwrap();
+        assert_eq!(finished.entries(), &["hoy", "ajustes", "nube_activa"]);
+        assert_eq!(popped, 3);
+        assert!(!finished.entries().contains(&"nube_frase"));
+        assert!(!finished.entries().contains(&"nube_comprobar"));
+        assert!(!finished.entries().contains(&"nube"));
+        let mut back = finished.clone();
+        assert_eq!(back.pop(), Some("ajustes"));
+        assert_eq!(back.current(), "ajustes");
+
+        // Coming back from a signed_out active screen flow (active already in stack).
+        let mut from_active = NavStack::new("hoy");
+        from_active.push("ajustes");
+        from_active.push("nube_activa");
+        from_active.push("nube_escribir");
+        let (finished, _) = cloud_finish_stack(&from_active, "ajustes", "nube_activa").unwrap();
+        assert_eq!(finished.entries(), &["hoy", "ajustes", "nube_activa"]);
+
+        // Leaving a flow returns to its nearest anchor and discards the flow.
+        let mut consent = NavStack::new("hoy");
+        consent.push("ajustes");
+        consent.push("nube");
+        consent.push("nube_frase");
+        consent.push("nube_comprobar");
+        let (left, dropped) =
+            cloud_leave_flow_stack(&consent, &["nube", "nube_activa"]).unwrap();
+        assert_eq!(left.entries(), &["hoy", "ajustes", "nube"]);
+        assert_eq!(dropped, 2);
+        let mut write = NavStack::new("hoy");
+        write.push("ajustes");
+        write.push("nube_activa");
+        write.push("nube_escribir");
+        let (left, dropped) =
+            cloud_leave_flow_stack(&write, &["nube", "nube_activa"]).unwrap();
+        assert_eq!(left.entries(), &["hoy", "ajustes", "nube_activa"]);
+        assert_eq!(dropped, 1);
+        assert!(cloud_leave_flow_stack(&NavStack::new("hoy"), &["nube"]).is_none());
     }
 }

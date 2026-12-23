@@ -571,3 +571,19 @@ svg { display: block; }
 .dialog { max-height: calc(100dvh - var(--s-4) - env(safe-area-inset-bottom)); overflow-y: auto; }
 .dialog-add .dialog-actions { gap: var(--s-2); margin-top: var(--s-4); }
 .dialog-add .btn { white-space: normal; }
+
+/* ---- cuenta y nube (S43) ---- */
+.data-intro { padding: var(--s-4) var(--pad) 0; }
+.facts { list-style: none; margin: var(--s-3) var(--pad) 0; display: grid; gap: var(--s-3); color: var(--text-2); }
+.facts li { padding-top: var(--s-3); border-top: 1px solid var(--seam); }
+.check { display: grid; grid-template-columns: 28px 1fr; gap: var(--s-3); align-items: start; min-height: var(--tap); padding: var(--s-3) var(--s-4); border: 1px solid var(--seam); border-radius: var(--r-md); background: var(--surface); }
+.check input { width: 24px; height: 24px; margin: 0; accent-color: var(--orange); }
+.phrase { margin: var(--s-4) var(--pad) 0; padding: 0; list-style: none; counter-reset: w; display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1px; background: var(--seam); border: 1px solid var(--seam); border-radius: var(--r-md); overflow: hidden; }
+.phrase li { counter-increment: w; display: flex; gap: var(--s-2); padding: var(--s-3); background: var(--surface); font-weight: 600; overflow-wrap: anywhere; user-select: none; }
+.phrase li::before { content: counter(w); min-width: 1.6em; color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+.summary div { flex-wrap: wrap; column-gap: var(--s-3); }
+.summary dd { margin-left: auto; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+
+/* An error placed directly on the screen, outside a form: same side margins as
+   the rest and never behind the fixed buttons. */
+.screen > .help[role="alert"] { padding: var(--s-4) var(--pad) 0; scroll-margin-bottom: calc(var(--dock-h) + var(--s-6)); }

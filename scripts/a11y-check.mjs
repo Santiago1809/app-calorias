@@ -165,6 +165,45 @@ function mockScript() {
     };
     const nut = (kcal, protein_g, carbs_g, fat_g) => ({ kcal, protein_g, carbs_g, fat_g });
     let latestSafety = null;
+    const cloudPhraseWords = [
+      'abeja', 'barco', 'cielo', 'dedo', 'eco', 'farol', 'gato', 'hielo',
+      'isla', 'jabón', 'lápiz', 'mano', 'nube', 'oveja', 'pan', 'queso',
+      'río', 'sol', 'taza', 'uva', 'vaso', 'yate', 'zorro', 'árbol',
+    ];
+    const cloudLinked = (email, extra = {}) => ({
+      available: true,
+      state: 'linked',
+      email,
+      syncing: false,
+      last_sync_ms: Date.now() - 25 * 60 * 1000,
+      error: null,
+      skipped: 0,
+      ...extra,
+    });
+    let cloudData = { available: false, state: 'off', email: null, syncing: false, last_sync_ms: null, error: null, skipped: 0 };
+    if (scenario.startsWith('cloud')) {
+      latestSafety = 'soma-seguridad-1700000000.soma';
+      if (scenario === 'cloud-linked' || scenario === 'cloud-logout' || scenario === 'cloud-delete' || scenario === 'cloud-delete-error' || scenario === 'cloud-linked-data' || scenario === 'cloud-sync-slow' || scenario === 'cloud-sync-error' || scenario === 'cloud-signout-error') {
+        cloudData = cloudLinked('correo@ejemplo.com');
+      } else if (scenario === 'cloud-linked-long') {
+        cloudData = cloudLinked('una-persona-con-un-correo-de-direccion-muy-larga-para-probar-ajustes@subdominio-ejemplo-muy-largo.example.com');
+      } else if (scenario === 'cloud-syncing') {
+        cloudData = cloudLinked('correo@ejemplo.com', { syncing: true });
+      } else if (scenario === 'cloud-offline') {
+        cloudData = cloudLinked('correo@ejemplo.com', { error: 'Sin conexión' });
+      } else if (scenario === 'cloud-backend-error') {
+        cloudData = cloudLinked('correo@ejemplo.com', { error: 'El servidor no respondió. Inténtalo más tarde.' });
+      } else if (scenario === 'cloud-skipped') {
+        cloudData = cloudLinked('correo@ejemplo.com', { skipped: 4 });
+      } else if (scenario === 'cloud-signedout') {
+        cloudData = { available: true, state: 'signed_out', email: 'correo@ejemplo.com', syncing: false, last_sync_ms: null, error: null, skipped: 0 };
+      } else if (scenario === 'cloud-signedout-long') {
+        cloudData = { available: true, state: 'signed_out', email: 'una-persona-con-un-correo-de-direccion-muy-larga@subdominio-ejemplo-muy-largo.example.com', syncing: false, last_sync_ms: null, error: null, skipped: 0 };
+      } else {
+        cloudData = { available: true, state: 'off', email: null, syncing: false, last_sync_ms: null, error: null, skipped: 0 };
+      }
+    }
+    window.__cloudCalls = [];
     const realMediaDevices = navigator.mediaDevices;
     const realGetUserMedia =
       realMediaDevices && realMediaDevices.getUserMedia
@@ -724,6 +763,7 @@ function mockScript() {
       const p = args && args.payload ? args.payload : {};
       switch (cmd) {
         case 'load_today':
+          window.__loadTodayCalls = (window.__loadTodayCalls || 0) + 1;
           return todayFor();
         case 'load_settings': {
           const openaiActive = scenario === 'provider-openai';
@@ -1224,6 +1264,56 @@ function mockScript() {
             safety_name: latestSafety,
           };
         case 'cleanup_backup_file':
+          return null;
+        case 'cloud_status':
+          return { ...cloudData };
+        case 'cloud_sign_in': {
+          window.__cloudCalls.push({ cmd: 'cloud_sign_in', adult: p.adult, health: p.health, phrase_loss: p.phrase_loss });
+          if (scenario === 'cloud-slow') await delay(1200);
+          if (scenario === 'cloud-signin-error') throw 'No hay conexión con Google.';
+          if (scenario === 'cloud-cancel') return { outcome: 'cancelled' };
+          if (scenario === 'cloud-existing' || scenario === 'cloud-enter-error' || scenario === 'cloud-enter-late' || scenario === 'cloud-lost-phrase') return { outcome: 'existing' };
+          if (scenario === 'cloud-signedout') {
+            cloudData = cloudLinked('correo@ejemplo.com');
+            return { outcome: 'linked' };
+          }
+          if (scenario === 'cloud-signedin') {
+            cloudData = cloudLinked('correo@ejemplo.com');
+            return { outcome: 'linked' };
+          }
+          return { outcome: 'new', words: cloudPhraseWords.slice(), check: [4, 11, 19] };
+        }
+        case 'cloud_create': {
+          window.__cloudCalls.push({ cmd: 'cloud_create', answers: p.answers });
+          if (scenario === 'cloud-create-error') throw 'No se pudo activar la sincronización. Inténtalo de nuevo.';
+          cloudData = cloudLinked('correo@ejemplo.com', { last_sync_ms: null });
+          return { ...cloudData };
+        }
+        case 'cloud_enter': {
+          window.__cloudCalls.push({ cmd: 'cloud_enter', phrase: p.phrase });
+          if (scenario === 'cloud-enter-error') throw 'La frase no coincide. Revisa las 24 palabras.';
+          if (scenario === 'cloud-enter-late') await delay(1000);
+          cloudData = cloudLinked('correo@ejemplo.com', { last_sync_ms: null });
+          return { ...cloudData };
+        }
+        case 'cloud_sync_now':
+          window.__cloudCalls.push({ cmd: 'cloud_sync_now' });
+          if (scenario === 'cloud-sync-slow') await delay(1000);
+          if (scenario === 'cloud-sync-error') throw 'Sin conexión';
+          cloudData = { ...cloudData, syncing: false, last_sync_ms: Date.now(), error: null };
+          return { ...cloudData };
+        case 'cloud_sign_out':
+          window.__cloudCalls.push({ cmd: 'cloud_sign_out' });
+          if (scenario === 'cloud-signout-error') throw 'No se pudo cerrar la sesión. Revisa tu conexión.';
+          cloudData = { available: true, state: 'off', email: null, syncing: false, last_sync_ms: null, error: null, skipped: 0 };
+          return { ...cloudData };
+        case 'cloud_delete_account':
+          window.__cloudCalls.push({ cmd: 'cloud_delete_account' });
+          if (scenario === 'cloud-delete-error') throw 'No se pudo borrar la cuenta. Revisa tu conexión.';
+          cloudData = { available: true, state: 'off', email: null, syncing: false, last_sync_ms: null, error: null, skipped: 0 };
+          return { ...cloudData };
+        case 'cloud_cancel_setup':
+          window.__cloudCalls.push({ cmd: 'cloud_cancel_setup' });
           return null;
         default:
           return null;
@@ -5024,6 +5114,8 @@ async function main() {
       await waitFor(`!document.querySelector('[data-dialog-kind="choice"]')`, 2000);
       await sleep(60);
       await setFile('main input[aria-label="Elegir foto de la galería"]');
+      // The review is still on screen until the analysis starts: wait for its result.
+      await waitFor(`document.querySelectorAll('main .item').length === 3`, 9000);
       await waitH1('Revisa y guarda', 7000);
       state = await snap();
       const userPhoto = state.photo;
@@ -5291,6 +5383,544 @@ async function main() {
         console.log(`FAIL S40 varios alimentos\n     - ${issues.join('\n     - ')}`);
       } else {
         console.log('OK   S40 varios alimentos  añadir por foto/texto/dictado/código, conserva gramos, quita filas, una sola comida y una sola foto');
+      }
+    }
+
+    // ---------- S43: cuenta y nube ----------
+    {
+      const issues = [];
+      const phraseWords = [
+        'abeja', 'barco', 'cielo', 'dedo', 'eco', 'farol', 'gato', 'hielo',
+        'isla', 'jabón', 'lápiz', 'mano', 'nube', 'oveja', 'pan', 'queso',
+        'río', 'sol', 'taza', 'uva', 'vaso', 'yate', 'zorro', 'árbol',
+      ];
+      const phraseInput = phraseWords
+        .map((word, i) => (i % 2 === 0 ? `${i + 1}. ${word.toUpperCase()}` : `${i + 1}) ${word}`))
+        .join('\n');
+      const openCloudRow = async () => {
+        const ok = await evaluate(`(() => {
+          const b = Array.from(document.querySelectorAll('main button.nav-row')).find((x) => x.textContent.includes('Cuenta y nube'));
+          if (!b) return false;
+          b.click();
+          return true;
+        })()`);
+        if (!ok) throw new Error('No encontré la fila Cuenta y nube');
+      };
+      const checkAllConsent = async () => {
+        await evaluate(`(() => {
+          for (const c of document.querySelectorAll('main input[type="checkbox"]')) {
+            if (!c.checked) c.click();
+          }
+          return true;
+        })()`);
+        await sleep(60);
+      };
+      const activeElementText = async () => evaluate(`document.activeElement?.textContent?.replace(/\\s+/g, ' ').trim() || ''`);
+      const pressEscape = async () => {
+        await evaluate(`document.querySelector('[role="alertdialog"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); true`);
+        await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+      };
+      const overflowCheck = async (label) => {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 2, mobile: true });
+        await sleep(120);
+        const metrics = await evaluate(`(() => {
+          const doc = document.documentElement;
+          const buttons = Array.from(document.querySelectorAll('main button, main a[href]')).filter((b) => !b.closest('[aria-hidden="true"]')).map((b) => {
+            const r = b.getBoundingClientRect();
+            return { text: (b.getAttribute('aria-label') || b.textContent || '').replace(/\\s+/g, ' ').trim(), w: Math.round(r.width), h: Math.round(r.height), clipped: b.scrollWidth > b.clientWidth + 1 };
+          });
+          return {
+            scrollWidth: doc.scrollWidth,
+            innerWidth: window.innerWidth,
+            clientWidth: doc.clientWidth,
+            small: buttons.filter((b) => b.h < 44 || b.w < 44 || b.clipped),
+          };
+        })()`);
+        if (metrics.scrollWidth > metrics.innerWidth + 1 || metrics.scrollWidth > metrics.clientWidth + 1) {
+          issues.push(`desborde horizontal en ${label} a 320px: ${JSON.stringify(metrics)}`);
+        }
+        if (metrics.small.length) issues.push(`objetivos pequeños/cortados en ${label} a 320px: ${JSON.stringify(metrics.small)}`);
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+        await sleep(80);
+      };
+
+      // Default (no config) hides the row.
+      await load('default');
+      await waitH1('Hoy');
+      await openSettings();
+      const defaultHidden = await evaluate(`!Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`);
+      if (!defaultHidden) issues.push('la fila Cuenta y nube aparece con available=false');
+
+      // Consent: row order/subtitle, unchecked boxes, missing-box alerts, skip.
+      await load('cloud');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      const cloudRow = await evaluate(`(() => {
+        const rows = Array.from(document.querySelectorAll('main button.nav-row'));
+        const i = rows.findIndex((r) => r.textContent.includes('Cuenta y nube'));
+        const data = rows.findIndex((r) => r.textContent.includes('Tus datos'));
+        return { i, data, text: rows[i]?.textContent.replace(/\\s+/g, ' ').trim() || '' };
+      })()`);
+      if (cloudRow.i < 0 || cloudRow.i >= cloudRow.data) issues.push(`fila Cuenta y nube mal ubicada: ${JSON.stringify(cloudRow)}`);
+      if (!cloudRow.text.includes('Opcional · sin activar')) issues.push(`subtítulo inicial: ${cloudRow.text}`);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await check('S43 permiso');
+      const consentInfo = await evaluate(`(() => {
+        const boxes = Array.from(document.querySelectorAll('main input[type="checkbox"]')).map((c) => ({ checked: c.checked, label: c.closest('label')?.textContent.trim() || '' }));
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        return { boxes, text };
+      })()`);
+      if (consentInfo.boxes.length !== 3 || consentInfo.boxes.some((b) => b.checked)) {
+        issues.push(`casillas de permiso inesperadas: ${JSON.stringify(consentInfo.boxes)}`);
+      }
+      for (const expected of [
+        'Tengo 18 años o más.',
+        'Autorizo guardar en la nube, cifrados, mis datos de comidas, medidas y ejercicio, que son datos de salud.',
+        'Entiendo que si pierdo mi frase de 24 palabras nadie podrá recuperar lo que hay en la nube.',
+        'En Supabase, en Fráncfort (Alemania). Entras con tu cuenta de Google.',
+        'Nunca se suben tus claves de IA ni tus fotos.',
+        'Seguir sin cuenta',
+        'Entrar con Google',
+      ]) {
+        if (!consentInfo.text.includes(expected)) issues.push(`falta texto de permiso: ${expected}`);
+      }
+      await clickText('Entrar con Google');
+      await sleep(100);
+      const missingFirst = await evaluate(`({ alert: document.querySelector('main [role="alert"]')?.textContent || '', calls: (window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_sign_in').length })`);
+      if (!missingFirst.alert.includes('18 años') || missingFirst.calls !== 0) {
+        issues.push(`validación de casillas: ${JSON.stringify(missingFirst)}`);
+      }
+      const alertBox = await evaluate(`(() => {
+        const alert = document.querySelector('main [role="alert"]');
+        const range = document.createRange();
+        range.selectNodeContents(alert);
+        const text = range.getBoundingClientRect();
+        const dock = document.querySelector('main .dock .btn').getBoundingClientRect();
+        return { left: text.left, right: innerWidth - text.right, top: text.top, bottom: text.bottom, dock: dock.top };
+      })()`);
+      if (alertBox.left < 16 || alertBox.right < 16 || alertBox.top < 0 || alertBox.bottom > alertBox.dock) {
+        issues.push(`el aviso del permiso queda tapado o pegado al borde: ${JSON.stringify(alertBox)}`);
+      }
+      await evaluate(`document.querySelectorAll('main input[type="checkbox"]')[0].click()`);
+      await clickText('Entrar con Google');
+      await sleep(80);
+      const missingSecond = await evaluate(`document.querySelector('main [role="alert"]')?.textContent || ''`);
+      if (!missingSecond.includes('datos de salud')) issues.push(`falta aviso segunda casilla: ${missingSecond}`);
+      await evaluate(`document.querySelectorAll('main input[type="checkbox"]')[1].click()`);
+      await clickText('Entrar con Google');
+      await sleep(80);
+      const missingThird = await evaluate(`document.querySelector('main [role="alert"]')?.textContent || ''`);
+      if (!missingThird.includes('frase')) issues.push(`falta aviso tercera casilla: ${missingThird}`);
+      if ((await evaluate(`(window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_sign_in').length`)) !== 0) {
+        issues.push('cloud_sign_in se llamó con casillas incompletas');
+      }
+      await overflowCheck('S43 permiso');
+      await clickText('Seguir sin cuenta');
+      await waitH1('Ajustes');
+
+      // Cancelled Google stays without error.
+      await load('cloud-cancel');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await checkAllConsent();
+      await clickText('Entrar con Google');
+      await sleep(250);
+      const cancelledView = await evaluate(`({ h1: document.querySelector('main h1')?.textContent || '', alert: document.querySelector('main [role="alert"]')?.textContent || '', flags: (window.__cloudCalls || []).find((c) => c.cmd === 'cloud_sign_in') || null })`);
+      if (!cancelledView.h1.includes('Cuenta y nube') || cancelledView.alert || !cancelledView.flags || !cancelledView.flags.adult || !cancelledView.flags.health || !cancelledView.flags.phrase_loss) {
+        issues.push(`cancelar Google no volvió limpio: ${JSON.stringify(cancelledView)}`);
+      }
+
+      // New account: consent -> phrase -> check -> active, privacy and tolerant inputs.
+      await load('cloud');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await checkAllConsent();
+      await clickText('Entrar con Google');
+      await waitH1('Tu frase', 4000);
+      await check('S43 frase');
+      const phraseInfo = await evaluate(`(() => {
+        const items = Array.from(document.querySelectorAll('main ol.phrase li')).map((li) => li.textContent.trim());
+        const state = history.state === null ? '' : JSON.stringify(history.state);
+        let storage = '';
+        try { storage = JSON.stringify(Object.entries(localStorage)); } catch (_) {}
+        return {
+          count: items.length,
+          first: items[0],
+          last: items[items.length - 1],
+          state,
+          href: location.href,
+          title: document.title,
+          storage,
+          hasCancel: (window.__cloudCalls || []).some((c) => c.cmd === 'cloud_cancel_setup'),
+        };
+      })()`);
+      if (phraseInfo.count !== 24 || phraseInfo.first !== 'abeja' || phraseInfo.last !== 'árbol') {
+        issues.push(`palabras mostradas inesperadas: ${JSON.stringify(phraseInfo)}`);
+      }
+      for (const secret of ['abeja', 'barco', 'jabon', 'jabón', 'arbol']) {
+        if (phraseInfo.state.toLowerCase().includes(secret) || phraseInfo.href.toLowerCase().includes(secret) || phraseInfo.title.toLowerCase().includes(secret) || phraseInfo.storage.toLowerCase().includes(secret)) {
+          issues.push(`la frase apareció fuera de memoria: ${secret} ${JSON.stringify(phraseInfo)}`);
+        }
+      }
+      await overflowCheck('S43 frase');
+      // Back from phrase asks confirmation with the safe option focused.
+      await clickSelector('main button[aria-label="Volver"]');
+      const phraseDialog = await expectDialog('S43 confirmar salir frase', '¿Salir de la configuración de la nube?', 'Seguir aquí', 'Sí, salir');
+      if (!phraseDialog.text.includes('Tus datos de este teléfono no se tocan.')) issues.push(`texto confirmar salir frase: ${phraseDialog.text}`);
+      if ((await activeElementText()) !== 'Seguir aquí') issues.push(`foco inicial no está en Seguir aquí: ${await activeElementText()}`);
+      await pressEscape();
+      await waitH1('Tu frase');
+      const cancelAfterSafe = await evaluate(`(window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_cancel_setup').length`);
+      if (cancelAfterSafe !== 0) issues.push('Escape en diálogo llamó cloud_cancel_setup');
+      await clickText('Ya la escribí');
+      await waitH1('Comprueba tu frase');
+      await check('S43 comprobar');
+      const checkLabels = await evaluate(`Array.from(document.querySelectorAll('main .field label')).map((l) => l.textContent.trim())`);
+      if (JSON.stringify(checkLabels) !== JSON.stringify(['Palabra 4', 'Palabra 11', 'Palabra 19'])) {
+        issues.push(`posiciones de comprobación inesperadas: ${JSON.stringify(checkLabels)}`);
+      }
+      await clickText('Ver la frase');
+      await waitH1('Tu frase');
+      if ((await evaluate(`document.querySelectorAll('main ol.phrase li').length`)) !== 24) issues.push('no se pudo volver a ver la frase desde comprobar');
+      await clickText('Ya la escribí');
+      await waitH1('Comprueba tu frase');
+      await fill('#w1', '1. DEDO');
+      await fill('#w2', '  LÁPIZ ');
+      await fill('#w3', ' Taza ');
+      await clickText('Activar sincronización');
+      await waitH1('Cuenta y nube', 4000);
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      await check('S43 activa');
+      const activeInfo = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const create = (window.__cloudCalls || []).find((c) => c.cmd === 'cloud_create');
+        return { text, create };
+      })()`);
+      for (const expected of ['Cuenta', 'correo@ejemplo.com', 'Estado', 'Al día', 'Última vez', 'Sincronizar ahora', 'Cerrar sesión', 'Borrar cuenta y nube']) {
+        if (!activeInfo.text.includes(expected)) issues.push(`falta en pantalla activa: ${expected}`);
+      }
+      if (!activeInfo.create || JSON.stringify(activeInfo.create.answers) !== JSON.stringify(['dedo', 'lapiz', 'taza'])) {
+        issues.push(`respuestas normalizadas inesperadas: ${JSON.stringify(activeInfo.create)}`);
+      }
+      await overflowCheck('S43 activa');
+      // Back from active returns Settings and the flow screens are gone from history.
+      await clickSelector('main button[aria-label="Volver"]');
+      await waitH1('Ajustes');
+      const stateAfterActive = await evaluate(`history.state === null ? '' : String(history.state)`);
+      if (stateAfterActive !== 'hoy|ajustes') issues.push(`pila tras activar inesperada: ${stateAfterActive}`);
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('correo@ejemplo.com'))`, 3000);
+      await browserBack();
+      await waitH1('Hoy');
+
+      // Leaving check asks confirmation and cancels setup.
+      await load('cloud');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await checkAllConsent();
+      await clickText('Entrar con Google');
+      await waitH1('Tu frase', 4000);
+      await clickText('Ya la escribí');
+      await waitH1('Comprueba tu frase');
+      await clickSelector('main button[aria-label="Volver"]');
+      const checkDialog = await expectDialog('S43 confirmar salir comprobar', '¿Salir de la configuración de la nube?', 'Seguir aquí', 'Sí, salir');
+      if (!checkDialog.text.includes('Tus datos de este teléfono no se tocan.')) issues.push(`texto confirmar salir comprobar: ${checkDialog.text}`);
+      await clickText('Sí, salir');
+      await waitH1('Cuenta y nube');
+      await waitFor(`Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.includes('Entrar con Google'))`, 3000);
+      const leftCheck = await evaluate(`({ state: history.state === null ? '' : String(history.state), cancel: (window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_cancel_setup').length, text: document.querySelector('main')?.textContent || '' })`);
+      if (leftCheck.cancel !== 1 || leftCheck.state !== 'hoy|ajustes|nube' || leftCheck.text.includes('abeja')) {
+        issues.push(`salir de comprobar dejó estado inesperado: ${JSON.stringify(leftCheck)}`);
+      }
+
+      // Existing account: write phrase, counter, tolerant input, confirmations and errors.
+      await load('cloud-existing');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await checkAllConsent();
+      await clickText('Entrar con Google');
+      await waitH1('Escribe tu frase', 4000);
+      await check('S43 escribir');
+      const initialWrite = await evaluate(`({ status: document.querySelector('main p[role="status"]')?.textContent || '', disabled: Array.from(document.querySelectorAll('main button')).find((b) => b.textContent.trim() === 'Entrar')?.disabled })`);
+      if (initialWrite.status !== '0 de 24 palabras' || initialWrite.disabled !== true) {
+        issues.push(`estado inicial de escribir: ${JSON.stringify(initialWrite)}`);
+      }
+      await clickText('Perdí mi frase');
+      const lostDialog = await expectDialog('S43 perder frase', '¿Perdiste tu frase?', 'Mejor no', 'Sí, borrar cuenta y nube');
+      if (!lostDialog.text.includes('Se borra tu cuenta y todo lo que hay en la nube') || !lostDialog.text.includes('empieza de nuevo con lo de este teléfono')) {
+        issues.push(`texto perder frase: ${lostDialog.text}`);
+      }
+      if ((await activeElementText()) !== 'Mejor no') issues.push(`foco inicial perder frase: ${await activeElementText()}`);
+      await pressEscape();
+      await waitH1('Escribe tu frase');
+      await clickSelector('main button[aria-label="Volver"]');
+      await expectDialog('S43 confirmar salir escribir', '¿Salir de la configuración de la nube?', 'Seguir aquí', 'Sí, salir');
+      await pressEscape();
+      await waitH1('Escribe tu frase');
+      await fill('#fr', phraseInput);
+      await waitFor(`document.querySelector('main p[role="status"]')?.textContent === '24 de 24 palabras'`, 2000);
+      const readyWrite = await evaluate(`({ status: document.querySelector('main p[role="status"]')?.textContent || '', disabled: Array.from(document.querySelectorAll('main button')).find((b) => b.textContent.trim() === 'Entrar')?.disabled })`);
+      if (readyWrite.status !== '24 de 24 palabras' || readyWrite.disabled !== false) issues.push(`frase completa no habilitó Entrar: ${JSON.stringify(readyWrite)}`);
+      await overflowCheck('S43 escribir');
+      await clickText('Entrar');
+      await waitH1('Cuenta y nube', 4000);
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      const enteredPhrase = await evaluate(`(window.__cloudCalls || []).find((c) => c.cmd === 'cloud_enter')?.phrase || ''`);
+      if (enteredPhrase.split(' ').length !== 24 || !enteredPhrase.includes('jabon') || enteredPhrase.includes('.')) {
+        issues.push(`frase enviada inesperada: ${enteredPhrase}`);
+      }
+
+      // Enter error stays on write with alert.
+      await load('cloud-enter-error');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await checkAllConsent();
+      await clickText('Entrar con Google');
+      await waitH1('Escribe tu frase', 4000);
+      await fill('#fr', phraseInput);
+      await clickText('Entrar');
+      await sleep(200);
+      const enterErr = await evaluate(`({ h1: document.querySelector('main h1')?.textContent || '', alert: document.querySelector('main [role="alert"]')?.textContent || '', disabled: Array.from(document.querySelectorAll('main button')).find((b) => b.textContent.trim() === 'Entrar')?.disabled })`);
+      if (!enterErr.h1.includes('Escribe tu frase') || !enterErr.alert.includes('La frase no coincide') || enterErr.disabled !== false) {
+        issues.push(`error al entrar inesperado: ${JSON.stringify(enterErr)}`);
+      }
+
+      // Late enter answer after leaving the flow changes nothing.
+      await load('cloud-enter-late');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await checkAllConsent();
+      await clickText('Entrar con Google');
+      await waitH1('Escribe tu frase', 4000);
+      await fill('#fr', phraseInput);
+      await clickText('Entrar');
+      await sleep(100);
+      await clickSelector('main button[aria-label="Volver"]');
+      await expectDialog('S43 salir con respuesta tardía', '¿Salir de la configuración de la nube?', 'Seguir aquí', 'Sí, salir');
+      await clickText('Sí, salir');
+      await waitH1('Cuenta y nube');
+      await sleep(1300);
+      const lateEnter = await evaluate(`({ h1: document.querySelector('main h1')?.textContent || '', text: document.querySelector('main')?.textContent || '', state: history.state === null ? '' : String(history.state), cancel: (window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_cancel_setup').length })`);
+      if (!lateEnter.h1.includes('Cuenta y nube') || lateEnter.text.includes('Sincronizar ahora') || lateEnter.cancel !== 1 || lateEnter.state !== 'hoy|ajustes|nube') {
+        issues.push(`respuesta tardía alteró la pantalla: ${JSON.stringify(lateEnter)}`);
+      }
+
+      // Signed out screen: shows what happened, direct Google entry with all flags true.
+      await load('cloud-signedout');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Vuelve a entrar'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await waitFor(`document.body.textContent.includes('Entrar con Google')`, 3000);
+      await check('S43 sin sesión');
+      const signedOutText = await evaluate(`document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || ''`);
+      if (!signedOutText.includes('Tu sesión se cerró en este teléfono') || !signedOutText.includes('no se borró nada de la nube')) {
+        issues.push(`estado signed_out sin explicación: ${signedOutText}`);
+      }
+      await overflowCheck('S43 sin sesión');
+      await clickText('Entrar con Google');
+      await waitH1('Cuenta y nube', 4000);
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      const reenter = await evaluate(`(window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_sign_in').pop() || null`);
+      if (!reenter || !reenter.adult || !reenter.health || !reenter.phrase_loss) {
+        issues.push(`reentrar no envió los tres permisos: ${JSON.stringify(reenter)}`);
+      }
+      await clickSelector('main button[aria-label="Volver"]');
+      await waitH1('Ajustes');
+
+      // Active linked: statuses, sync busy, foreground sync, sign out confirm and account deletion.
+      await load('cloud-linked');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('correo@ejemplo.com'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      await check('S43 activa enlazada');
+      const linkedInfo = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const labels = Array.from(document.querySelectorAll('main .summary div')).map((d) => ({ dt: d.querySelector('dt')?.textContent, dd: d.querySelector('dd')?.textContent }));
+        return { text, labels };
+      })()`);
+      if (JSON.stringify(linkedInfo.labels.map((x) => x.dt)) !== JSON.stringify(['Cuenta', 'Estado', 'Última vez']) ||
+          linkedInfo.labels[0].dd !== 'correo@ejemplo.com' ||
+          linkedInfo.labels[1].dd !== 'Al día' ||
+          !/(hoy|ayer), \d{2}:\d{2}/.test(linkedInfo.labels[2].dd)) {
+        issues.push(`resumen activo inesperado: ${JSON.stringify(linkedInfo.labels)}`);
+      }
+      if (linkedInfo.text.includes('No se pudo')) issues.push('nota de omitidos inesperada sin skipped');
+      await overflowCheck('S43 activa enlazada');
+      await clickText('Sincronizar ahora');
+      await waitFor(`(window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_sync_now').length >= 1`, 2500);
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 2500);
+      const beforeVisibility = await evaluate(`(window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_sync_now').length`);
+      await evaluate(`document.dispatchEvent(new Event('visibilitychange')); true`);
+      await waitFor(`(window.__cloudCalls || []).filter((c) => c.cmd === 'cloud_sync_now').length > ${beforeVisibility}`, 2500);
+      // Sign out confirmation: Escape safe, then confirm.
+      await clickText('Cerrar sesión');
+      const signOutDialog = await expectDialog('S43 cerrar sesión', '¿Cerrar sesión?', 'Seguir conectado', 'Sí, cerrar sesión');
+      if (!signOutDialog.text.includes('Tus datos del teléfono y de la nube se conservan')) issues.push(`texto cerrar sesión: ${signOutDialog.text}`);
+      if ((await activeElementText()) !== 'Seguir conectado') issues.push(`foco cerrar sesión: ${await activeElementText()}`);
+      await pressEscape();
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 2000);
+      await clickText('Cerrar sesión');
+      await expectDialog('S43 cerrar sesión 2', '¿Cerrar sesión?', 'Seguir conectado', 'Sí, cerrar sesión');
+      await clickText('Sí, cerrar sesión');
+      await waitH1('Ajustes', 4000);
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Opcional · sin activar'))`, 3000);
+
+      // Delete account confirmation, error stays linked, success returns to settings.
+      await load('cloud-delete');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      await clickText('Borrar cuenta y nube');
+      const deleteDialog = await expectDialog('S43 borrar cuenta y nube', '¿Borrar cuenta y nube?', 'Mejor no', 'Sí, borrar cuenta y nube');
+      if (!deleteDialog.text.includes('Se borra tu cuenta y todo lo que hay en la nube. Los datos de este teléfono no se tocan.')) {
+        issues.push(`texto borrar cuenta: ${deleteDialog.text}`);
+      }
+      if ((await activeElementText()) !== 'Mejor no') issues.push(`foco borrar cuenta: ${await activeElementText()}`);
+      await pressEscape();
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 2000);
+      await clickText('Borrar cuenta y nube');
+      await expectDialog('S43 borrar cuenta y nube 2', '¿Borrar cuenta y nube?', 'Mejor no', 'Sí, borrar cuenta y nube');
+      await clickText('Sí, borrar cuenta y nube');
+      await waitH1('Ajustes', 4000);
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Opcional · sin activar'))`, 3000);
+
+      await load('cloud-delete-error');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      await clickText('Borrar cuenta y nube');
+      await expectDialog('S43 borrar cuenta error', '¿Borrar cuenta y nube?', 'Mejor no', 'Sí, borrar cuenta y nube');
+      await clickText('Sí, borrar cuenta y nube');
+      await waitFor(`(document.querySelector('main [role="alert"]')?.textContent || '').includes('No se pudo borrar la cuenta')`, 3000);
+      const deleteErr = await evaluate(`({ still: document.body.textContent.includes('Sincronizar ahora'), alert: document.querySelector('main [role="alert"]')?.textContent || '' })`);
+      if (!deleteErr.still || !deleteErr.alert.includes('No se pudo borrar la cuenta')) {
+        issues.push(`error al borrar no conservó el vínculo: ${JSON.stringify(deleteErr)}`);
+      }
+
+      // Status variants: syncing, offline, backend error, skipped note.
+      for (const [scenario, expectedStatus] of [
+        ['cloud-syncing', 'Sincronizando…'],
+        ['cloud-offline', 'Sin conexión'],
+        ['cloud-backend-error', 'El servidor no respondió. Inténtalo más tarde.'],
+      ]) {
+        await load(scenario);
+        await waitH1('Hoy');
+        await openSettings();
+        await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+        await openCloudRow();
+        await waitH1('Cuenta y nube');
+        await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+        const estado = await evaluate(`Array.from(document.querySelectorAll('main .summary div')).find((d) => d.querySelector('dt')?.textContent === 'Estado')?.querySelector('dd')?.textContent || ''`);
+        if (estado !== expectedStatus) issues.push(`estado ${scenario}: "${estado}" != "${expectedStatus}"`);
+      }
+      await load('cloud-skipped');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Cuenta y nube'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      const skippedText = await evaluate(`document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || ''`);
+      if (!skippedText.includes('No se pudieron sincronizar 4 registros; se reintentará.')) {
+        issues.push(`falta nota de registros omitidos: ${skippedText}`);
+      }
+
+      // cloud-changed: reload read-only visible screen only, never a form, then status refresh.
+      await load('cloud-linked');
+      await waitH1('Hoy');
+      await waitFor(`window.__loadTodayCalls >= 1`, 3000);
+      const loadsBeforeEvent = await evaluate(`window.__loadTodayCalls || 0`);
+      await evaluate(`window.__emitTauri('cloud-changed', { data_changed: true }); true`);
+      await waitFor(`(window.__loadTodayCalls || 0) > ${loadsBeforeEvent}`, 3000);
+      await openSettings();
+      await evaluate(`(() => {
+        const select = document.querySelector('#provider');
+        select.value = 'openai';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(100);
+      const loadsBeforeSettingsEvent = await evaluate(`window.__loadTodayCalls || 0`);
+      await evaluate(`window.__emitTauri('cloud-changed', { data_changed: true }); true`);
+      await sleep(350);
+      const settingsAfterEvent = await evaluate(`({ loads: window.__loadTodayCalls || 0, provider: document.querySelector('#provider')?.value || '' })`);
+      if (settingsAfterEvent.loads !== loadsBeforeSettingsEvent || settingsAfterEvent.provider !== 'openai') {
+        issues.push(`cloud-changed tocó Ajustes con formulario: ${JSON.stringify(settingsAfterEvent)}`);
+      }
+
+      // S43 (k): linked Tus datos intro and restore/replace dialogs mention the cloud.
+      await load('cloud-linked');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Tus datos'))`, 3000);
+      await evaluate(`(() => { const b = Array.from(document.querySelectorAll('main button.nav-row')).find((x) => x.textContent.includes('Tus datos')); b.click(); return true; })()`);
+      await waitH1('Tus datos');
+      const datosIntro = await evaluate(`document.querySelector('main .data-intro')?.textContent || ''`);
+      if (!datosIntro.includes('también en la nube') || datosIntro.includes('Todo vive en este teléfono.')) {
+        issues.push(`intro de Tus datos enlazado incorrecta: ${datosIntro}`);
+      }
+      await clickText('Restaurar copia de seguridad');
+      const restoreLinked = await expectDialog('S43 restaurar enlazada', '¿Restaurar la copia de seguridad?', 'Mejor no', 'Sí, restaurar');
+      if (!restoreLinked.text.includes('También cambiará en la nube y en tus otros teléfonos.')) {
+        issues.push(`diálogo restaurar sin aviso de nube: ${restoreLinked.text}`);
+      }
+      await pressEscape();
+      await clickText('Importar archivo');
+      await waitH1('Importar', 4000);
+      await waitFor(`document.body.textContent.includes('Reemplazar todo')`, 3000);
+      await clickText('Reemplazar todo');
+      const replaceLinked = await expectDialog('S43 reemplazar enlazada', '¿Reemplazar todo lo que tienes?', 'Mejor fusionar', 'Sí, reemplazar');
+      if (!replaceLinked.text.includes('También cambiará en la nube y en tus otros teléfonos.')) {
+        issues.push(`diálogo reemplazar sin aviso de nube: ${replaceLinked.text}`);
+      }
+      await pressEscape();
+
+      // Long email at 360 and 320 px.
+      await load('cloud-linked-long');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('subdominio-ejemplo-muy-largo'))`, 3000);
+      await openCloudRow();
+      await waitH1('Cuenta y nube');
+      await waitFor(`document.body.textContent.includes('Sincronizar ahora')`, 3000);
+      await check('S43 activa correo largo');
+      await overflowCheck('S43 activa correo largo');
+
+      if (issues.length) {
+        failures.push({ name: 'S43 cuenta y nube', issues });
+        console.log(`FAIL S43 cuenta y nube\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   S43 cuenta y nube  permiso, frase, comprobar, escribir, activa, estados, confirmaciones y nube');
       }
     }
 

@@ -562,6 +562,7 @@ Arreglos: Cálculo del déficit corregido.
       <p class="help">Si hay una nueva versión, sôma la descarga y abre el instalador de Android.</p>
     </div>
     <a class="nav-row" href="#voz"><span><strong>Dictado de voz</strong><small>Moonshine español · en uso</small></span><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <a class="nav-row" href="#nube"><span><strong>Cuenta y nube</strong><small>Opcional · sin activar</small></span><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
     <a class="nav-row" href="#datos"><span><strong>Tus datos</strong><small>Exportar e importar en un archivo</small></span><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
   </form>
   <nav class="dock">
@@ -1238,6 +1239,111 @@ Arreglos: Cálculo del déficit corregido.
       </li>
     </ul>
   </div>
+</main>
+
+<!-- ============ CUENTA Y NUBE (S43) ============ -->
+<main data-screen="nube" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Cuenta y nube</h1>
+  </header>
+  <p class="help data-intro">Es opcional: sôma funciona completa sin cuenta. Si la activas, tus datos se guardan también en la nube y puedes verlos en otro teléfono.</p>
+  <h2 class="subhead">Qué se guarda</h2>
+  <ul class="facts">
+    <li>Tus comidas, medidas, plan, metas, rutina, registros de ejercicio, productos propios y algunos ajustes.</li>
+    <li>Se cifran en tu teléfono antes de salir. Nosotros no podemos leerlos.</li>
+    <li>El servidor ve tu correo, tu dirección IP y datos técnicos como la fecha y el tamaño de cada cambio.</li>
+    <li>Nunca se suben tus claves de IA ni tus fotos.</li>
+  </ul>
+  <h2 class="subhead">Dónde y para qué</h2>
+  <ul class="facts">
+    <li>En Supabase, en Fráncfort (Alemania). Entras con tu cuenta de Google.</li>
+    <li>Solo para sincronizar tus teléfonos. Sin publicidad y sin vender nada.</li>
+    <li>Se conserva hasta que borres la cuenta. Puedes hacerlo aquí cuando quieras.</li>
+  </ul>
+  <h2 class="subhead">Tu permiso</h2>
+  <div class="form">
+    <label class="check"><input type="checkbox"><span>Tengo 18 años o más.</span></label>
+    <label class="check"><input type="checkbox"><span>Autorizo guardar en la nube, cifrados, mis datos de comidas, medidas y ejercicio, que son datos de salud.</span></label>
+    <label class="check"><input type="checkbox"><span>Entiendo que si pierdo mi frase de 24 palabras nadie podrá recuperar lo que hay en la nube.</span></label>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#ajustes">Seguir sin cuenta</a>
+    <a class="btn btn-primary" href="#nube-frase">Entrar con Google</a>
+  </nav>
+</main>
+
+<main data-screen="nube-frase" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#nube" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Tu frase</h1>
+  </header>
+  <p class="help data-intro">Estas 24 palabras son la única llave de tus datos en la nube. Están en inglés: escríbelas en papel, tal cual y en orden. No volveremos a mostrarlas.</p>
+  <ol class="phrase">
+    <li>abeja</li><li>barco</li><li>cielo</li><li>dedo</li><li>eco</li><li>farol</li><li>gato</li><li>hielo</li><li>isla</li><li>jabón</li><li>lápiz</li><li>mano</li>
+    <li>nube</li><li>oveja</li><li>pan</li><li>queso</li><li>río</li><li>sol</li><li>taza</li><li>uva</li><li>vaso</li><li>yate</li><li>zorro</li><li>árbol</li>
+  </ol>
+  <p class="help data-intro">La necesitarás para entrar en otro teléfono. No la envíes por chat ni la dejes en una captura de pantalla.</p>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#nube-comprobar">Ya la escribí</a>
+  </nav>
+</main>
+
+<main data-screen="nube-comprobar" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#nube-frase" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Comprueba tu frase</h1>
+  </header>
+  <p class="help data-intro">Escribe estas tres palabras para confirmar que la tienes bien apuntada.</p>
+  <form class="form" onsubmit="return false">
+    <div class="field"><label for="w1">Palabra 4</label><div class="input"><input id="w1" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>
+    <div class="field"><label for="w2">Palabra 11</label><div class="input"><input id="w2" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>
+    <div class="field"><label for="w3">Palabra 19</label><div class="input"><input id="w3" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"></div></div>
+  </form>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#nube-activa">Activar sincronización</a>
+  </nav>
+</main>
+
+<main data-screen="nube-escribir" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#nube" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Escribe tu frase</h1>
+  </header>
+  <p class="help data-intro">Esta cuenta ya tiene datos en la nube. Escribe las 24 palabras que apuntaste, separadas por espacios.</p>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label for="fr">Frase de 24 palabras</label>
+      <textarea id="fr" class="textarea" rows="5" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea>
+      <p class="help" role="status">0 de 24 palabras</p>
+    </div>
+    <p class="help">Lo que ya tienes en este teléfono se junta con lo de la nube. Si algo no coincide, se queda la versión de la nube.</p>
+    <button class="btn btn-secondary" type="button">Perdí mi frase</button>
+  </form>
+  <nav class="dock">
+    <a class="btn btn-primary" href="#nube-activa">Entrar</a>
+  </nav>
+</main>
+
+<main data-screen="nube-activa" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Cuenta y nube</h1>
+  </header>
+  <dl class="summary">
+    <div><dt>Cuenta</dt><dd>correo@ejemplo.com</dd></div>
+    <div><dt>Estado</dt><dd>Al día</dd></div>
+    <div><dt>Última vez</dt><dd>hoy, 14:32</dd></div>
+  </dl>
+  <div class="form">
+    <p class="help">Los cambios se suben solos cuando hay internet. Las fotos y las claves de IA se quedan en este teléfono.</p>
+    <button class="btn btn-secondary" type="button">Sincronizar ahora</button>
+    <button class="btn btn-secondary" type="button">Cerrar sesión</button>
+  </div>
+  <section class="danger-zone">
+    <p class="help">Borra la cuenta y todo lo que hay en la nube. Lo de este teléfono no se toca.</p>
+    <button class="btn btn-danger-outline" type="button">Borrar cuenta y nube</button>
+  </section>
 </main>
 
 <!-- ============ TUS DATOS (exportar e importar, S34) ============ -->

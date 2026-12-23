@@ -18,6 +18,8 @@ pub enum GoogleSignInError {
     Cancelled,
     NoAccount,
     NoNetwork,
+    /// Google does not accept this app: the OAuth client does not match it.
+    NotRecognized,
     Other,
 }
 
@@ -29,6 +31,9 @@ impl GoogleSignInError {
                 "No hay una cuenta de Google disponible o Play Services no responde en este teléfono."
             }
             GoogleSignInError::NoNetwork => "No hay conexión para entrar con Google.",
+            GoogleSignInError::NotRecognized => {
+                "Google no reconoció esta app, así que no se pudo entrar. No es un problema de tu cuenta: falta ajustar la configuración de sôma en Google. Si no tienes internet, conéctate e inténtalo de nuevo."
+            }
             GoogleSignInError::Other => "No pude entrar con Google. Inténtalo de nuevo.",
         }
     }
@@ -116,6 +121,7 @@ impl GoogleSignIn for AndroidGoogleSignIn {
                     match response.code.as_deref() {
                         Some("CANCELLED") => GoogleSignInError::Cancelled,
                         Some("NO_ACCOUNT") => GoogleSignInError::NoAccount,
+                        Some("NOT_RECOGNIZED") => GoogleSignInError::NotRecognized,
                         Some("NO_NETWORK") => GoogleSignInError::NoNetwork,
                         _ => GoogleSignInError::Other,
                     }

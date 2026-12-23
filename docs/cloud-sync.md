@@ -192,7 +192,11 @@ token de Google solo cruza a Rust y nunca se registra.
 Por intento, Rust genera un nonce aleatorio de 32 bytes (hex de 64 caracteres): a Google le pasa
 `SHA-256` en hex y a Supabase, en `POST /auth/v1/token?grant_type=id_token` con
 `provider=google`, le envía el original. Cancelar en Google devuelve `outcome: "cancelled"` sin
-error. Los errores nativos distinguen cancelado, sin cuenta/Play Services, sin red y otros.
+error. Los errores nativos distinguen cancelado, sin cuenta/Play Services, sin red, app no
+reconocida y otros. Google informa como «cancelado» (`[16] Account reauth failed`) una configuración
+errónea: el cliente OAuth **Android** debe tener el paquete `com.soma.calorias.debug` y el SHA-1 de la
+firma del APK, estar en el mismo proyecto que el cliente web, y la pantalla de consentimiento debe ser
+externa.
 
 Cuenta nueva: Rust genera una frase BIP-39 de 24 palabras y tres posiciones distintas al azar;
 la frase solo vive en memoria (`Zeroizing`) hasta `cloud_create` correcto y nunca se guarda ni se

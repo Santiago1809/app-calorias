@@ -1111,6 +1111,32 @@ async fn worker_that_cannot_start_leaves_a_harmless_service() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn google_rejecting_the_app_is_an_error_and_not_a_silent_cancel() {
+    let mock = MockCloud::new();
+    let env = TempEnv::new("not-recognized");
+    let google = Arc::new(FakeGoogle::new());
+    google.script.lock().unwrap().extend([
+        Err(GoogleSignInError::NotRecognized),
+        Err(GoogleSignInError::Cancelled),
+    ]);
+    let service = CloudService::start(test_worker_config(
+        &env,
+        Arc::new(InMemoryVault::new()),
+        Some(mock.config()),
+        google,
+        Arc::new(RecordingNotifier::default()),
+        1_700_000_000_000,
+    ))
+    .unwrap();
+    let err = service.sign_in(true, true, true).await.unwrap_err();
+    assert!(err.contains("no reconoció esta app"), "{err}");
+    let cancelled = service.sign_in(true, true, true).await.unwrap();
+    assert_eq!(cancelled.outcome, "cancelled");
+    assert!(mock.captures().is_empty());
+    service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signing_in_again_replaces_an_unfinished_setup() {
     let mock = MockCloud::new();
     let env = TempEnv::new("stale-setup");

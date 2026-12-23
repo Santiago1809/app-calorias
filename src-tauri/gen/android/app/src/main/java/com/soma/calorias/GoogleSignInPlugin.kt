@@ -2,6 +2,7 @@ package com.soma.calorias
 
 import android.app.Activity
 import android.content.Context
+import android.util.Log
 import androidx.credentials.CredentialManager
 import androidx.credentials.CredentialManagerCallback
 import androidx.credentials.GetCredentialRequest
@@ -58,6 +59,15 @@ class GoogleSignInPlugin(private val activity: Activity) : Plugin(activity) {
     return false
   }
 
+  companion object {
+    /**
+     * Google reports a wrong OAuth setup (SHA-1, package name or consent
+     * screen) as a cancellation, right after the person picks an account.
+     */
+    internal fun isRejectedByGoogle(message: String?): Boolean =
+      message != null && message.contains("reauth", ignoreCase = true)
+  }
+
   @Command
   fun signIn(invoke: Invoke) {
     try {
@@ -107,12 +117,14 @@ class GoogleSignInPlugin(private val activity: Activity) : Plugin(activity) {
               }
 
               override fun onError(e: GetCredentialException) {
+                // Error type and text only: they never carry the token.
+                Log.w("SomaGoogleSignIn", "${e.type}: ${e.message}")
                 when (e) {
-                  is GetCredentialCancellationException -> reject(
-                    invoke,
-                    "Cancelaste el acceso con Google.",
-                    "CANCELLED",
-                  )
+                  is GetCredentialCancellationException -> if (isRejectedByGoogle(e.message)) {
+                    reject(invoke, "Google no reconoció esta app.", "NOT_RECOGNIZED")
+                  } else {
+                    reject(invoke, "Cancelaste el acceso con Google.", "CANCELLED")
+                  }
                   is GetCredentialProviderConfigurationException,
                   is GetCredentialUnsupportedException,
                   is NoCredentialException -> reject(

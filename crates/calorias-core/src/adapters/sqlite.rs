@@ -1,6 +1,6 @@
 //! SQLite adapter: local meal log and key/value settings.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::barcode::{Barcode, CachedProduct, CachedProductImage, Product};
 use crate::domain::{DailySummary, FoodItem, Meal, Nutrients, PortionUnit};
@@ -151,6 +151,12 @@ impl MealLog {
     }
 
     fn with_connection(conn: Connection) -> Result<Self, StoreError> {
+        // Both the UI connection and the sync worker connection wait for a
+        // concurrent writer instead of failing with "database is locked".
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
+        let _: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .unwrap_or_default();
         conn.execute_batch(SCHEMA)?;
         migrate_unit_columns(&conn)?;
         migrate_backup_ids(&conn)?;
@@ -159,7 +165,9 @@ impl MealLog {
 
     pub fn add_meal(&mut self, meal: &Meal) -> Result<i64, StoreError> {
         let backup_id = new_random_backup_id()?;
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO meals (date, eaten_at_unix, backup_id) VALUES (?1, ?2, ?3)",
             params![meal.date, meal.eaten_at_unix, backup_id],
@@ -226,7 +234,9 @@ impl MealLog {
     }
 
     pub fn delete_meal(&mut self, id: i64) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM meal_items WHERE meal_id = ?1", params![id])?;
         tx.execute("DELETE FROM meals WHERE id = ?1", params![id])?;
         tx.commit()?;

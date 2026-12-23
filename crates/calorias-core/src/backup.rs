@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use crc32fast::Hasher as Crc32;
 use flate2::read::DeflateDecoder;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -2578,7 +2578,9 @@ pub fn import_backup_file_in(
     std::fs::create_dir_all(parent).map_err(map_io)?;
 
     if replace {
-        let tx = log.conn.transaction()?;
+        let tx = log
+        .conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stage_path = unique_temp_path(parent, ".photos-stage");
         let mut stage_guard = TempArtifact::dir(stage_path.clone());
         let result = (|| -> Result<(), BackupError> {
@@ -2727,7 +2729,9 @@ pub fn import_backup_file_in(
 
     // Merge: add only the missing meals and their new photo files.
     std::fs::create_dir_all(photos_dir).map_err(map_io)?;
-    let tx = log.conn.transaction()?;
+    let tx = log
+        .conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut created_photos: Vec<PathBuf> = Vec::new();
     let result = (|| -> Result<(), BackupError> {
         if let Some(profile) = &backup.profile {

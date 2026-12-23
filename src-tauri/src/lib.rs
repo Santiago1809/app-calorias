@@ -1,4 +1,5 @@
 mod backend;
+mod cloud;
 mod document;
 mod installer;
 mod models;
@@ -59,6 +60,7 @@ struct AppState {
     photos_dir: PathBuf,
     data_dir: PathBuf,
     vault: Arc<dyn SecretVault>,
+    cloud: cloud::CloudService,
 }
 
 #[derive(Deserialize)]
@@ -610,6 +612,7 @@ async fn load_today(
         // Vault access happens with the database lock released.
         dto.has_api_key = key_state(state.vault.as_ref(), key_name) == KeyState::Present;
         persist_widget_summary(&state.data_dir, widget_summary);
+        state.cloud.kick();
         Ok(dto)
     })
     .await
@@ -706,6 +709,7 @@ async fn save_settings(
             today_widget_summary(&log)
         };
         persist_widget_summary(&state.data_dir, widget_summary);
+        state.cloud.kick();
         Ok(())
     })
     .await
@@ -834,7 +838,10 @@ fn load_plan_overview(
         return Err("Fecha inválida.".into());
     }
     let mut log = state.log.lock().map_err(|_| lock_err())?;
-    overview_after_write(&mut log, None, &payload.date)
+    let overview = overview_after_write(&mut log, None, &payload.date)?;
+    drop(log);
+    state.cloud.kick();
+    Ok(overview)
 }
 
 #[tauri::command]
@@ -902,6 +909,7 @@ fn save_plan(
         (overview, widget_summary)
     };
     persist_widget_summary(&state.data_dir, widget_summary);
+    state.cloud.kick();
     Ok(overview)
 }
 
@@ -924,6 +932,7 @@ fn save_measurement(
         (overview, widget_summary)
     };
     persist_widget_summary(&state.data_dir, widget_summary);
+    state.cloud.kick();
     Ok(overview)
 }
 
@@ -1058,6 +1067,7 @@ fn save_routine(
     )?;
     log.save_routine(&record)
         .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+    state.cloud.kick();
     Ok(RoutineRecordDto::from(record))
 }
 
@@ -1129,6 +1139,7 @@ async fn resolve_routine_references(
             .lock()
             .map_err(|_| AnalyzeError::new("store", lock_err()))?;
         let (updated, _changed) = apply_and_save_resolution(&mut log, resolution)?;
+        state.cloud.kick();
         Ok::<_, AnalyzeError>(RoutineRecordDto::from(updated))
     })
     .await
@@ -1334,6 +1345,7 @@ fn save_custom_product(
         let mut log = state.log.lock().map_err(|_| lock_err())?;
         log.save_custom_product(&product).map_err(store_err)?;
     }
+    state.cloud.kick();
     Ok(barcode_dto_from_custom(&product))
 }
 
@@ -1343,8 +1355,12 @@ fn delete_custom_product(
     payload: DeleteCustomProductPayload,
 ) -> Result<(), String> {
     let barcode = parse_barcode_input(&payload.barcode)?;
-    let mut log = state.log.lock().map_err(|_| lock_err())?;
-    log.delete_custom_product(&barcode).map_err(store_err)
+    {
+        let mut log = state.log.lock().map_err(|_| lock_err())?;
+        log.delete_custom_product(&barcode).map_err(store_err)?;
+    }
+    state.cloud.kick();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1365,14 +1381,19 @@ fn save_exercise_log(
         &payload.exercise_name,
         payload.kg,
     );
-    log.save_exercise_log(
-        &payload.date,
-        payload.day_index,
-        &payload.exercise_name,
-        kg,
-        payload.sets_mask,
-    )
-    .map_err(exercise_log_err)
+    let result = log
+        .save_exercise_log(
+            &payload.date,
+            payload.day_index,
+            &payload.exercise_name,
+            kg,
+            payload.sets_mask,
+        )
+        .map_err(exercise_log_err);
+    if result.is_ok() {
+        state.cloud.kick();
+    }
+    result
 }
 
 fn recognizer_settings_with(
@@ -1550,6 +1571,7 @@ fn save_meal(state: State<'_, AppState>, payload: SaveMealPayload) -> Result<i64
     };
     persist_widget_summary(&state.data_dir, widget_summary);
     persist_meal_photo(&state.photos_dir, id, photo.as_deref());
+    state.cloud.kick();
     Ok(id)
 }
 
@@ -1565,6 +1587,7 @@ fn delete_meal(state: State<'_, AppState>, payload: DeleteMealPayload) -> Result
     };
     persist_widget_summary(&state.data_dir, widget_summary);
     let _ = std::fs::remove_file(state.photos_dir.join(format!("{}.dataurl", payload.id)));
+    state.cloud.kick();
     Ok(())
 }
 
@@ -1991,6 +2014,7 @@ async fn import_backup_file(
         )
         .map_err(|e| e.to_string())?;
         refresh_widget_after_import(&state, &log);
+        state.cloud.kick();
         let result = import_result_dto(outcome, safety_name.clone());
         if mode == backup::ImportMode::Replace {
             let _ = backup::prune_safety_copies(
@@ -2062,6 +2086,7 @@ async fn restore_safety_backup(
         )
         .map_err(|e| e.to_string())?;
         refresh_widget_after_import(&state, &log);
+        state.cloud.kick();
         let result = import_result_dto(outcome, Some(new_safety.clone()));
         let _ = backup::prune_safety_copies(&dir, 3, Some(&new_safety));
         Ok(result)
@@ -2082,13 +2107,14 @@ fn cleanup_backup_file(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(installer::init())
         .plugin(document::init())
         .plugin(photo::init())
         .plugin(widget_plugin::init())
         .plugin(stt::init())
         .plugin(vault_plugin::init())
+        .plugin(cloud::google_plugin::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -2125,11 +2151,24 @@ pub fn run() {
                 }
             }
             document::cleanup_stale_files(&app.handle().clone());
+            let cloud = cloud::start_worker(
+                &app.handle().clone(),
+                dir.join("soma.db"),
+                photos_dir.clone(),
+                dir.clone(),
+                vault.clone(),
+            )
+            .unwrap_or_else(|err| {
+                // The cloud is optional: never keep the app from opening.
+                eprintln!("Cuenta y nube no disponibles: {err}");
+                cloud::CloudService::disabled()
+            });
             app.manage(AppState {
                 log,
                 photos_dir,
                 data_dir: dir.clone(),
                 vault,
+                cloud,
             });
             Ok(())
         })
@@ -2184,10 +2223,26 @@ pub fn run() {
             preview_backup_file,
             import_backup_file,
             restore_safety_backup,
-            cleanup_backup_file
+            cleanup_backup_file,
+            cloud::cloud_status,
+            cloud::cloud_sign_in,
+            cloud::cloud_create,
+            cloud::cloud_enter,
+            cloud::cloud_cancel_setup,
+            cloud::cloud_sync_now,
+            cloud::cloud_sign_out,
+            cloud::cloud_delete_account
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running sôma");
+        .build(tauri::generate_context!())
+        .expect("error while building sôma");
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "android")]
+        if let tauri::RunEvent::Resumed = event {
+            app_handle.state::<AppState>().cloud.foreground();
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = (app_handle, event);
+    });
 }
 
 #[cfg(test)]

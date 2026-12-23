@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
 use crate::adapters::sqlite::MealLog;
@@ -169,6 +169,46 @@ fn push_batches(
         batches.push(&prepared[start..]);
     }
     batches
+}
+
+/// Returns the account id currently bound to this phone, if any.
+pub fn linked_account(log: &MealLog) -> Result<Option<String>, SyncError> {
+    meta_get(&log.conn, "account")
+}
+
+/// When this phone last finished a sync, kept across restarts for display only.
+pub fn last_sync_ms(log: &MealLog) -> Result<Option<i64>, SyncError> {
+    Ok(meta_get(&log.conn, "last_sync_ms")?.and_then(|value| value.parse().ok()))
+}
+
+pub fn record_last_sync(log: &MealLog, unix_ms: i64) -> Result<(), SyncError> {
+    meta_set(&log.conn, "last_sync_ms", &unix_ms.to_string())
+}
+
+/// Returns one local sync metadata value (`account`, `cursor`, `device_id`).
+pub fn sync_meta_value(log: &MealLog, key: &str) -> Result<Option<String>, SyncError> {
+    meta_get(&log.conn, key)
+}
+
+/// Number of rows in `sync_state`, used to prove unlink clears tombstones/mappings.
+pub fn sync_state_count(log: &MealLog) -> Result<usize, SyncError> {
+    let count: i64 = log
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_state", [], |row| row.get(0))?;
+    Ok(count as usize)
+}
+
+/// Clears every local sync mapping/metadata without touching user data. The
+/// next sync device id is freshly generated (used for sign-out and for a
+/// restored/cloned phone whose vault has no key).
+pub fn unlink_local_state(log: &mut MealLog) -> Result<(), SyncError> {
+    let tx = log
+        .conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("DELETE FROM sync_state", [])?;
+    tx.execute("DELETE FROM sync_meta", [])?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn system_now_ms() -> i64 {
@@ -672,7 +712,10 @@ impl<'a, T: CloudTransport> SyncEngine<'a, T> {
         let now = clamp_timestamp(self.now_ms(), self.now_ms());
         let record_id_key = self.master_key.record_id_key();
         let mut report = ScanReport::default();
-        let tx = self.log.conn.transaction()?;
+        let tx = self
+            .log
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for canonical in snapshot.records.values() {
             let key = (canonical.kind, canonical.local_id.clone());
             match states.get(&key) {
@@ -834,7 +877,10 @@ impl<'a, T: CloudTransport> SyncEngine<'a, T> {
             }
         };
         {
-            let tx = self.log.conn.transaction()?;
+            let tx = self
+            .log
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let previous = meta_get(&tx, "account")?;
             if previous.as_deref().is_some_and(|prev| prev != self.user_id) {
                 tx.execute("DELETE FROM sync_state", [])?;
@@ -856,7 +902,10 @@ impl<'a, T: CloudTransport> SyncEngine<'a, T> {
 
     /// Clears local sync metadata and state, keeping every user data table.
     pub fn unlink_account(&mut self) -> Result<(), SyncError> {
-        let tx = self.log.conn.transaction()?;
+        let tx = self
+            .log
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM sync_state", [])?;
         tx.execute("DELETE FROM sync_meta", [])?;
         tx.commit()?;
@@ -877,7 +926,10 @@ impl<'a, T: CloudTransport> SyncEngine<'a, T> {
     /// records skipped by the older version are already behind the cursor.
     fn rewind_cursor_on_schema_change(&mut self) -> Result<(), SyncError> {
         let current = RECORD_SCHEMA_VERSION.to_string();
-        let tx = self.log.conn.transaction()?;
+        let tx = self
+            .log
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if meta_get(&tx, "schema_version")?.as_deref() != Some(current.as_str()) {
             meta_set(&tx, "cursor", "0")?;
             meta_set(&tx, "schema_version", &current)?;
@@ -919,7 +971,10 @@ impl<'a, T: CloudTransport> SyncEngine<'a, T> {
                 now_ms: now,
                 photos_dir: self.photos_dir,
             };
-            let tx = self.log.conn.transaction()?;
+            let tx = self
+            .log
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let current_cursor = meta_get(&tx, "cursor")?
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(0);
@@ -999,7 +1054,10 @@ impl<'a, T: CloudTransport> SyncEngine<'a, T> {
         let data_key = self.master_key.data_key();
         let record_id_key = self.master_key.record_id_key();
         {
-            let tx = self.log.conn.transaction()?;
+            let tx = self
+            .log
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
             for (kind_text, local_id) in pending {
                 let Some(kind) = RecordKind::parse(&kind_text) else {
                     continue;
@@ -1159,7 +1217,10 @@ impl<'a, T: CloudTransport> SyncEngine<'a, T> {
         let mut skipped = Vec::new();
         let mut photo_paths = Vec::new();
         {
-            let tx = self.log.conn.transaction()?;
+            let tx = self
+            .log
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
             for applied_row in &result.applied {
                 let Some(mut state) = load_state_by_record_id(&tx, &applied_row.record_id)?
                 else {

@@ -213,6 +213,32 @@ pub(crate) fn test_master_key(bytes: [u8; KEY_LEN], account_salt: [u8; SALT_LEN]
 }
 
 impl MasterKey {
+    /// Exports the raw master key and account salt for the device vault
+    /// (48 bytes: 32-byte key followed by the 16-byte salt). The result
+    /// zeroizes on drop; callers must never log or persist it outside the
+    /// encrypted vault.
+    pub fn export_bytes(&self) -> Zeroizing<[u8; KEY_LEN + SALT_LEN]> {
+        let mut out = Zeroizing::new([0u8; KEY_LEN + SALT_LEN]);
+        out[..KEY_LEN].copy_from_slice(&self.bytes);
+        out[KEY_LEN..].copy_from_slice(&self.account_salt);
+        out
+    }
+
+    /// Imports a master key exported by [`MasterKey::export_bytes`].
+    pub fn import_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() != KEY_LEN + SALT_LEN {
+            return Err(CryptoError::Malformed("invalid master key length"));
+        }
+        let mut key = Zeroizing::new([0u8; KEY_LEN]);
+        let mut salt = Zeroizing::new([0u8; SALT_LEN]);
+        key.copy_from_slice(&bytes[..KEY_LEN]);
+        salt.copy_from_slice(&bytes[KEY_LEN..]);
+        Ok(MasterKey {
+            bytes: *key,
+            account_salt: *salt,
+        })
+    }
+
     /// Derives the purpose-bound sub-key for `purpose` via HKDF-SHA256.
     fn derive_subkey(&self, purpose: KeyPurpose) -> [u8; KEY_LEN] {
         let hkdf = Hkdf::<Sha256>::new(Some(&self.account_salt), &self.bytes);
@@ -1170,4 +1196,31 @@ mod tests {
             KDF_BUDGET_DEBUG
         );
     }
+    #[test]
+    fn master_key_export_import_roundtrips_and_rejects_bad_lengths() {
+        let original = MasterKey {
+            bytes: [0x3cu8; KEY_LEN],
+            account_salt: [0x17u8; SALT_LEN],
+        };
+        let exported = original.export_bytes();
+        assert_eq!(exported.len(), KEY_LEN + SALT_LEN);
+        let restored = MasterKey::import_bytes(exported.as_ref()).unwrap();
+        assert_eq!(original.bytes, restored.bytes);
+        assert_eq!(original.account_salt, restored.account_salt);
+        assert_eq!(
+            original.record_id_key().record_id("meal", "id-1"),
+            restored.record_id_key().record_id("meal", "id-1")
+        );
+        assert_eq!(
+            original.data_key().bytes, restored.data_key().bytes,
+            "derived data key preserved"
+        );
+        for bad in [&[][..], &[0u8; KEY_LEN][..], &[0u8; KEY_LEN + SALT_LEN + 1][..]] {
+            assert!(matches!(
+                MasterKey::import_bytes(bad),
+                Err(CryptoError::Malformed(_))
+            ));
+        }
+    }
+
 }

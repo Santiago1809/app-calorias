@@ -21,6 +21,7 @@ bzip2 = "0.6.1"
 calorias-core = { path = "../crates/calorias-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures-util = "0.3"
+getrandom = "0.2"
 image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
 reqwest = { version = "0.13", features = ["json", "stream"] }
@@ -30,11 +31,11 @@ sha2 = "0.10"
 soma-stt = { path = "../crates/soma-stt" }
 tar = { version = "0.4.46", default-features = false }
 tauri = { version = "2.13.1", features = [] }
-tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "macros", "rt", "rt-multi-thread", "net"] }
 zeroize = { version = "1.8", features = ["derive"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [features]
 default = []

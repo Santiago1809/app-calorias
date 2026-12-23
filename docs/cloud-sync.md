@@ -1,12 +1,14 @@
 # Motor y servidor de sincronización opcional (S41)
 
 Módulo Rust: `crates/calorias-core/src/cloud_sync/` (motor, transporte y tipos) y
-`crates/calorias-core/src/cloud_sync.rs` (API pública).
+`crates/calorias-core/src/cloud_sync.rs` (API pública). Acceso, bóveda, hilo de trabajo y comandos
+Tauri: `src-tauri/src/cloud/` (`auth.rs`, `session.rs`, `worker.rs`, `env.rs`,
+`google_plugin.rs`). Plugin Android: `GoogleSignInPlugin.kt`.
 Esquema: `supabase/migrations/20261222000000_cloud_sync.sql`.
-Este documento cubre el **motor de sincronización** y el **esquema del servidor**. No incluye
-UI, inicio de sesión ni comandos Tauri: el texto de la tarea siguiente los añade. El motor recibe
-`user_id`, un token de acceso y una `MasterKey` derivada de la frase de 24 palabras; el método de
-inicio de sesión (correo+contraseña, magic link, etc.) todavía no está decidido.
+Este documento cubre el **motor de sincronización**, el **acceso con Google**, la **sesión y la
+bóveda del dispositivo**, el **hilo de trabajo y los comandos Tauri** y el **esquema del servidor**.
+La UI de las pantallas de cuenta vive aparte; el contrato de comandos es el de la sección
+«Acceso, sesión y comandos Tauri».
 
 ## Registros sincronizados
 
@@ -61,7 +63,8 @@ interrumpe los demás ni se convierte en un borrado local.
 
 - `sync_state(kind, local_id, record_id, fingerprint, seq, edited_at_ms, device_id, pending,
   deleted, schema_version)`, clave primaria `(kind, local_id)` y `record_id` único.
-- `sync_meta(key, value)` con `cursor`, `device_id` y `account`.
+- `sync_meta(key, value)` con `cursor`, `device_id`, `account` y `last_sync_ms` (hora de la última
+  sincronización terminada, solo para mostrarla).
 
 `scan` no usa red: lee el estado local válido (comidas, mediciones, metas, ejercicios, productos,
 perfil, rutina y ajustes permitidos), calcula una huella SHA-256 del JSON canónico del registro y
@@ -142,7 +145,7 @@ key-check cifrado, consentimiento y correo de la cuenta. **No** ve comidas, medi
 metas, productos, textos de ajustes, claves de IA ni fotos. El detalle del modelo de amenaza de
 cifrado está en `docs/cloud-crypto.md`.
 
-## API pública para la tarea siguiente
+## API pública del motor
 
 En `calorias_core::cloud_sync`:
 
@@ -166,6 +169,98 @@ En `calorias_core::cloud_sync`:
   desarrollo local. Los errores y la depuración nunca incluyen tokens ni datos.
 - `cloud_crypto`: `MasterKey::record_id_key()`, `RecordIdKey::record_id(kind, local_id)` y
   `MasterKey::account_salt()`.
+
+## Acceso, sesión y comandos Tauri (S43)
+
+### Configuración de compilación
+
+`src-tauri/build.rs` lee `src-tauri/cloud.env` (ignorado por git; nunca se confirma y su contenido
+no se cita ni se registra) con `SOMA_CLOUD_URL`, `SOMA_CLOUD_PUBLISHABLE_KEY` y
+`SOMA_GOOGLE_WEB_CLIENT_ID`, y los pasa con `cargo:rustc-env`. Si el archivo falta o está
+incompleto la app compila igual con `available=false`: `cloud_status()` lo informa, la fila
+«Cuenta y nube» no aparece y ningún comando de cuenta sale a la red. `scripts/publish-release.sh`
+aborta con un mensaje claro si el archivo falta o está incompleto, sin imprimir sus valores.
+
+### Permiso y Google
+
+El orden es: permiso (tres casillas obligatorias: mayoría de edad, datos de salud y pérdida de la
+frase; se validan en Rust antes de tocar Google o la red) → Google → cuenta nueva o cuenta
+existente. `GoogleSignInPlugin.kt` usa Credential Manager con `GetSignInWithGoogleOption` y el
+client id web; se registra desde Rust sin permiso ACL, así que la WebView no puede invocarlo. El
+token de Google solo cruza a Rust y nunca se registra.
+
+Por intento, Rust genera un nonce aleatorio de 32 bytes (hex de 64 caracteres): a Google le pasa
+`SHA-256` en hex y a Supabase, en `POST /auth/v1/token?grant_type=id_token` con
+`provider=google`, le envía el original. Cancelar en Google devuelve `outcome: "cancelled"` sin
+error. Los errores nativos distinguen cancelado, sin cuenta/Play Services, sin red y otros.
+
+Cuenta nueva: Rust genera una frase BIP-39 de 24 palabras y tres posiciones distintas al azar;
+la frase solo vive en memoria (`Zeroizing`) hasta `cloud_create` correcto y nunca se guarda ni se
+copia al portapapeles. Cuenta existente: la sal y el `key_check` se leen del servidor, se deriva
+la clave con la frase escrita y se verifica antes de guardar nada en la bóveda.
+
+### Sesión y bóveda
+
+La sesión (`access_token`, `refresh_token`, caducidad, `user_id`, correo) y la clave maestra
+(`MasterKey::export_bytes`: 32 bytes de clave + 16 de sal) viven **solo** en la bóveda S42
+(`cloud.session` y `cloud.master_key`), nunca en SQLite, archivos, copias, logs, errores ni
+`Debug` (se redactan). El `user_id` de la respuesta de auth ata sesión, vínculo local y clave: no
+se mezclan sesiones, vínculos ni claves de cuentas distintas.
+
+Refresco: a falta de 60 s de la caducidad o tras un 401 (una vez). Un solo refresco a la vez (lo
+serializa el hilo de trabajo). El refresh token rota y la sesión nueva se guarda en la bóveda
+**antes** de usar el token nuevo; si la escritura falla, queda en memoria un momento y se reintenta
+sin lanzar peticiones con el token nuevo. Sin red no se cierra la sesión. Si el refresco es
+rechazado, el estado pasa a `signed_out`: se conservan la clave maestra, el vínculo local y los
+datos; entrar con la misma cuenta de Google reanuda sin pedir la frase, y con otra cuenta se
+rechaza sin cambiar nada.
+
+### Hilo de trabajo (motor)
+
+Un hilo propio con runtime `tokio` current-thread y su propia conexión SQLite a `soma.db`
+(comandos por canal). Nunca se retiene el `Mutex<MealLog>` de la UI durante la red. Ambas
+conexiones usan WAL, `busy_timeout` de 30 s y transacciones de escritura `IMMEDIATE`, de modo que
+no aparece «database is locked» ni se pierden comidas. Sincroniza al abrir, al volver a primer
+plano (`RunEvent::Resumed` en Android; la UI también puede llamar `cloud_sync_now`), tras cada
+escritura con `kick()` (agrupa 3 s) y a mano. Si el hilo no puede arrancar, la app abre igual con
+`available=false`. Los comandos que escriben datos sincronizados
+(`save_meal`, `delete_meal`, `save_plan`, `save_measurement`, `save_routine`,
+`resolve_routine_references`, `save_exercise_log`, `save_custom_product`,
+`delete_custom_product`, `save_settings`, `import_backup_file`, `restore_safety_backup` y los que
+registran la meta diaria) llaman a `kick()`; sin cuenta es un no-op y no arranca red. Reintento con
+espera creciente hasta 15 min; nunca dos sincronizaciones a la vez. Guardar una comida no espera
+a la red.
+
+Si llegan cambios remotos se refresca el widget (`soma-widget.json`) y se emite
+`cloud-changed` con `{data_changed: true}`; los cambios de estado emiten `{data_changed: false}`.
+La pantalla visible decide no tocar un formulario o una revisión a medias.
+
+### Cerrar sesión, borrar cuenta, teléfono restaurado
+
+- Cerrar sesión: espera o cancela la sincronización en curso (el hilo está serializado), revoca la
+  sesión en el servidor si hay red, borra sesión y clave de la bóveda, desvincula en local y
+  conserva datos del teléfono y nube.
+- Borrar cuenta: exige red y respuesta del servidor; si falla no desvincula y se avisa. Si va
+  bien borra la cuenta y los registros en el servidor, la bóveda y el vínculo local, conservando
+  los datos del teléfono. También vale a mitad de «escribe tu frase». «Perdí mi frase» usa lo
+  mismo.
+- Teléfono restaurado/clonado: vínculo en SQLite sin clave en la bóveda = no vinculado; se
+  desvincula en local (nuevo `device_id`) sin borrar datos ni crear lápidas. Si la bóveda está
+  ilegible temporalmente no se desvincula. Un fallo a mitad de activar (cuenta creada en el
+  servidor, primera sincronización fallida) deja el teléfono vinculado con aviso y reintento; si
+  no llegó a vincularse, al entrar otra vez se pide la frase. Si al importar o restaurar una copia
+  detectas que estás vinculado, la UI añade el aviso de que también cambiará en la nube y en tus
+  otros teléfonos.
+
+### Contrato de comandos
+
+`cloud_status()` → `{available, state:"off"|"linked"|"signed_out", email?, syncing,
+last_sync_ms?, error?, skipped}`; `cloud_sign_in({adult, health, phrase_loss})` →
+`{outcome:"new"|"existing"|"linked"|"cancelled", words?:[24], check?:[3 posiciones 1..24]}`;
+`cloud_create({answers:[3]})`, `cloud_enter({phrase})`, `cloud_sync_now()`,
+`cloud_sign_out()`, `cloud_delete_account()` → estado; `cloud_cancel_setup()` → estado. Los
+errores son `String` en español para la persona y nunca incluyen tokens, frase ni clave. Evento
+Tauri `cloud-changed` con `{data_changed: bool}`.
 
 ## Cómo ejecutar en local o autoalojado
 

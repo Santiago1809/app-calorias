@@ -53,6 +53,46 @@ if [[ "$NOTES_SET" == "0" ]]; then
 fi
 export SOMA_RELEASE_NOTES="$NOTES"
 
+# S43(a): publishing requires the local build-time cloud configuration. Never
+# print its values, only which required keys are missing.
+CLOUD_ENV="src-tauri/cloud.env"
+if [[ ! -f "$CLOUD_ENV" ]]; then
+  echo "Falta src-tauri/cloud.env: crea el archivo con SOMA_CLOUD_URL, SOMA_CLOUD_PUBLISHABLE_KEY y SOMA_GOOGLE_WEB_CLIENT_ID antes de publicar." >&2
+  exit 1
+fi
+if ! python3 - "$CLOUD_ENV" <<'PY'
+import sys
+required = {
+    'SOMA_CLOUD_URL',
+    'SOMA_CLOUD_PUBLISHABLE_KEY',
+    'SOMA_GOOGLE_WEB_CLIENT_ID',
+}
+found = {}
+try:
+    with open(sys.argv[1], encoding='utf-8') as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                value = value[1:-1].strip()
+            if key in required:
+                found[key] = value
+except OSError:
+    sys.exit(2)
+missing = sorted(k for k in required if not found.get(k))
+if missing:
+    print('cloud.env incompleto; faltan: ' + ', '.join(missing), file=sys.stderr)
+    sys.exit(1)
+PY
+then
+  echo "src-tauri/cloud.env está incompleto; no se publicó nada." >&2
+  exit 1
+fi
+
 APK_ASSET="soma-$VERSION.apk"
 
 read_version_code() {

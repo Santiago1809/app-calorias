@@ -203,7 +203,7 @@ function mockScript() {
         cloudData = { available: true, state: 'off', email: null, syncing: false, last_sync_ms: null, error: null, skipped: 0 };
       }
     }
-    const freeAiAvailable = scenario.startsWith('free-ai');
+    const freeAiAvailable = scenario.startsWith('free-ai') && scenario !== 'free-ai-closed';
     let freeAiActive = scenario === 'free-ai-active' || scenario === 'free-ai-deactivate-error';
     window.__freeAiCalls = [];
     window.__cloudCalls = [];
@@ -368,6 +368,15 @@ function mockScript() {
           ...base,
           consumed: nut(2500, 130, 280, 90),
           remaining_kcal: -500,
+        };
+      }
+      if (scenario === 'free-ai-closed') {
+        return {
+          ...base,
+          has_api_key: false,
+          provider: 'gemini',
+          free_ai_available: false,
+          free_ai_active: false,
         };
       }
       if (scenario.startsWith('free-ai')) {
@@ -829,7 +838,7 @@ function mockScript() {
             model_notice: null,
             web_research_supported: false,
           };
-          if (scenario.startsWith('free-ai')) {
+          if (freeAiAvailable) {
             const soma = {
               provider: 'soma',
               label: 'IA gratis de sôma',
@@ -6274,6 +6283,38 @@ async function main() {
         console.log(`FAIL S45 IA gratis y S46 sin plan\n     - ${issues.join('\n     - ')}`);
       } else {
         console.log('OK   S45 IA gratis y S46 sin plan  ia-gratis, Hoy/Ajustes activa e inactiva, desactivar y Hoy sin plan con comidas');
+      }
+    }
+
+    // ---------- S48: cerrada sin derecho: no se ofrece en Hoy ni Ajustes ----------
+    {
+      const issues = [];
+      await load('free-ai-closed');
+      await waitH1('Hoy');
+      const closedToday = await evaluate(`(() => ({
+        text: document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        buttons: Array.from(document.querySelectorAll('main button')).map((b) => b.textContent.replace(/\\s+/g, ' ').trim()),
+      }))()`);
+      if (closedToday.text.includes('IA gratis')) issues.push(`Hoy cerrada ofrece IA gratis: ${closedToday.text}`);
+      if (!closedToday.text.includes('Falta tu clave de Gemini')) issues.push(`Hoy cerrada sin aviso de clave propia: ${closedToday.text}`);
+      if (closedToday.buttons.includes('Activar IA gratis')) issues.push(`Hoy cerrada ofrece botón de activar: ${JSON.stringify(closedToday.buttons)}`);
+      await check('Hoy IA gratis cerrada');
+      await openSettings();
+      await waitFor(`!!document.querySelector('#provider')`, 3000);
+      const closedSettings = await evaluate(`(() => ({
+        text: document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        provider: document.querySelector('#provider')?.value || '',
+        options: Array.from(document.querySelector('#provider')?.options || []).map((o) => o.textContent.trim()),
+      }))()`);
+      if (closedSettings.text.includes('IA gratis')) issues.push(`Ajustes cerrada muestra IA gratis: ${closedSettings.text}`);
+      if (closedSettings.provider === 'soma' || closedSettings.options.some((o) => o.includes('IA gratis'))) {
+        issues.push(`Ajustes cerrada lista IA gratis: ${JSON.stringify(closedSettings)}`);
+      }
+      if (issues.length) {
+        failures.push({ name: 'S48 IA gratis cerrada', issues });
+        console.log(`FAIL S48 IA gratis cerrada\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   S48 IA gratis cerrada  Hoy con aviso de clave propia y Ajustes sin IA gratis');
       }
     }
 

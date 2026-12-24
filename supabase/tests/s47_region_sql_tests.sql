@@ -147,7 +147,8 @@ INSERT INTO public.records (
 INSERT INTO public.free_ai_users (user_id, consent_version, adult, accepted_at) VALUES
     ('d2222222-2222-2222-2222-222222222222', 'v0', true, now()),
     ('d3333333-3333-3333-3333-333333333333', 'v0', true, now()),
-    ('d4444444-4444-4444-4444-444444444444', 'v0', true, now());
+    ('d4444444-4444-4444-4444-444444444444', 'v0', true, now()),
+    ('d6666666-6666-6666-6666-666666666666', 'v0', true, now());
 
 -- free_ai_accept rejects every non-CO variant, writes nothing and deletes orphan auth users.
 SET ROLE authenticated;
@@ -468,8 +469,9 @@ BEGIN
     WHERE user_id = 'd6666666-6666-6666-6666-666666666666';
     IF v_count <> 1 THEN RAISE EXCEPTION 'CO create_account did not write row'; END IF;
     SELECT count(*) INTO v_count FROM public.free_ai_users
-    WHERE user_id = 'd6666666-6666-6666-6666-666666666666';
-    IF v_count <> 1 THEN RAISE EXCEPTION 'CO free_ai_accept did not write row'; END IF;
+    WHERE user_id = 'd6666666-6666-6666-6666-666666666666'
+      AND consent_version = 'v1';
+    IF v_count <> 1 THEN RAISE EXCEPTION 'CO free_ai_accept did not update row'; END IF;
 END $$;
 
 DELETE FROM auth.users

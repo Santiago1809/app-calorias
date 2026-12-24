@@ -21,6 +21,7 @@ pub enum AuthError {
     InvalidResponse,
     InvalidConfig,
     Region,
+    Closed,
 }
 
 impl AuthError {
@@ -32,6 +33,10 @@ impl AuthError {
             AuthError::InvalidResponse => "Respuesta inesperada del servicio de cuentas.".to_string(),
             AuthError::InvalidConfig => "La configuración de la cuenta y la nube no es válida.".to_string(),
             AuthError::Region => "sôma solo está disponible en Colombia por ahora.".to_string(),
+            AuthError::Closed => {
+                "La IA gratis no está disponible por ahora. Usa tu propia clave en Ajustes."
+                    .to_string()
+            }
         }
     }
 }
@@ -258,13 +263,14 @@ impl AuthHttp {
             .header("Content-Type", "application/json")
             .json(&serde_json::json!({ "p_version": version, "p_adult": adult }));
         let (_, value) = self.send_json(request, Some(access_token)).await?;
-        if value
+        match value
             .as_ref()
             .and_then(|v| v.get("reason"))
             .and_then(serde_json::Value::as_str)
-            == Some("region")
         {
-            return Err(AuthError::Region);
+            Some("region") => return Err(AuthError::Region),
+            Some("closed") => return Err(AuthError::Closed),
+            _ => {}
         }
         Ok(())
     }

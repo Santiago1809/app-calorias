@@ -363,16 +363,21 @@ async fn prepare_ai(app: &tauri::AppHandle) -> Result<PreparedAi, AnalyzeError> 
     let app_state = app.clone();
     let (provider, model, web_research, key) = tokio::task::spawn_blocking(move || {
         let state = app_state.state::<AppState>();
-        let free_ai_available = state.free_ai.available();
+        let raw = {
+            let log = state
+                .log
+                .lock()
+                .map_err(|_| AnalyzeError::new("api", "No pude leer los ajustes guardados."))?;
+            log.get_setting(PROVIDER_SETTING)
+                .map_err(|e| AnalyzeError::new("api", e.to_string()))?
+        };
+        let free_ai_available = state.free_ai.available(raw.as_deref());
         let has_owned = owned_key_present(state.vault.as_ref());
         let (provider, model, web_research) = {
             let log = state
                 .log
                 .lock()
                 .map_err(|_| AnalyzeError::new("api", "No pude leer los ajustes guardados."))?;
-            let raw = log
-                .get_setting(PROVIDER_SETTING)
-                .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
             let provider =
                 resolve_effective_provider(raw.as_deref(), has_owned, free_ai_available);
             let web_research = stored_web_research(
@@ -711,6 +716,7 @@ async fn load_today(
     let app_state = app.clone();
     tokio::task::spawn_blocking(move || {
         let state = app_state.state::<AppState>();
+        let session_usable = state.free_ai.session_usable();
         let has_owned = owned_key_present(state.vault.as_ref());
         let (mut dto, widget_summary, provider) = {
             let mut log = state.log.lock().map_err(|_| lock_err())?;
@@ -725,10 +731,13 @@ async fn load_today(
             let raw_provider = log
                 .get_setting(PROVIDER_SETTING)
                 .map_err(store_err)?;
+            let free_ai_available = state
+                .free_ai
+                .available_with_session(raw_provider.as_deref(), session_usable);
             let provider = resolve_effective_provider(
                 raw_provider.as_deref(),
                 has_owned,
-                state.free_ai.available(),
+                free_ai_available,
             );
             let model = if provider == AiProvider::Soma {
                 "soma".to_string()
@@ -781,7 +790,7 @@ async fn load_today(
                 has_plan,
                 model,
                 provider: provider.id().to_string(),
-                free_ai_available: state.free_ai.available(),
+                free_ai_available,
                 free_ai_active: false,
                 meals,
             };
@@ -794,7 +803,7 @@ async fn load_today(
             (dto, widget_summary, provider)
         };
         // Vault access happens with the database lock released.
-        let free_ai_active = state.free_ai.status().active;
+        let free_ai_active = session_usable;
         dto.free_ai_active = free_ai_active;
         dto.has_api_key = if provider == AiProvider::Soma {
             free_ai_active
@@ -898,7 +907,11 @@ fn save_settings_with_vault(
 async fn load_settings(app: tauri::AppHandle) -> Result<SettingsDto, String> {
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let free_ai_status = state.free_ai.status();
+        let saved_provider = {
+            let log = state.log.lock().map_err(|_| lock_err())?;
+            log.get_setting(PROVIDER_SETTING).map_err(store_err)?
+        };
+        let free_ai_status = state.free_ai.status(saved_provider.as_deref());
         settings_dto_with_vault_options(
             &state.log,
             state.vault.as_ref(),
@@ -1166,14 +1179,17 @@ async fn load_routine(
     }
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let free_ai_available = state.free_ai.available();
+        let saved_provider = {
+            let log = state.log.lock().map_err(|_| lock_err())?;
+            log.get_setting(PROVIDER_SETTING).map_err(store_err)?
+        };
+        let free_ai_available = state.free_ai.available(saved_provider.as_deref());
         let has_owned = owned_key_present(state.vault.as_ref());
         let (routine_result, provider, profile, measurements) = {
             let log = state.log.lock().map_err(|_| lock_err())?;
             let routine_result = log.load_routine();
-            let raw_provider = log.get_setting(PROVIDER_SETTING).map_err(store_err)?;
             let provider = resolve_effective_provider(
-                raw_provider.as_deref(),
+                saved_provider.as_deref(),
                 has_owned,
                 free_ai_available,
             );
@@ -1182,7 +1198,7 @@ async fn load_routine(
             (routine_result, provider, profile, measurements)
         };
         let present = if provider == AiProvider::Soma {
-            state.free_ai.status().active
+            state.free_ai.session_usable()
         } else {
             key_state(state.vault.as_ref(), provider_key_setting(provider)) == KeyState::Present
         };
@@ -2409,6 +2425,94 @@ mod s31_settings_tests {
             message: calorias_core::adapters::openai::soma_error_message("region").into(),
         });
         assert_eq!(mapped.message, "sôma solo está disponible en Colombia por ahora.");
+        assert_eq!(
+            cloud::auth::AuthError::Closed.message_es(),
+            "La IA gratis no está disponible por ahora. Usa tu propia clave en Ajustes."
+        );
+    }
+
+    #[test]
+    fn s48_closed_matrix_saved_provider_session_and_own_key() {
+        let config = Some(cloud::CloudConfig {
+            url: "http://127.0.0.1:1".to_string(),
+            publishable_key: "publishable-test-key".to_string(),
+            google_client_id: "web-client.apps.googleusercontent.com".to_string(),
+        });
+        let saved_providers = [None, Some("soma"), Some("gemini"), Some("openai"), Some("garbage")];
+        // None = no session, Some(false) = signed out, Some(true) = usable.
+        let sessions = [None, Some(false), Some(true)];
+        for saved in saved_providers {
+            for session in sessions {
+                for has_key in [false, true] {
+                    let db = TempDb::new("s48-matrix");
+                    let log = Mutex::new(open_log(&db));
+                    if let Some(saved) = saved {
+                        log.lock().unwrap().set_setting(PROVIDER_SETTING, saved).unwrap();
+                    }
+                    let vault = std::sync::Arc::new(InMemoryVault::new());
+                    if let Some(usable) = session {
+                        let body = if usable {
+                            serde_json::json!({
+                                "access_token": "access",
+                                "refresh_token": "refresh",
+                                "expires_at_ms": 9_000_000,
+                                "user_id": "user-1",
+                                "email": "correo@ejemplo.com",
+                                "signed_out": false
+                            })
+                        } else {
+                            serde_json::json!({
+                                "access_token": "",
+                                "refresh_token": "",
+                                "expires_at_ms": 0,
+                                "user_id": "user-1",
+                                "email": "correo@ejemplo.com",
+                                "signed_out": true
+                            })
+                        };
+                        vault
+                            .set(free_ai::FREE_AI_SESSION_ENTRY, &body.to_string())
+                            .unwrap();
+                    }
+                    if has_key {
+                        vault.set("api_key", "AIza-own-key").unwrap();
+                    }
+                    let service = free_ai::FreeAiService::new_closed(
+                        config.clone(),
+                        vault.clone(),
+                        std::sync::Arc::new(cloud::google_plugin::UnavailableGoogleSignIn),
+                        std::sync::Arc::new(|| 0),
+                    );
+                    let session_usable = session == Some(true);
+                    let expected_available =
+                        saved == Some("soma") || session_usable;
+                    let status = service.status(saved);
+                    let label = format!("saved={saved:?} session={session:?} key={has_key}");
+                    assert_eq!(status.available, expected_available, "{label}");
+                    assert_eq!(status.active, session_usable, "{label}");
+                    assert_eq!(service.available(saved), expected_available, "{label}");
+                    let dto = settings_dto_with_vault_options(
+                        &log,
+                        vault.as_ref(),
+                        status.available,
+                        status.active,
+                    )
+                    .unwrap();
+                    let expected_provider =
+                        resolve_effective_provider(saved, has_key, expected_available);
+                    assert_eq!(dto.provider, expected_provider.id(), "{label}");
+                    let listed_soma =
+                        dto.providers.iter().any(|entry| entry.provider == "soma");
+                    assert_eq!(listed_soma, expected_available, "{label}");
+                    assert!(!dto.key_notice.as_deref().unwrap_or("").contains("AIza"));
+                    assert_eq!(
+                        resolve_effective_provider(None, false, false),
+                        AiProvider::Gemini,
+                        "{label}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -170,6 +170,12 @@ BEGIN
     IF NOT v_blocked THEN RAISE EXCEPTION 'authenticated executed free_ai_refund'; END IF;
 END $$;
 
+-- S48: free AI is closed; give U1 an existing row so updates stay testable.
+RESET ROLE;
+INSERT INTO public.free_ai_users (user_id, consent_version, adult, accepted_at)
+VALUES ('66666666-6666-6666-6666-666666666666', 'v0', true, now());
+SET ROLE authenticated;
+
 -- Consent validation and repeat update (U1).
 DO $$
 DECLARE
@@ -243,6 +249,8 @@ BEGIN
 END $$;
 
 -- Accept U2 and test user limit, Bogota day, refund floor and purge.
+INSERT INTO public.free_ai_users (user_id, consent_version, adult, accepted_at)
+VALUES ('77777777-7777-7777-7777-777777777777', 'v0', true, now());
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '77777777-7777-7777-7777-777777777777', false),
        set_config('request.jwt.claims', '{"sub":"77777777-7777-7777-7777-777777777777","role":"authenticated"}', false);
@@ -353,6 +361,8 @@ BEGIN
 END $$;
 
 -- Forget with a cloud accounts row: keeps auth user and account.
+INSERT INTO public.free_ai_users (user_id, consent_version, adult, accepted_at)
+VALUES ('99999999-9999-9999-9999-999999999999', 'v0', true, now());
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false),
        set_config('request.jwt.claims', '{"sub":"99999999-9999-9999-9999-999999999999","role":"authenticated"}', false);
@@ -422,6 +432,8 @@ BEGIN
 END $$;
 
 -- Account deletion cascades free_ai rows (U5).
+INSERT INTO public.free_ai_users (user_id, consent_version, adult, accepted_at)
+VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'v0', true, now());
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false),
        set_config('request.jwt.claims', '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}', false);

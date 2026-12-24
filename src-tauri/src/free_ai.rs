@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use calorias_core::adapters::{AiRecognizer, build_soma_recognizer};
 use calorias_core::adapters::sqlite::MealLog;
+use calorias_core::recognition::AiProvider;
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State};
+use tauri::Manager;
 
 use crate::AppState;
 use crate::backend::PROVIDER_SETTING;
@@ -18,6 +19,11 @@ use crate::cloud::{CONSENT_VERSION, CloudConfig};
 use crate::secrets::{SecretVault, VaultError};
 
 pub const FREE_AI_SESSION_ENTRY: &str = "free_ai.session";
+/// S48: when false, only people with saved provider `soma` or a usable session
+/// keep the free AI. Reopening is flipping this constant and free_ai_open().
+pub const FREE_AI_OPEN: bool = false;
+pub const FREE_AI_CLOSED_MESSAGE: &str =
+    "La IA gratis no está disponible por ahora. Usa tu propia clave en Ajustes.";
 const REFRESH_MARGIN_MS: i64 = 60_000;
 const FREE_AI_ACTIVATE_MESSAGE: &str = "Activa otra vez la IA gratis en Ajustes.";
 const FREE_AI_UPSTREAM_MESSAGE: &str = "La IA no respondió. Intenta de nuevo.";
@@ -88,6 +94,7 @@ struct FreeAiInner {
     google: Arc<dyn GoogleSignIn>,
     auth: Option<AuthHttp>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    open: bool,
     refresh_lock: tokio::sync::Mutex<()>,
 }
 
@@ -103,6 +110,36 @@ impl FreeAiService {
         google: Arc<dyn GoogleSignIn>,
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
+        Self::with_open(config, vault, google, clock, FREE_AI_OPEN)
+    }
+
+    #[cfg(test)]
+    pub fn new_open(
+        config: Option<CloudConfig>,
+        vault: Arc<dyn SecretVault>,
+        google: Arc<dyn GoogleSignIn>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        Self::with_open(config, vault, google, clock, true)
+    }
+
+    #[cfg(test)]
+    pub fn new_closed(
+        config: Option<CloudConfig>,
+        vault: Arc<dyn SecretVault>,
+        google: Arc<dyn GoogleSignIn>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        Self::with_open(config, vault, google, clock, false)
+    }
+
+    fn with_open(
+        config: Option<CloudConfig>,
+        vault: Arc<dyn SecretVault>,
+        google: Arc<dyn GoogleSignIn>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        open: bool,
+    ) -> Self {
         let auth = config
             .as_ref()
             .and_then(|config| AuthHttp::new(&config.url, &config.publishable_key).ok());
@@ -113,9 +150,35 @@ impl FreeAiService {
                 google,
                 auth,
                 clock,
+                open,
                 refresh_lock: tokio::sync::Mutex::new(()),
             }),
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.inner.open
+    }
+
+    fn cloud_configured(&self) -> bool {
+        self.inner.config.is_some() && self.inner.auth.is_some()
+    }
+
+    pub fn session_usable(&self) -> bool {
+        matches!(
+            load_session(self.inner.vault.as_ref()),
+            Ok(Some(session)) if session_is_usable(&session)
+        )
+    }
+
+    pub fn available_with_session(&self, saved_provider: Option<&str>, session_usable: bool) -> bool {
+        if !self.cloud_configured() {
+            return false;
+        }
+        if self.inner.open {
+            return true;
+        }
+        saved_provider.and_then(AiProvider::parse) == Some(AiProvider::Soma) || session_usable
     }
 
     pub fn production(vault: Arc<dyn SecretVault>, google: Arc<dyn GoogleSignIn>) -> Self {
@@ -132,17 +195,23 @@ impl FreeAiService {
         )
     }
 
-    pub fn available(&self) -> bool {
-        self.inner.config.is_some() && self.inner.auth.is_some()
+    pub fn available(&self, saved_provider: Option<&str>) -> bool {
+        if !self.cloud_configured() {
+            return false;
+        }
+        if self.inner.open {
+            return true;
+        }
+        if saved_provider.and_then(AiProvider::parse) == Some(AiProvider::Soma) {
+            return true;
+        }
+        self.session_usable()
     }
 
-    pub fn status(&self) -> FreeAiStatusDto {
-        let active = matches!(
-            load_session(self.inner.vault.as_ref()),
-            Ok(Some(session)) if session_is_usable(&session)
-        );
+    pub fn status(&self, saved_provider: Option<&str>) -> FreeAiStatusDto {
+        let active = self.session_usable();
         FreeAiStatusDto {
-            available: self.available(),
+            available: self.available_with_session(saved_provider, active),
             active,
         }
     }
@@ -152,13 +221,32 @@ impl FreeAiService {
     }
 
     fn require_config(&self) -> Result<&CloudConfig, String> {
-        if !self.available() {
+        if !self.cloud_configured() {
             return Err(FREE_AI_UNAVAILABLE_MESSAGE.to_string());
         }
         self.inner
             .config
             .as_ref()
             .ok_or_else(|| FREE_AI_UNAVAILABLE_MESSAGE.to_string())
+    }
+
+    /// Refuses before Google sign-in when closed and this person is not
+    /// entitled to the free AI (S48).
+    pub async fn activate_for(
+        &self,
+        saved_provider: Option<&str>,
+        adult: bool,
+        health: bool,
+    ) -> Result<FreeAiStatusDto, String> {
+        if !self.available(saved_provider) {
+            return Err(if self.inner.open {
+                FREE_AI_UNAVAILABLE_MESSAGE
+            } else {
+                FREE_AI_CLOSED_MESSAGE
+            }
+            .to_string());
+        }
+        self.activate(adult, health).await
     }
 
     /// Sends Google, exchanges the ID token and records consent on the server.
@@ -195,14 +283,14 @@ impl FreeAiService {
             .accept_free_ai(&session.access_token, CONSENT_VERSION, adult)
             .await
         {
-            if matches!(err, AuthError::Region) {
+            if matches!(err, AuthError::Region | AuthError::Closed) {
                 let _ = delete_session(self.inner.vault.as_ref());
             }
             return Err(err.message_es());
         }
         store_session(self.inner.vault.as_ref(), &session)
             .map_err(|_| "No pude guardar la sesión de la IA gratis en este teléfono.".to_string())?;
-        Ok(self.status())
+        Ok(self.status(None))
     }
 
     /// Activates the free AI and leaves it as the selected provider. If
@@ -228,26 +316,21 @@ impl FreeAiService {
             let _ = self.clear_session().await;
             return Err(message);
         }
-        Ok(status)
+        let _ = status;
+        Ok(self.status(Some("soma")))
     }
 
     /// Calls `free_ai_forget` and deletes the local session only on success.
-    pub async fn deactivate(&self) -> Result<FreeAiStatusDto, String> {
+    pub async fn deactivate(&self, saved_provider: Option<&str>) -> Result<FreeAiStatusDto, String> {
         self.require_config()?;
         match load_session(self.inner.vault.as_ref()) {
             Ok(Some(session)) if session_is_usable(&session) => {}
             Ok(_) => {
-                return Ok(FreeAiStatusDto {
-                    available: true,
-                    active: false,
-                });
+                return Ok(self.status(saved_provider));
             }
             Err(VaultError::PermanentlyUndecryptable) => {
                 let _ = self.clear_session().await;
-                return Ok(FreeAiStatusDto {
-                    available: true,
-                    active: false,
-                });
+                return Ok(self.status(saved_provider));
             }
             Err(_) => return Err(FREE_AI_VAULT_MESSAGE.to_string()),
         }
@@ -273,10 +356,7 @@ impl FreeAiService {
         }
         delete_session(self.inner.vault.as_ref())
             .map_err(|_| "No pude borrar la sesión de la IA gratis en este teléfono.".to_string())?;
-        Ok(FreeAiStatusDto {
-            available: true,
-            active: false,
-        })
+        Ok(self.status(saved_provider))
     }
 
     async fn ensure_session(
@@ -406,13 +486,41 @@ pub struct FreeAiActivatePayload {
     pub health: bool,
 }
 
+async fn saved_provider_from_db(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let log = state
+            .log
+            .lock()
+            .map_err(|_| "No pude acceder al registro local.".to_string())?;
+        log.get_setting(PROVIDER_SETTING)
+            .map_err(|err| format!("No pude leer los ajustes guardados: {err}"))
+    })
+    .await
+    .map_err(|err| format!("No pude leer los ajustes guardados: {err}"))?
+}
+
 #[tauri::command]
-pub async fn free_ai_status(state: State<'_, AppState>) -> Result<FreeAiStatusDto, String> {
+pub async fn free_ai_status(app: tauri::AppHandle) -> Result<FreeAiStatusDto, String> {
     // Reading the vault waits for the Android plugin: never on the main thread.
-    let service = state.free_ai.clone();
-    tokio::task::spawn_blocking(move || service.status())
-        .await
-        .map_err(|_| FREE_AI_VAULT_MESSAGE.to_string())
+    let app_state = app.clone();
+    tokio::task::spawn_blocking(
+        move || -> Result<FreeAiStatusDto, String> {
+            let state = app_state.state::<AppState>();
+            let saved = {
+                let log = state
+                    .log
+                    .lock()
+                    .map_err(|_| "No pude acceder al registro local.".to_string())?;
+                log.get_setting(PROVIDER_SETTING)
+                    .map_err(|err| format!("No pude leer los ajustes guardados: {err}"))?
+            };
+            Ok(state.free_ai.status(saved.as_deref()))
+        },
+    )
+    .await
+    .map_err(|_| FREE_AI_VAULT_MESSAGE.to_string())?
 }
 
 #[tauri::command]
@@ -421,8 +529,31 @@ pub async fn free_ai_activate(
     payload: FreeAiActivatePayload,
 ) -> Result<FreeAiStatusDto, String> {
     let service = app.state::<AppState>().free_ai.clone();
-    if !service.available() {
-        return Err(FREE_AI_UNAVAILABLE_MESSAGE.to_string());
+    let open = service.is_open();
+    let app_for_check = app.clone();
+    let (saved_provider, allowed) =
+        tokio::task::spawn_blocking(move || -> Result<(Option<String>, bool), String> {
+            let state = app_for_check.state::<AppState>();
+            let saved = {
+                let log = state
+                    .log
+                    .lock()
+                    .map_err(|_| "No pude acceder al registro local.".to_string())?;
+                log.get_setting(PROVIDER_SETTING)
+                    .map_err(|err| format!("No pude leer los ajustes guardados: {err}"))?
+            };
+            let allowed = state.free_ai.available(saved.as_deref());
+            Ok((saved, allowed))
+        })
+        .await
+        .map_err(|err| format!("No pude leer los ajustes guardados: {err}"))??;
+    if !allowed {
+        return Err(if open {
+            FREE_AI_UNAVAILABLE_MESSAGE
+        } else {
+            FREE_AI_CLOSED_MESSAGE
+        }
+        .to_string());
     }
     if !(payload.adult && payload.health) {
         return Err(
@@ -430,7 +561,9 @@ pub async fn free_ai_activate(
                 .to_string(),
         );
     }
-    let status = service.activate(payload.adult, payload.health).await?;
+    let status = service
+        .activate_for(saved_provider.as_deref(), payload.adult, payload.health)
+        .await?;
     let app_for_save = app.clone();
     let saved = tokio::task::spawn_blocking(move || {
         let state = app_for_save.state::<AppState>();
@@ -455,7 +588,8 @@ pub async fn free_ai_activate(
 #[tauri::command]
 pub async fn free_ai_deactivate(app: tauri::AppHandle) -> Result<FreeAiStatusDto, String> {
     let service = app.state::<AppState>().free_ai.clone();
-    let status = service.deactivate().await?;
+    let saved = saved_provider_from_db(&app).await?;
+    let status = service.deactivate(saved.as_deref()).await?;
     Ok(status)
 }
 
@@ -552,16 +686,21 @@ mod tests {
 
     struct FakeGoogle {
         script: Mutex<VecDeque<Result<String, GoogleSignInError>>>,
+        calls: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeGoogle {
         fn new() -> Self {
             Self {
                 script: Mutex::new(VecDeque::new()),
+                calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
         fn push(&self, result: Result<String, GoogleSignInError>) {
             self.script.lock().unwrap().push_back(result);
+        }
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
         }
     }
 
@@ -571,6 +710,7 @@ mod tests {
             _client_id: &str,
             _hashed_nonce_hex: &str,
         ) -> Result<String, GoogleSignInError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             self.script
                 .lock()
                 .unwrap()
@@ -786,17 +926,35 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with_open(true)
+        }
+
+        fn closed() -> Self {
+            Self::with_open(false)
+        }
+
+        fn with_open(open: bool) -> Self {
             let mock = MockCloud::new();
             let google = Arc::new(FakeGoogle::new());
             let now = Arc::new(Mutex::new(1_000_000));
             let vault = Arc::new(InMemoryVault::new());
             let clock = now.clone();
-            let service = FreeAiService::new(
-                Some(mock.config()),
-                vault.clone(),
-                google.clone(),
-                Arc::new(move || *clock.lock().unwrap()),
-            );
+            let config = Some(mock.config());
+            let service = if open {
+                FreeAiService::new_open(
+                    config,
+                    vault.clone(),
+                    google.clone(),
+                    Arc::new(move || *clock.lock().unwrap()),
+                )
+            } else {
+                FreeAiService::new_closed(
+                    config,
+                    vault.clone(),
+                    google.clone(),
+                    Arc::new(move || *clock.lock().unwrap()),
+                )
+            };
             let _ = now;
             Self {
                 mock,
@@ -845,7 +1003,7 @@ mod tests {
         let stored = load_session(fx.vault.as_ref()).unwrap().unwrap();
         assert_eq!(stored.access_token, a);
         assert_ne!(stored.refresh_token, "single-use-refresh");
-        assert!(fx.service.status().active);
+        assert!(fx.service.status(None).active);
     }
 
     #[tokio::test]
@@ -867,7 +1025,7 @@ mod tests {
         let err = fx.service.access_token().await.unwrap_err();
         assert_eq!(err.message_es(), FREE_AI_UPSTREAM_MESSAGE);
         assert!(load_session(fx.vault.as_ref()).unwrap().is_some());
-        assert!(fx.service.status().active);
+        assert!(fx.service.status(None).active);
 
         for status in [400u16, 401, 403] {
             let fx = Fixture::new();
@@ -888,7 +1046,7 @@ mod tests {
             assert_eq!(err, FreeAiSessionError::Rejected, "status {status}");
             assert_eq!(err.message_es(), FREE_AI_ACTIVATE_MESSAGE);
             assert!(load_session(fx.vault.as_ref()).unwrap().is_none(), "status {status}");
-            assert!(!fx.service.status().active);
+            assert!(!fx.service.status(None).active);
             assert!(!err.message_es().contains("old-access"));
             assert!(!err.message_es().contains("refresh-bad"));
         }
@@ -927,7 +1085,7 @@ mod tests {
             log.lock().unwrap().get_setting(PROVIDER_SETTING).unwrap(),
             None
         );
-        assert!(!fx.service.status().active);
+        assert!(!fx.service.status(None).active);
 
         fx.google.push(Ok("id-token-secret".into()));
         let status = fx
@@ -981,12 +1139,12 @@ mod tests {
             .unwrap()
             .forget_faults
             .push_back(MockFault::Status(503));
-        let err = fx.service.deactivate().await.unwrap_err();
+        let err = fx.service.deactivate(None).await.unwrap_err();
         assert!(err.contains("No pude desactivar"));
         assert!(load_session(fx.vault.as_ref()).unwrap().is_some());
-        assert!(fx.service.status().active);
+        assert!(fx.service.status(None).active);
 
-        let status = fx.service.deactivate().await.unwrap();
+        let status = fx.service.deactivate(None).await.unwrap();
         assert!(!status.active);
         assert!(load_session(fx.vault.as_ref()).unwrap().is_none());
         assert_eq!(fx.mock.state.lock().unwrap().forget_count, 2);
@@ -1055,7 +1213,7 @@ mod tests {
     async fn missing_session_is_inactive_and_reports_s45_copy_without_tokens() {
         let fx = Fixture::new();
         assert_eq!(
-            fx.service.status(),
+            fx.service.status(None),
             FreeAiStatusDto {
                 available: true,
                 active: false
@@ -1069,7 +1227,7 @@ mod tests {
             fx.google.clone(),
             Arc::new(|| 0),
         );
-        assert!(!unavailable.status().available);
+        assert!(!unavailable.status(None).available);
         assert_eq!(
             unavailable.activate(true, true).await.unwrap_err(),
             FREE_AI_UNAVAILABLE_MESSAGE
@@ -1108,7 +1266,7 @@ mod tests {
             log.lock().unwrap().get_setting(PROVIDER_SETTING).unwrap(),
             None
         );
-        assert!(!fx.service.status().active);
+        assert!(!fx.service.status(None).active);
         drop(log);
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", db_path.display()));
@@ -1139,7 +1297,87 @@ mod tests {
         }
         assert_eq!(token, "access-co");
         assert!(load_session(fx.vault.as_ref()).unwrap().is_some());
-        assert!(fx.service.status().active);
+        assert!(fx.service.status(None).active);
         assert_eq!(fx.mock.state.lock().unwrap().refresh_count, 0);
     }
+
+
+    #[tokio::test]
+    async fn s48_closed_rejects_before_google_and_accept_closed_clears_session() {
+        let fx = Fixture::closed();
+        let err = fx
+            .service
+            .activate_for(Some("gemini"), true, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err, FREE_AI_CLOSED_MESSAGE);
+        assert_eq!(
+            err,
+            "La IA gratis no está disponible por ahora. Usa tu propia clave en Ajustes."
+        );
+        assert_eq!(fx.google.calls(), 0);
+        assert!(load_session(fx.vault.as_ref()).unwrap().is_none());
+        // Also when no provider is saved and no session exists.
+        let err = fx
+            .service
+            .activate_for(None, true, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err, FREE_AI_CLOSED_MESSAGE);
+        assert_eq!(fx.google.calls(), 0);
+
+        // An entitled person (saved `soma`) reaches Google, and a `closed`
+        // answer stores no session and returns the S48(c) copy.
+        fx.google.push(Ok("id-token-closed-secret".into()));
+        fx.mock.state.lock().unwrap().accept_faults.push_back(MockFault::Json(
+            200,
+            json!({"accepted": false, "reason": "closed"}),
+        ));
+        let err = fx
+            .service
+            .activate_for(Some("soma"), true, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err, FREE_AI_CLOSED_MESSAGE);
+        assert!(!err.contains("id-token-closed-secret"));
+        assert_eq!(fx.google.calls(), 1);
+        assert!(load_session(fx.vault.as_ref()).unwrap().is_none());
+        assert!(!fx.service.status(Some("soma")).active);
+    }
+
+    #[tokio::test]
+    async fn s48_closed_existing_user_keeps_working_and_can_reactivate() {
+        let fx = Fixture::closed();
+        vault_session(&fx.vault, "access-co", "refresh-co", 9_000_000);
+        fx.mock
+            .state
+            .lock()
+            .unwrap()
+            .refresh_tokens
+            .insert("refresh-co".into(), "user-1\u{0}correo@ejemplo.com".into());
+        // Usable session makes it available without saved provider.
+        let status = fx.service.status(Some("gemini"));
+        assert!(status.available && status.active);
+        // A signed-out session stays inactive and not usable.
+        fx.vault
+            .set(
+                FREE_AI_SESSION_ENTRY,
+                &json!({
+                    "access_token": "",
+                    "refresh_token": "",
+                    "expires_at_ms": 0,
+                    "user_id": "user-1",
+                    "email": "correo@ejemplo.com",
+                    "signed_out": true
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let status = fx.service.status(Some("gemini"));
+        assert!(!status.available && !status.active);
+        // Saved `soma` remains available even with no usable session.
+        assert!(fx.service.available(Some("soma")));
+        assert!(!fx.service.available(None));
+    }
+
 }

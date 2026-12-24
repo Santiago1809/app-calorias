@@ -14,3 +14,4 @@ bash supabase/tests/concurrency_test.sh "$DB_URL"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/free_ai_sql_tests.sql
 bash supabase/tests/free_ai_concurrency_test.sh "$DB_URL"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/s47_region_sql_tests.sql
+psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/s48_closed_sql_tests.sql

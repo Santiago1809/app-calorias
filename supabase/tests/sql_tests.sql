@@ -22,6 +22,9 @@ INSERT INTO auth.users (
     ('00000000-0000-0000-0000-000000000000', '44444444-4444-4444-4444-444444444444',
      'authenticated', 'authenticated', 'd@example.test', 'x', now(), '{}', '{}', now(), now());
 
+-- S47: local tests run as a Colombian request unless a case changes it.
+SELECT set_config('request.headers', '{"cf-ipcountry":"CO"}', false);
+
 -- RLS must be enabled and forced on both tables.
 DO $$
 DECLARE

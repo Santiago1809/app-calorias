@@ -34,6 +34,9 @@ INSERT INTO public.accounts (
     'kc-u4', 0, 'v1', now(), true
 );
 
+-- S47: local tests run as a Colombian request unless a case changes it.
+SELECT set_config('request.headers', '{"cf-ipcountry":"CO"}', false);
+
 -- RLS enabled and forced on both tables.
 DO $$
 DECLARE

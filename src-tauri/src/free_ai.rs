@@ -191,9 +191,15 @@ impl FreeAiService {
             .exchange_google(&id_token, &raw_nonce, self.now_ms())
             .await
             .map_err(|err| err.message_es())?;
-        auth.accept_free_ai(&session.access_token, CONSENT_VERSION, adult)
+        if let Err(err) = auth
+            .accept_free_ai(&session.access_token, CONSENT_VERSION, adult)
             .await
-            .map_err(|err| err.message_es())?;
+        {
+            if matches!(err, AuthError::Region) {
+                let _ = delete_session(self.inner.vault.as_ref());
+            }
+            return Err(err.message_es());
+        }
         store_session(self.inner.vault.as_ref(), &session)
             .map_err(|_| "No pude guardar la sesión de la IA gratis en este teléfono.".to_string())?;
         Ok(self.status())
@@ -485,6 +491,7 @@ mod tests {
     enum MockFault {
         Drop,
         Status(u16),
+        Json(u16, Value),
     }
 
     struct MockCloud {
@@ -641,6 +648,7 @@ mod tests {
                     match fault {
                         MockFault::Drop => return,
                         MockFault::Status(status) => (status, json!({"error":"fault"})),
+                        MockFault::Json(status, body) => (status, body),
                     }
                 } else {
                     let token = body
@@ -675,6 +683,7 @@ mod tests {
                     match fault {
                         MockFault::Drop => return,
                         MockFault::Status(status) => (status, json!({"error":"fault"})),
+                        MockFault::Json(status, body) => (status, body),
                     }
                 } else {
                     st.accept_version = body
@@ -689,6 +698,7 @@ mod tests {
                     match fault {
                         MockFault::Drop => return,
                         MockFault::Status(status) => (status, json!({"error":"fault"})),
+                        MockFault::Json(status, body) => (status, body),
                     }
                 } else {
                     (204, Value::Null)
@@ -699,6 +709,7 @@ mod tests {
                     match fault {
                         MockFault::Drop => return,
                         MockFault::Status(status) => (status, json!({"error":"fault"})),
+                        MockFault::Json(status, body) => (status, body),
                     }
                 } else {
                     (
@@ -733,6 +744,7 @@ mod tests {
             200 => "OK",
             204 => "No Content",
             401 => "Unauthorized",
+            403 => "Forbidden",
             503 => "Service Unavailable",
             _ => "Error",
         };
@@ -928,7 +940,7 @@ mod tests {
             let st = fx.mock.state.lock().unwrap();
             assert_eq!(st.accept_version.as_deref(), Some(CONSENT_VERSION));
         }
-        assert_eq!(CONSENT_VERSION, "2026-12-v3");
+        assert_eq!(CONSENT_VERSION, "2026-12-v4");
         let session = load_session(fx.vault.as_ref()).unwrap().unwrap();
         assert!(!format!("{session:?}").contains(&session.access_token));
         let dto_json = serde_json::to_string(&status).unwrap();
@@ -1062,5 +1074,72 @@ mod tests {
             unavailable.activate(true, true).await.unwrap_err(),
             FREE_AI_UNAVAILABLE_MESSAGE
         );
+    }
+
+    #[tokio::test]
+    async fn region_rejection_on_activation_leaves_no_session_and_sets_no_provider() {
+        let fx = Fixture::new();
+        fx.google.push(Ok("id-token-region-secret".into()));
+        fx.mock.state.lock().unwrap().accept_faults.push_back(MockFault::Json(
+            200,
+            json!({"accepted": false, "reason": "region"}),
+        ));
+        let db_path = std::env::temp_dir().join(format!(
+            "soma-free-ai-region-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db_path.display()));
+        }
+        let log = Mutex::new(MealLog::open(&db_path).unwrap());
+        let err = fx
+            .service
+            .activate_with_provider(&log, true, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "sôma solo está disponible en Colombia por ahora.");
+        assert!(!err.contains("id-token-region-secret"));
+        assert!(load_session(fx.vault.as_ref()).unwrap().is_none());
+        assert_eq!(
+            log.lock().unwrap().get_setting(PROVIDER_SETTING).unwrap(),
+            None
+        );
+        assert!(!fx.service.status().active);
+        drop(log);
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db_path.display()));
+        }
+    }
+
+    #[tokio::test]
+    async fn region_during_analysis_keeps_session_and_consent() {
+        let fx = Fixture::new();
+        vault_session(&fx.vault, "access-co", "refresh-co", 9_000_000);
+        fx.mock.state.lock().unwrap().chat_faults.push_back(MockFault::Json(
+            403,
+            json!({
+                "error": {
+                    "code": "region",
+                    "message": "sôma solo está disponible en Colombia por ahora."
+                }
+            }),
+        ));
+        let (recognizer, token) = fx.service.soma_recognizer().await.unwrap();
+        let err = recognizer.estimate_text("una arepa").await.unwrap_err();
+        match err {
+            calorias_core::recognition::RecognizeError::FreeAi { code, message } => {
+                assert_eq!(code, "region");
+                assert_eq!(message, "sôma solo está disponible en Colombia por ahora.");
+            }
+            other => panic!("expected FreeAi region, got {other:?}"),
+        }
+        assert_eq!(token, "access-co");
+        assert!(load_session(fx.vault.as_ref()).unwrap().is_some());
+        assert!(fx.service.status().active);
+        assert_eq!(fx.mock.state.lock().unwrap().refresh_count, 0);
     }
 }

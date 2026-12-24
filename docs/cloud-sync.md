@@ -122,7 +122,12 @@ Funciones `SECURITY DEFINER` con `search_path = ''` y `auth.uid()` (nunca recibe
 
 - `get_account()`: sal, key-check y última secuencia del llamador (o `null`).
 - `create_account(sal hex, key_check, consent_version, consent_at_ms, adult_confirmed)`: crea
-  la fila una sola vez; exige `adult_confirmed = true`.
+  la fila una sola vez; exige `adult_confirmed = true`. S47: si `cf-ipcountry` no es `CO`,
+  devuelve `{"created": false, "reason": "region"}` sin escribir y borra el usuario de
+  `auth.users` solo si no tiene fila en `accounts` ni en `free_ai_users`; quien ya tiene
+  cuenta conserva el resultado de siempre (`{"created": false}`) y no se borra. El país no se
+  guarda; `cf-ipcountry` es la única fuente (nunca `x-forwarded-for`). Sincronizar, leer,
+  subir, borrar y `free_ai_forget` funcionan desde cualquier país.
 - `push_records(jsonb)`: bloquea la fila de `accounts` del llamador (`FOR UPDATE`) para que las
   secuencias se hagan visibles en orden y sin huecos; rechaza lotes de más de 100; valida
   tamaño/versión; aplica cuota; para cada registro compara `base_seq` con la `seq` guardada

@@ -13,6 +13,7 @@
 | IA gratis: análisis | Fotos y textos que la persona pide analizar; para una rutina, rango de edad, actividad, meta y preferencias. Sin nombre, correo, peso ni medidas | Responder el análisis | Supabase y Google (Gemini, plan gratis), que puede usarlos para mejorar sus productos con revisión humana | sôma no los guarda; Google aplica sus plazos |
 | IA gratis: autorización | Correo e identificador de Google, versión, hora y mayoría de edad | Probar la autorización | Supabase | Hasta desactivarla |
 | IA gratis: conteo | Número de análisis por día | Aplicar el límite | Supabase | 30 días o hasta desactivarla |
+| País | Código de país que Cloudflare o Vercel deducen de la IP, al activar la IA gratis, analizar, crear la nube o descargar desde la página | Ofrecer sôma solo en Colombia | Cloudflare (proveedor de Supabase), Vercel | sôma no lo guarda |
 | Registros del servidor | IP, dispositivo, hora y resultado | Seguridad y fallas | Supabase | 1 día en el plan Free ([precios](https://supabase.com/pricing)) |
 | Solicitudes por correo | Correo y contenido del mensaje | Responder consultas y reclamos | Google, que aloja el buzón | 1 año después de resolverlas |
 
@@ -24,6 +25,6 @@ La frase de 24 palabras y las claves de IA de la persona nunca llegan al servido
 
 | Entidad | Qué hace | Documento |
 | --- | --- | --- |
-| Supabase | Base de datos y acceso, en Fráncfort | [Acuerdo de tratamiento](https://supabase.com/legal/customer-resources/data-processing-addendum), pendiente de firma; [subencargados](https://supabase.com/legal/customer-resources/subprocessor-list) |
+| Supabase | Base de datos y acceso, en Fráncfort | [Acuerdo de tratamiento](https://supabase.com/legal/customer-resources/data-processing-addendum), firmado según el responsable (2026-12-24); [subencargados](https://supabase.com/legal/customer-resources/subprocessor-list) |
 | Google (Gemini) | Analiza lo enviado a la IA gratis, posiblemente en Estados Unidos. También lo usa para fines propios, así que no actúa solo como encargado | [Condiciones de la API](https://ai.google.dev/gemini-api/terms) |
 | Vercel | Aloja la página web; recibe la IP de quien la visita | Términos del proveedor |

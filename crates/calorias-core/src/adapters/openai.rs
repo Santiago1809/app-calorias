@@ -310,6 +310,7 @@ pub fn soma_error_message(code: &str) -> &'static str {
     match code {
         "daily_limit" => "Ya usaste tus análisis gratis de hoy. Mañana tienes más.",
         "paused" => "La IA gratis está en pausa por ahora. Intenta más tarde o usa tu propia clave en Ajustes.",
+        "region" => "sôma solo está disponible en Colombia por ahora.",
         "unauthorized" | "consent_required" => "Activa otra vez la IA gratis en Ajustes.",
         "upstream" => "La IA no respondió. Intenta de nuevo.",
         "bad_request" => "La solicitud no es válida para la IA gratis.",
@@ -1048,6 +1049,7 @@ mod tests {
             (503, "paused", "La IA gratis está en pausa por ahora. Intenta más tarde o usa tu propia clave en Ajustes."),
             (401, "unauthorized", "Activa otra vez la IA gratis en Ajustes."),
             (403, "consent_required", "Activa otra vez la IA gratis en Ajustes."),
+            (403, "region", "sôma solo está disponible en Colombia por ahora."),
             (502, "upstream", "La IA no respondió. Intenta de nuevo."),
         ];
         for (status, code, expected) in cases {

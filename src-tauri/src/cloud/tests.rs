@@ -105,6 +105,7 @@ enum Fault {
     Status(u16),
     Drop,
     Unauthorized,
+    Region,
 }
 
 #[derive(Default)]
@@ -471,6 +472,14 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
             Fault::Drop => return,
             Fault::Unauthorized => {
                 send_response(&mut stream, 401, Some(json!({"message": "unauthorized"})));
+                return;
+            }
+            Fault::Region => {
+                send_response(
+                    &mut stream,
+                    200,
+                    Some(json!({"created": false, "reason": "region"})),
+                );
                 return;
             }
         }
@@ -2237,6 +2246,48 @@ async fn vault_write_failure_prevents_server_account_creation() {
     fault_vault.set_faults(VaultFaults::default());
     let cancelled = service.cancel_setup().await.unwrap();
     assert_eq!(cancelled.state, "off");
+    service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_account_region_rejection_leaves_no_local_session_or_pending() {
+    let mock = MockCloud::new();
+    let env = TempEnv::new("region-create");
+    let vault = Arc::new(InMemoryVault::new());
+    let token = "token-region";
+    mock.register_id_token(token, "user-region", "region@example.test");
+    let google = Arc::new(FakeGoogle::new());
+    google.set_token(token);
+    let service = CloudService::start(test_worker_config(
+        &env,
+        vault.clone(),
+        Some(mock.config()),
+        google,
+        Arc::new(RecordingNotifier::default()),
+        1_700_000_000_000,
+    ))
+    .unwrap();
+    let sign_in = service.sign_in(true, true, true).await.unwrap();
+    assert_eq!(sign_in.outcome, "new");
+    let words = sign_in.words.clone().unwrap();
+    let check = sign_in.check.clone().unwrap();
+    mock.clear_captures();
+    mock.push_fault("create_account", Fault::Region);
+    let err = service.create(answers_for(&words, &check)).await.unwrap_err();
+    assert_eq!(err, "sôma solo está disponible en Colombia por ahora.");
+    assert!(!err.contains("region@example.test"));
+    assert_eq!(vault_entry_count(vault.as_ref()), 0);
+    assert_eq!(service.status().state, "off");
+    assert_eq!(
+        linked_account(&MealLog::open(&env.db).unwrap()).unwrap(),
+        None
+    );
+    assert_eq!(mock.requests("create_account").len(), 1);
+    // The rejected pending session was cleared from memory too.
+    let retry = service.create(answers_for(&words, &check)).await.unwrap_err();
+    assert!(retry.contains("No hay una frase pendiente"), "{retry}");
+    assert_eq!(mock.requests("create_account").len(), 1);
+    assert_eq!(vault_entry_count(vault.as_ref()), 0);
     service.shutdown().await;
 }
 

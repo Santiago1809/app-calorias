@@ -25,6 +25,7 @@ Si cambian los datos, la finalidad o quién los recibe, sube la versión en ambo
 | `2026-12-cloud-v1` | Primera pantalla de permiso; solo se usó en pruebas |
 | `2026-12-cloud-v2` | Agrega responsable, contacto, derechos, carácter voluntario y enlace a la política |
 | `2026-12-v3` | Agrega la IA gratis: qué se envía, por dónde pasa, qué no se guarda y cómo desactivarla |
+| `2026-12-v4` | sôma solo en Colombia: se comprueba el país por IP, sin guardarlo |
 
 ## Normas consultadas
 

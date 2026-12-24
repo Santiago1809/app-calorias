@@ -1026,3 +1026,80 @@ test("success does not refund and error responses never include upstream error t
   assert.equal(failure.res.status, 502);
   assert.equal(failure.text.includes(UPSTREAM_ERROR_TEXT), false);
 });
+
+test("S47 region rejects present non-CO cf-ipcountry before body, auth or quota", async () => {
+  for (const country of ["DE", "US", "co", "", "T1", "XX"]) {
+    const { result, lines } = await captureConsole(() =>
+      invoke(validPayload(), {
+        request: makeRequest(validPayload(), {
+          headers: { "cf-ipcountry": country },
+        }),
+      }),
+    );
+    assert.equal(result.res.status, 403, `country ${JSON.stringify(country)}`);
+    assert.deepEqual(result.json, {
+      error: {
+        code: "region",
+        message: "sôma solo está disponible en Colombia por ahora.",
+      },
+    });
+    assert.equal(result.calls.length, 0, `country ${JSON.stringify(country)}`);
+    assert.equal(lines.length, 0);
+    assert.equal(result.text.includes("cf-ipcountry"), false);
+  }
+});
+
+test("S47 region rejection does not read the body or parse JSON", async () => {
+  let bodyTouched = false;
+  const inner = new Request(`http://local.test${PATH}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": String(12 * 1024 * 1024 + 1),
+      "cf-ipcountry": "DE",
+      Authorization: `Bearer ${USER_TOKEN}`,
+    },
+    body: JSON.stringify(validPayload()),
+  });
+  const req = new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === "body") {
+        bodyTouched = true;
+        throw new Error("body must not be read");
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const { res, json, calls } = await invoke(validPayload(), { request: req as Request });
+  assert.equal(res.status, 403);
+  assert.equal(json.error.code, "region");
+  assert.equal(bodyTouched, false);
+  assert.equal(calls.length, 0);
+
+  const invalidJson = await invoke(validPayload(), {
+    request: makeRequest(null, {
+      rawBody: "{not json",
+      headers: { "cf-ipcountry": "US" },
+    }),
+  });
+  assert.equal(invalidJson.res.status, 403);
+  assert.equal(invalidJson.json.error.code, "region");
+  assert.equal(invalidJson.calls.length, 0);
+});
+
+test("S47 missing or CO cf-ipcountry continues normally", async () => {
+  const missing = await invoke(validPayload());
+  assert.equal(missing.res.status, 200);
+  assert.equal(missing.calls.filter((c) => c.route === "consume").length, 1);
+
+  const colombia = await invoke(validPayload(), {
+    request: makeRequest(validPayload(), {
+      headers: { "cf-ipcountry": "CO" },
+    }),
+  });
+  assert.equal(colombia.res.status, 200);
+  assert.equal(colombia.calls.filter((c) => c.route === "auth").length, 1);
+  assert.equal(colombia.calls.filter((c) => c.route === "consume").length, 1);
+  assert.equal(colombia.calls.filter((c) => c.route === "gemini").length, 1);
+});

@@ -428,6 +428,10 @@ async fn prepare_ai(app: &tauri::AppHandle) -> Result<PreparedAi, AnalyzeError> 
     }
 }
 
+fn free_ai_error_clears_session(code: &str) -> bool {
+    matches!(code, "unauthorized" | "consent_required")
+}
+
 macro_rules! call_ai {
     ($app:expr, |$rec:ident| $call:expr) => {{
         let app_ref = &$app;
@@ -449,7 +453,7 @@ macro_rules! call_ai {
                                 .map_err(|err| AnalyzeError::new("api", err.message_es()))?;
                             match ($call).await {
                                 Err(RecognizeError::FreeAi { code, message })
-                                    if code == "unauthorized" || code == "consent_required" =>
+                                    if free_ai_error_clears_session(&code) =>
                                 {
                                     let _ = free_ai.clear_session().await;
                                     Err(AnalyzeError::new("api", message))
@@ -458,7 +462,7 @@ macro_rules! call_ai {
                             }
                         }
                         Err(RecognizeError::FreeAi { code, message })
-                            if code == "consent_required" =>
+                            if free_ai_error_clears_session(&code) =>
                         {
                             let _ = free_ai.clear_session().await;
                             Err(AnalyzeError::new("api", message))
@@ -2392,6 +2396,19 @@ mod s31_settings_tests {
 
     fn open_log(db: &TempDb) -> MealLog {
         MealLog::open(db.path.clone()).unwrap()
+    }
+
+    #[test]
+    fn s47_region_error_does_not_clear_free_ai_session() {
+        assert!(!free_ai_error_clears_session("region"));
+        assert!(!free_ai_error_clears_session("daily_limit"));
+        assert!(free_ai_error_clears_session("unauthorized"));
+        assert!(free_ai_error_clears_session("consent_required"));
+        let mapped = map_recognize_error(RecognizeError::FreeAi {
+            code: "region".into(),
+            message: calorias_core::adapters::openai::soma_error_message("region").into(),
+        });
+        assert_eq!(mapped.message, "sôma solo está disponible en Colombia por ahora.");
     }
 
     #[test]

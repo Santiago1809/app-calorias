@@ -20,6 +20,7 @@ type ErrorCode =
   | "daily_limit"
   | "upstream"
   | "paused"
+  | "region"
   | "not_found";
 
 const MESSAGES: Record<ErrorCode, string> = {
@@ -32,6 +33,7 @@ const MESSAGES: Record<ErrorCode, string> = {
   upstream: "La IA no respondió. Intenta de nuevo.",
   paused:
     "La IA gratis está en pausa por ahora. Intenta más tarde o usa tu propia clave en Ajustes.",
+  region: "sôma solo está disponible en Colombia por ahora.",
   not_found: "Ruta no encontrada.",
 };
 
@@ -436,6 +438,12 @@ export async function handleRequest(req: Request, deps: Deps): Promise<Response>
     const response = errorResponse(405, "method_not_allowed");
     response.headers.set("Allow", "POST");
     return response;
+  }
+
+  // S47: reject by Cloudflare country before touching the body, session or quota.
+  const country = req.headers.get("cf-ipcountry");
+  if (country !== null && country !== "CO") {
+    return errorResponse(403, "region");
   }
 
   const rawBody = await readBodyBounded(req);

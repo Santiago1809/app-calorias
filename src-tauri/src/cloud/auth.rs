@@ -20,6 +20,7 @@ pub enum AuthError {
     Server,
     InvalidResponse,
     InvalidConfig,
+    Region,
 }
 
 impl AuthError {
@@ -30,6 +31,7 @@ impl AuthError {
             AuthError::Server => "El servicio de cuentas no está disponible ahora. Inténtalo más tarde.".to_string(),
             AuthError::InvalidResponse => "Respuesta inesperada del servicio de cuentas.".to_string(),
             AuthError::InvalidConfig => "La configuración de la cuenta y la nube no es válida.".to_string(),
+            AuthError::Region => "sôma solo está disponible en Colombia por ahora.".to_string(),
         }
     }
 }
@@ -255,7 +257,15 @@ impl AuthHttp {
             .post(url)
             .header("Content-Type", "application/json")
             .json(&serde_json::json!({ "p_version": version, "p_adult": adult }));
-        self.send_json(request, Some(access_token)).await?;
+        let (_, value) = self.send_json(request, Some(access_token)).await?;
+        if value
+            .as_ref()
+            .and_then(|v| v.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            == Some("region")
+        {
+            return Err(AuthError::Region);
+        }
         Ok(())
     }
 

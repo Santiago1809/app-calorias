@@ -31,6 +31,8 @@ pub enum TransportError {
     Server,
     #[error("invalid server address or publishable key: {0}")]
     InvalidConfig(&'static str),
+    #[error("region not allowed")]
+    Region,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,6 +303,9 @@ impl CloudTransport for SupabaseTransport {
                     }),
                 )
                 .await?;
+            if value.get("reason").and_then(Value::as_str) == Some("region") {
+                return Err(TransportError::Region);
+            }
             value
                 .get("created")
                 .and_then(Value::as_bool)

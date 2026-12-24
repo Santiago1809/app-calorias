@@ -37,7 +37,7 @@ pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(5);
 pub const DEFAULT_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 pub const DEFAULT_REFRESH_MARGIN_MS: i64 = 60_000;
 // Must match `version` in landing/src/pages/privacidad.astro.
-pub(crate) const CONSENT_VERSION: &str = "2026-12-v3";
+pub(crate) const CONSENT_VERSION: &str = "2026-12-v4";
 const CLOUD_SYNC_ERROR_FALLBACK: &str = "No pude sincronizar con la nube.";
 const VAULT_KEY_ERROR: &str =
     "No pude leer la clave de la cuenta en este teléfono. Se reintentará.";
@@ -240,6 +240,7 @@ fn map_transport_error(err: &TransportError) -> String {
         }
         TransportError::Server => "La nube no está disponible ahora. Inténtalo más tarde.".to_string(),
         TransportError::InvalidConfig(_) => "La configuración de la nube no es válida.".to_string(),
+        TransportError::Region => "sôma solo está disponible en Colombia por ahora.".to_string(),
     }
 }
 
@@ -1155,6 +1156,12 @@ impl Worker {
                 } else {
                     let _ = session::delete_all(self.vault.as_ref());
                     let message = map_sync_error(&err);
+                    if matches!(&err, SyncError::Transport(TransportError::Region)) {
+                        self.pending = None;
+                        self.staged_session = None;
+                        self.publish(false);
+                        return Err(message);
+                    }
                     let _ = fails(&message, self);
                     Err(message)
                 }
@@ -1302,6 +1309,12 @@ impl Worker {
                     let _ = session::delete_all(self.vault.as_ref());
                     let _ = master_key;
                     let message = map_sync_error(&err);
+                    if matches!(&err, SyncError::Transport(TransportError::Region)) {
+                        self.pending = None;
+                        self.staged_session = None;
+                        self.publish(false);
+                        return Err(message);
+                    }
                     self.pending = Some(PendingSetup {
                         session,
                         consent,

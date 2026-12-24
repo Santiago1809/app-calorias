@@ -3,7 +3,7 @@ import Base from '../layouts/Base.astro';
 
 // Single source of the policy. When what is collected, why, or who receives it changes, update
 // `version` here and the consent version constants in src-tauri/src together.
-const version = '2026-12-v3';
+const version = '2026-12-v4';
 const vigencia = '24 de diciembre de 2026';
 const responsable = {
   nombre: 'Santiago Aristizabal Henao',
@@ -64,13 +64,14 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
       <section id="ia-gratis">
         <h2>La IA gratis de sôma</h2>
         <div>
-          <p>Es opcional y para personas de 18 años o más. La activas con tu cuenta de Google y la pagamos nosotros. No crea una cuenta de nube ni sube tu historial.</p>
+          <p>Es opcional, no te cuesta nada y es para personas de 18 años o más que están en Colombia. La activas con tu cuenta de Google. No crea una cuenta de nube ni sube tu historial.</p>
           <ul>
             <li><strong>Lo que se envía:</strong> las fotos y los textos que pides analizar, incluidas las etiquetas y las máquinas de gimnasio. Si generas una rutina, también tu rango de edad, nivel de actividad, meta y preferencias, incluidas las limitaciones que escribas. No enviamos tu peso ni tus medidas.</li>
             <li><strong>Por dónde pasa:</strong> por nuestro servidor en Supabase, que lo reenvía a Gemini, de Google. Puede procesarse en Estados Unidos u otros países. No le enviamos tu nombre ni tu correo.</li>
             <li><strong>Lo que hace Google:</strong> usamos el plan gratis de Gemini. Según sus <a href="https://ai.google.dev/gemini-api/terms">condiciones</a>, Google puede guardar lo que envías y las respuestas, usarlos para mejorar sus productos y permitir que revisores humanos los lean. Si no quieres eso, no actives la IA gratis.</li>
             <li><strong>Lo que no guardamos nosotros:</strong> tus fotos, tus textos y las respuestas.</li>
             <li><strong>Lo que sí guardamos:</strong> tu correo, un identificador y, si Google los incluye, tu nombre y foto de perfil; tu autorización; y cuántos análisis haces al día, para repartir el límite diario.</li>
+            <li><strong>Tu país:</strong> lo deducimos de tu dirección IP en cada análisis, solo para comprobar que estás en Colombia. No lo guardamos.</li>
           </ul>
           <p>No envíes fotos con personas, documentos ni nada que no quieras compartir. Al desactivar la IA gratis borramos lo nuestro, pero no podemos borrar lo que Google ya recibió. Los resultados son estimaciones y no reemplazan a un profesional de la salud.</p>
         </div>
@@ -79,7 +80,7 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
       <section id="nube">
         <h2>Lo que guarda la nube</h2>
         <div>
-          <p>Solo si creas una cuenta. Está pensada para personas de 18 años o más que viven en Colombia.</p>
+          <p>Solo si creas una cuenta. Es para personas de 18 años o más y solo se puede crear desde Colombia. Al crearla deducimos tu país de tu dirección IP y no lo guardamos. Si después viajas, puedes seguir sincronizando, corrigiendo y borrando tus datos.</p>
           <ul>
             <li><strong>Cifrado, no podemos leerlo:</strong> comidas, medidas, perfil, plan, metas, rutina, registros de ejercicio, productos propios y algunos ajustes.</li>
             <li><strong>De tu cuenta de Google:</strong> tu correo, un identificador y, si Google los incluye, tu nombre y foto de perfil. No recibimos tu contraseña.</li>
@@ -96,6 +97,7 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
           <ul>
             <li>Reconocer tu cuenta y sincronizar tus teléfonos.</li>
             <li>Analizar lo que pides con la IA gratis y aplicar su límite diario.</li>
+            <li>Comprobar que estás en Colombia, el único país donde ofrecemos estos servicios.</li>
             <li>Mantener el servicio seguro y resolver fallas.</li>
             <li>Responder cuando nos escribes y cumplir la ley.</li>
           </ul>
@@ -114,7 +116,7 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
         <h2>Dónde están</h2>
         <div>
           <p>En servidores de Supabase en Fráncfort, Alemania. Supabase aloja la base de datos y el acceso por encargo nuestro. Google confirma tu identidad cuando entras. Lo que envías a la IA gratis puede procesarse fuera de Alemania, como se explica arriba.</p>
-          <p>Esta página está alojada en Vercel, que recibe tu dirección IP al visitarla. No usa cookies de seguimiento ni analítica.</p>
+          <p>Esta página está alojada en Vercel, que recibe tu dirección IP al visitarla. Si tocas Descargar, tu país se deduce de ella para ofrecer la app solo en Colombia; no lo guardamos. No usa cookies de seguimiento ni analítica.</p>
         </div>
       </section>
 

@@ -465,6 +465,13 @@
     // },
   },
 
+  "functions": {
+    "free-ai": {
+      // The function verifies the user's JWT itself against /auth/v1/user.
+      "verify_jwt": false
+    }
+  },
+
   "analytics": {
     "enabled": false,
     "port": 54327,

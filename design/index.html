@@ -1438,6 +1438,86 @@ Arreglos: Cálculo del déficit corregido.
   </nav>
 </main>
 
+<!-- ============ TUTORIAL · primera vez (S49) ============ -->
+<main data-screen="tutorial-1" class="screen tutorial">
+  <header class="topbar tutorial-bar">
+    <img class="brand-logo" src="img/logo.svg" alt="sôma">
+    <span class="tutorial-count">Paso 1 de 4</span>
+    <a class="btn-text" href="#hoy">Saltar</a>
+  </header>
+  <h1 class="title tutorial-title">Tómale foto a tu plato</h1>
+  <p class="tutorial-lead">sôma reconoce lo que hay y calcula las calorías. Tú revisas, corriges si hace falta y guardas.</p>
+  <figure class="tutorial-example">
+    <img src="img/almuerzo.svg" alt="">
+    <figcaption>Ejemplo</figcaption>
+    <ul>
+      <li><span>Arroz blanco, 150 g</span><b>195 kcal</b></li>
+      <li><span>Pollo a la plancha, 120 g</span><b>198 kcal</b></li>
+      <li><span>Ensalada, 80 g</span><b>20 kcal</b></li>
+      <li><span>Jugo de mora, 200 ml</span><b>90 kcal</b></li>
+    </ul>
+  </figure>
+  <nav class="dock"><a class="btn btn-primary" href="#tutorial-2">Siguiente</a></nav>
+</main>
+
+<main data-screen="tutorial-2" class="screen tutorial">
+  <header class="topbar tutorial-bar">
+    <a class="icon-btn" href="#tutorial-1" aria-label="Paso anterior"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <span class="tutorial-count">Paso 2 de 4</span>
+    <a class="btn-text" href="#hoy">Saltar</a>
+  </header>
+  <h1 class="title tutorial-title">Cuatro formas de anotar</h1>
+  <p class="tutorial-lead">Están siempre abajo, en la pantalla de inicio.</p>
+  <ul class="tutorial-ways">
+    <li><svg aria-hidden="true" focusable="false"><use href="#i-camera"/></svg><div><b>Tomar foto</b><p>Con el plato servido, desde arriba.</p></div></li>
+    <li><svg aria-hidden="true" focusable="false"><use href="#i-gallery"/></svg><div><b>Elegir de la galería</b><p>Si ya tomaste la foto antes.</p></div></li>
+    <li><svg aria-hidden="true" focusable="false"><use href="#i-pencil"/></svg><div><b>Escribir o dictar</b><p>Por ejemplo: «dos arepas con queso».</p></div></li>
+    <li><svg aria-hidden="true" focusable="false"><use href="#i-barcode"/></svg><div><b>Escanear el código de barras</b><p>Para productos empacados. No necesita clave de IA.</p></div></li>
+  </ul>
+  <nav class="dock"><a class="btn btn-primary" href="#tutorial-3">Siguiente</a></nav>
+</main>
+
+<main data-screen="tutorial-3" class="screen tutorial">
+  <header class="topbar tutorial-bar">
+    <a class="icon-btn" href="#tutorial-2" aria-label="Paso anterior"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <span class="tutorial-count">Paso 3 de 4</span>
+    <a class="btn-text" href="#hoy">Saltar</a>
+  </header>
+  <h1 class="title tutorial-title">Consigue tu clave gratis</h1>
+  <p class="tutorial-lead">Es como una contraseña que le permite a sôma usar la IA de Google. Se hace una sola vez.</p>
+  <ol class="tutorial-steps">
+    <li><div><b>Abre la página de Google</b><p>Entra con tu cuenta de Google y acepta las condiciones. Debes tener 18 años o más.</p><a class="btn btn-secondary" href="#tutorial-3">Abrir Google AI Studio</a></div></li>
+    <li><div><b>Copia la clave</b><p>Si ya aparece una, cópiala. Si no, toca «Crear clave de API» (o «Create API key») y cópiala.</p></div></li>
+    <li><div><b>Vuelve a sôma y pégala</b>
+      <div class="field"><label for="tutorial-key">Tu clave de Gemini</label><div class="input"><input id="tutorial-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí la clave"><button type="button" aria-label="Mostrar clave">Mostrar</button></div><p class="help">Se guarda cifrada solo en este teléfono.</p></div></div></li>
+  </ol>
+  <p class="help tutorial-note">Con la clave gratuita, Google puede leer y usar lo que envías para mejorar sus productos. No envíes fotos con personas ni documentos.</p>
+  <button type="button" class="btn-text tutorial-other">Tengo clave de OpenAI o Anthropic</button>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#tutorial-4">Ahora no</a>
+    <a class="btn btn-primary wide" href="#tutorial-4">Comprobar clave</a>
+  </nav>
+</main>
+
+<main data-screen="tutorial-4" class="screen tutorial">
+  <header class="topbar tutorial-bar">
+    <a class="icon-btn" href="#tutorial-3" aria-label="Paso anterior"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <span class="tutorial-count">Paso 4 de 4</span>
+    <a class="btn-text" href="#hoy">Saltar</a>
+  </header>
+  <h1 class="title tutorial-title">Tu meta del día</h1>
+  <p class="tutorial-lead">Con tu peso, estatura y actividad, sôma calcula cuántas calorías te convienen. Sin plan, usa una meta provisional de 2.000 kcal.</p>
+  <ul class="facts">
+    <li>El número grande del inicio es lo que te queda por comer hoy.</li>
+    <li>Las cantidades son estimaciones. No reemplazan a un profesional de la salud.</li>
+    <li>Puedes volver a ver este tutorial en Ajustes.</li>
+  </ul>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#hoy">Más tarde</a>
+    <a class="btn btn-primary wide" href="#plan">Crear mi plan</a>
+  </nav>
+</main>
+
 <!-- ============ TUS DATOS (exportar e importar, S34) ============ -->
 <main data-screen="datos" class="screen">
   <header class="topbar sub">

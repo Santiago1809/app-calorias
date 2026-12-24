@@ -32,20 +32,18 @@
 |---|---|
 | **Sitio web** | [aioniq-soma.vercel.app](https://aioniq-soma.vercel.app/) |
 | **Última versión** | [Releases · última versión](https://github.com/Santiago1809/soma/releases/latest) |
-| **APK directo (v0.5.5)** | [soma-0.5.5.apk](https://github.com/Santiago1809/soma/releases/download/v0.5.5/soma-0.5.5.apk) · 290 MB |
+| **APK directo (v0.5.6)** | [soma-0.5.6.apk](https://github.com/Santiago1809/soma/releases/download/v0.5.6/soma-0.5.6.apk) · 290 MB |
 | **Todas las versiones** | [github.com/Santiago1809/soma/releases](https://github.com/Santiago1809/soma/releases) |
 
-**Instalación**
+**Instalación** (disponible solo en Colombia)
 
 1. Descarga el APK desde tu teléfono Android (10 o superior).
 2. Ábrelo y, si Android lo pide, permite instalar apps desde ese origen.
-3. Abre sôma y toca **Activar IA gratis**. Solo necesitas tu cuenta de Google y tener 18 años o más. Hay un límite de análisis por día.
-
-**¿Prefieres tu propia clave?** Elige el proveedor en *Ajustes* y pégala. Se guarda cifrada solo en tu dispositivo y el teléfono habla directo con el proveedor.
+3. Abre sôma, elige tu proveedor de IA en *Ajustes* y pega tu clave. Se guarda cifrada solo en tu dispositivo.
 
 | Proveedor | Dónde se obtiene la clave | Costo |
 |---|---|---|
-| **Gemini** | [Google AI Studio](https://aistudio.google.com/apikey) | Puedes empezar gratis |
+| **Gemini** (predeterminado) | [Google AI Studio](https://aistudio.google.com/apikey) | Puedes empezar gratis |
 | **OpenAI** | [platform.openai.com](https://platform.openai.com/api-keys) | Pagas a OpenAI por uso |
 | **Anthropic** | [platform.claude.com](https://platform.claude.com/settings/keys) | Pagas a Anthropic por uso |
 
@@ -97,13 +95,12 @@ Gemini, OpenAI o Anthropic, con el modelo elegido desde una lista que puedes act
 
 - **Funciona completa sin cuenta.** Comidas, peso y rutinas viven en una base SQLite en tu teléfono. Puedes llevarte una copia a un archivo (exportar/importar) o compartirla; las copias nunca incluyen claves de IA.
 - **La nube es opcional.** Entras con Google y tus datos se cifran en el teléfono antes de subir, con una frase de 24 palabras que solo tienes tú ([cómo funciona](docs/cloud-sync.md)). Las fotos y las claves de IA no se suben.
-- **La IA gratis es opcional.** Lo que pides analizar pasa por el servidor de sôma, que no lo guarda, y llega al plan gratis de Gemini: **Google puede leerlo y usarlo para mejorar sus productos**. Si no quieres eso, usa tu propia clave.
 - **Tu clave de IA es tuya:** se guarda cifrada en tu teléfono con Android Keystore, no sale en copias de seguridad y solo se usa para llamar al proveedor que elegiste ([detalles](docs/ai-keys.md)).
 - **Qué sale del teléfono, y solo cuando lo pides:**
-  - la foto o el texto de una comida, a la IA gratis o a tu proveedor;
-  - tu perfil, meta, medidas y preferencias, a tu proveedor, si generas una rutina (la IA gratis solo recibe rango de edad, actividad, meta y preferencias);
-  - las fotos de las máquinas de gimnasio, al mismo destino, para identificarlas; no se guardan en el teléfono;
-  - nombres de alimentos, para buscar sus calorías en la web, si usas tu clave de Gemini;
+  - la foto o el texto de una comida, a tu proveedor de IA;
+  - tu perfil, meta, medidas y preferencias, al mismo proveedor, si generas una rutina;
+  - las fotos de las máquinas de gimnasio, al mismo proveedor, para identificarlas; no se guardan en el teléfono;
+  - nombres de alimentos, para buscar sus calorías en la web;
   - el código de barras, a Open Food Facts.
 - **Política completa:** [aioniq-soma.vercel.app/privacidad](https://aioniq-soma.vercel.app/privacidad).
 - Las descargas (actualizaciones, modelos de voz, imágenes de ejercicios) solo se aceptan desde orígenes permitidos, con tamaño máximo y verificación de contenido.

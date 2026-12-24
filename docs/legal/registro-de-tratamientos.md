@@ -4,6 +4,8 @@
 
 ## Tratamientos
 
+La IA gratis está cerrada desde la 0.5.6: sus filas aplican solo al responsable, con sus propios datos.
+
 | Actividad | Datos | Finalidad | Quién los recibe | Conservación |
 | --- | --- | --- | --- | --- |
 | Cuenta | Correo, identificador de Google y, si Google los incluye, nombre y foto | Reconocer la cuenta | Supabase (encargado); Google confirma la identidad | Hasta borrar la cuenta |

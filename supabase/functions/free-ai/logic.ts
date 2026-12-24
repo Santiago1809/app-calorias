@@ -7,6 +7,8 @@ export type Deps = {
   env: Env;
   fetch: typeof fetch;
   timeoutMs?: number;
+  totalTimeoutMs?: number;
+  attemptTimeoutMs?: number;
 };
 
 type ErrorCode =
@@ -43,16 +45,22 @@ const VALID_PATHS = new Set([
   "/free-ai/chat/completions",
   "/functions/v1/free-ai/chat/completions",
 ]);
-const UPSTREAM_URL = "https://openrouter.ai/api/v1/chat/completions";
-const UPSTREAM_PROVIDER = {
-  zdr: true,
-  data_collection: "deny",
-  require_parameters: true,
-};
+const GEMINI_URL =
+  "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+const DEFAULT_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.6-flash",
+];
+const MAX_MODELS = 6;
+const MODEL_NAME_RE = /^[a-z0-9.-]{1,64}$/;
 const DEFAULT_USER_DAILY_LIMIT = 40;
 const DEFAULT_GLOBAL_DAILY_LIMIT = 1500;
 const DEFAULT_MAX_TOKENS = 6000;
-const DEFAULT_OPENROUTER_TIMEOUT_MS = 40000;
+const DEFAULT_TOTAL_TIMEOUT_MS = 40000;
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 20000;
+const MIN_ATTEMPT_BUDGET_MS = 1000;
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -180,14 +188,12 @@ async function readBodyBounded(req: Request): Promise<Uint8Array | null> {
 }
 
 type RebuiltRequest = {
-  model: string;
   messages: Array<{ role: "user"; content: string | Array<Record<string, unknown>> }>;
   max_tokens: number;
   response_format: {
     type: "json_schema";
     json_schema: { name: string; strict: boolean; schema: Record<string, unknown> };
   };
-  provider: typeof UPSTREAM_PROVIDER;
 };
 
 type BuildResult =
@@ -197,8 +203,6 @@ type BuildResult =
 export function rebuildRequest(payload: unknown, env: Env): BuildResult {
   const bad: BuildResult = { ok: false, reason: "bad_request" };
   if (!isPlainObject(payload)) return bad;
-
-  const model = (env["FREE_AI_MODEL"] ?? "").trim();
 
   const messages = payload["messages"];
   if (!Array.isArray(messages) || messages.length !== 1) return bad;
@@ -282,7 +286,6 @@ export function rebuildRequest(payload: unknown, env: Env): BuildResult {
   return {
     ok: true,
     request: {
-      model,
       messages: [{ role: "user", content: rebuiltContent }],
       max_tokens: parseMaxTokens(env["FREE_AI_MAX_TOKENS"]),
       response_format: {
@@ -293,7 +296,6 @@ export function rebuildRequest(payload: unknown, env: Env): BuildResult {
           schema,
         },
       },
-      provider: UPSTREAM_PROVIDER,
     },
   };
 }
@@ -344,27 +346,30 @@ export function reduceResponse(raw: unknown): ReducedResponse | null {
   return { choices: reduced };
 }
 
-function classifyUpstreamStatus(status: number): { status: number; code: ErrorCode } {
-  if (status === 401 || status === 402 || status === 403 || status === 429) {
-    return { status: 503, code: "paused" };
+export function resolveModels(raw: string | undefined): string[] {
+  if (raw === undefined || raw.trim() === "") return [...DEFAULT_MODELS];
+  const parts = raw.split(",").map((part) => part.trim());
+  if (parts.length === 0 || parts.some((part) => !MODEL_NAME_RE.test(part))) {
+    return [...DEFAULT_MODELS];
   }
-  return { status: 502, code: "upstream" };
+  const unique: string[] = [];
+  for (const part of parts) {
+    if (!unique.includes(part)) unique.push(part);
+  }
+  if (unique.length === 0 || unique.length > MAX_MODELS) return [...DEFAULT_MODELS];
+  return unique;
 }
 
-function classifyOpenRouterError(error: unknown): { status: number; code: ErrorCode } {
-  if (isPlainObject(error)) {
-    const code = error["code"];
-    const numeric =
-      typeof code === "number"
-        ? code
-        : typeof code === "string" && /^\d+$/.test(code)
-          ? Number(code)
-          : NaN;
-    if (numeric === 401 || numeric === 402 || numeric === 403 || numeric === 429) {
-      return { status: 503, code: "paused" };
-    }
+function isUsableChoice(choice: ReducedChoice): boolean {
+  if (choice.finish_reason === "content_filter") return true;
+  if (typeof choice.message.refusal === "string" && choice.message.refusal.trim() !== "") {
+    return true;
   }
-  return { status: 502, code: "upstream" };
+  return typeof choice.message.content === "string" && choice.message.content.trim() !== "";
+}
+
+function hasUsableChoice(reduced: ReducedResponse): boolean {
+  return reduced.choices.some(isUsableChoice);
 }
 
 async function readJsonSafe(response: Response): Promise<unknown> {
@@ -372,6 +377,53 @@ async function readJsonSafe(response: Response): Promise<unknown> {
     return await response.json();
   } catch {
     return undefined;
+  }
+}
+
+type AttemptResult =
+  | { kind: "response"; response: Response; text: string }
+  | { kind: "timeout" }
+  | { kind: "network" };
+
+class AttemptTimeout extends Error {}
+
+async function runAttempt(
+  fetchImpl: typeof fetch,
+  body: string,
+  apiKey: string,
+  timeoutMs: number,
+): Promise<AttemptResult> {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(new AttemptTimeout("attempt timeout"));
+    }, timeoutMs);
+  });
+  const work = (async () => {
+    const response = await fetchImpl(GEMINI_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body,
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    return { response, text };
+  })();
+  try {
+    const result = await Promise.race([work, timeoutPromise]);
+    return { kind: "response", response: result.response, text: result.text };
+  } catch (error) {
+    if (timedOut || error instanceof AttemptTimeout) return { kind: "timeout" };
+    return { kind: "network" };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -436,8 +488,8 @@ export async function handleRequest(req: Request, deps: Deps): Promise<Response>
     return errorResponse(502, "upstream");
   }
 
-  const openRouterKey = (env["OPENROUTER_API_KEY"] ?? "").trim();
-  if (!openRouterKey || !(env["FREE_AI_MODEL"] ?? "").trim() || !serviceKey) {
+  const geminiKey = (env["GEMINI_API_KEY"] ?? "").trim();
+  if (!geminiKey || !serviceKey) {
     return errorResponse(503, "paused");
   }
 
@@ -515,57 +567,76 @@ export async function handleRequest(req: Request, deps: Deps): Promise<Response>
     }
   };
 
-  const controller = new AbortController();
-  const timeoutMs =
-    typeof deps.timeoutMs === "number" && deps.timeoutMs > 0
-      ? deps.timeoutMs
-      : DEFAULT_OPENROUTER_TIMEOUT_MS;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let upstreamResponse: Response;
-  let upstreamText: string;
-  try {
-    upstreamResponse = await deps.fetch(UPSTREAM_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${openRouterKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(rebuilt.request),
-      signal: controller.signal,
-    });
-    upstreamText = await upstreamResponse.text();
-  } catch {
-    clearTimeout(timer);
-    await refundOnce();
-    return errorResponse(502, "upstream");
-  }
-  clearTimeout(timer);
+  const totalTimeoutMs =
+    typeof deps.totalTimeoutMs === "number" && deps.totalTimeoutMs > 0
+      ? deps.totalTimeoutMs
+      : typeof deps.timeoutMs === "number" && deps.timeoutMs > 0
+        ? deps.timeoutMs
+        : DEFAULT_TOTAL_TIMEOUT_MS;
+  const attemptTimeoutMs =
+    typeof deps.attemptTimeoutMs === "number" && deps.attemptTimeoutMs > 0
+      ? deps.attemptTimeoutMs
+      : DEFAULT_ATTEMPT_TIMEOUT_MS;
 
-  if (upstreamResponse.status !== 200) {
-    const mapped = classifyUpstreamStatus(upstreamResponse.status);
-    await refundOnce();
-    return errorResponse(mapped.status, mapped.code);
+  const models = resolveModels(env["FREE_AI_MODELS"]);
+  const deadline = Date.now() + totalTimeoutMs;
+  let attempts = 0;
+  let all429 = true;
+
+  for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining < MIN_ATTEMPT_BUDGET_MS) break;
+    const attemptBudget = Math.min(attemptTimeoutMs, remaining);
+    attempts += 1;
+    const upstreamBody = JSON.stringify({ model, ...rebuilt.request });
+    const result = await runAttempt(deps.fetch, upstreamBody, geminiKey, attemptBudget);
+    if (result.kind !== "response") {
+      all429 = false;
+      continue;
+    }
+    const { response, text } = result;
+    if (response.status !== 200) {
+      if (response.status === 401 || response.status === 403) {
+        await refundOnce();
+        return errorResponse(503, "paused");
+      }
+      if (
+        response.status === 404 ||
+        response.status === 429 ||
+        (response.status >= 500 && response.status <= 599)
+      ) {
+        if (response.status !== 429) all429 = false;
+        continue;
+      }
+      all429 = false;
+      await refundOnce();
+      return errorResponse(502, "upstream");
+    }
+
+    let upstreamJson: unknown;
+    try {
+      upstreamJson = JSON.parse(text);
+    } catch {
+      all429 = false;
+      continue;
+    }
+    if (
+      isPlainObject(upstreamJson) &&
+      upstreamJson["error"] !== undefined &&
+      upstreamJson["error"] !== null
+    ) {
+      all429 = false;
+      continue;
+    }
+    const reduced = reduceResponse(upstreamJson);
+    if (reduced === null || !hasUsableChoice(reduced)) {
+      all429 = false;
+      continue;
+    }
+    return jsonResponse(200, reduced);
   }
 
-  let upstreamJson: unknown;
-  try {
-    upstreamJson = JSON.parse(upstreamText);
-  } catch {
-    await refundOnce();
-    return errorResponse(502, "upstream");
-  }
-
-  if (isPlainObject(upstreamJson) && upstreamJson["error"] !== undefined && upstreamJson["error"] !== null) {
-    const mapped = classifyOpenRouterError(upstreamJson["error"]);
-    await refundOnce();
-    return errorResponse(mapped.status, mapped.code);
-  }
-
-  const reduced = reduceResponse(upstreamJson);
-  if (reduced === null) {
-    await refundOnce();
-    return errorResponse(502, "upstream");
-  }
-
-  return jsonResponse(200, reduced);
+  await refundOnce();
+  if (attempts > 0 && all429) return errorResponse(503, "paused");
+  return errorResponse(502, "upstream");
 }

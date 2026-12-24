@@ -7,19 +7,25 @@ const DAY = "2026-12-24";
 const USER_TOKEN = "eyJ-secret-user-token-XYZ";
 const SECRET_KEY = "sb_secret_service-key-XYZ";
 const PUBLISHABLE_KEY = "sb_publishable_pub-key-XYZ";
-const OPENROUTER_KEY = "sk-or-openrouter-key-XYZ";
+const GEMINI_KEY = "gemini-api-key-XYZ";
 const PROMPT_TEXT = "CONTENIDO_PRIVADO_DE_COMIDA_XYZ";
 const UPSTREAM_ERROR_TEXT = "UPSTREAM_SECRET_ERROR_TEXT_XYZ";
-const MODEL = "openai/gpt-4o-mini";
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 const PATH = "/functions/v1/free-ai/chat/completions";
+const DEFAULT_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.6-flash",
+];
 
 function baseEnv(overrides: Record<string, string | undefined> = {}): Record<string, string | undefined> {
   return {
     SUPABASE_URL: "http://supabase.test",
     SUPABASE_SECRET_KEYS: JSON.stringify({ default: SECRET_KEY }),
     SUPABASE_PUBLISHABLE_KEYS: JSON.stringify({ default: PUBLISHABLE_KEY }),
-    OPENROUTER_API_KEY: OPENROUTER_KEY,
-    FREE_AI_MODEL: MODEL,
+    GEMINI_API_KEY: GEMINI_KEY,
+    FREE_AI_MODELS: "model-a,model-b,model-c",
     FREE_AI_MAX_TOKENS: "1234",
     FREE_AI_USER_DAILY_LIMIT: "40",
     FREE_AI_GLOBAL_DAILY_LIMIT: "1500",
@@ -34,6 +40,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function chatSuccess(content = '{"kcal":500}') {
+  return jsonResponse({
+    choices: [
+      {
+        finish_reason: "stop",
+        message: { role: "assistant", content, refusal: null },
+      },
+    ],
+  });
+}
+
 type Call = {
   route: string;
   url: string;
@@ -45,7 +62,7 @@ type Call = {
 
 type Handler = (url: string, init: RequestInit, body: any) => Response | Promise<Response>;
 
-function fakeFetch(handlers: Partial<Record<"auth" | "consume" | "refund" | "openrouter", Handler>> = {}) {
+function fakeFetch(handlers: Partial<Record<"auth" | "consume" | "refund" | "gemini", Handler>> = {}) {
   const calls: Call[] = [];
   const fetchImpl = async (input: any, init: any = {}): Promise<Response> => {
     const url = String(typeof input === "string" ? input : input.url);
@@ -55,8 +72,8 @@ function fakeFetch(handlers: Partial<Record<"auth" | "consume" | "refund" | "ope
         ? "consume"
         : url.endsWith("/rest/v1/rpc/free_ai_refund")
           ? "refund"
-          : url === "https://openrouter.ai/api/v1/chat/completions"
-            ? "openrouter"
+          : url === GEMINI_URL
+            ? "gemini"
             : "other";
     const body = typeof init.body === "string" ? JSON.parse(init.body) : (init.body ?? null);
     const headers: Record<string, string> = {};
@@ -76,16 +93,7 @@ function fakeFetch(handlers: Partial<Record<"auth" | "consume" | "refund" | "ope
     if (route === "auth") return jsonResponse({ id: USER_ID, is_anonymous: false });
     if (route === "consume") return jsonResponse({ result: "ok", day: DAY });
     if (route === "refund") return jsonResponse({ refunded: true });
-    if (route === "openrouter") {
-      return jsonResponse({
-        choices: [
-          {
-            finish_reason: "stop",
-            message: { role: "assistant", content: '{"kcal":500}', refusal: null },
-          },
-        ],
-      });
-    }
+    if (route === "gemini") return chatSuccess();
     throw new Error(`unexpected fetch: ${url}`);
   };
   return { fetchImpl: fetchImpl as unknown as typeof fetch, calls };
@@ -146,16 +154,20 @@ async function invoke(
   body: unknown,
   options: {
     env?: Record<string, string | undefined>;
-    handlers?: Partial<Record<"auth" | "consume" | "refund" | "openrouter", Handler>>;
+    handlers?: Partial<Record<"auth" | "consume" | "refund" | "gemini", Handler>>;
     request?: Request;
     timeoutMs?: number;
+    totalTimeoutMs?: number;
+    attemptTimeoutMs?: number;
   } = {},
 ) {
   const { fetchImpl, calls } = fakeFetch(options.handlers ?? {});
   const res = await handleRequest(options.request ?? makeRequest(body), {
     env: options.env ?? baseEnv(),
     fetch: fetchImpl,
-    timeoutMs: options.timeoutMs,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+    ...(options.attemptTimeoutMs !== undefined ? { attemptTimeoutMs: options.attemptTimeoutMs } : {}),
   });
   const text = await res.text();
   return { res, text, calls, json: text ? JSON.parse(text) : null };
@@ -172,7 +184,7 @@ function assertNoLeak(text: string, extraSecrets: string[] = []) {
   const forbidden = [
     SECRET_KEY,
     PUBLISHABLE_KEY,
-    OPENROUTER_KEY,
+    GEMINI_KEY,
     USER_TOKEN,
     PROMPT_TEXT,
     UPSTREAM_ERROR_TEXT,
@@ -183,8 +195,25 @@ function assertNoLeak(text: string, extraSecrets: string[] = []) {
   }
 }
 
-test("success rebuilds upstream request, reduces response, and leaks no secrets", async () => {
-  const consoleLines: string[] = [];
+function assertGeminiKeyOnlyInAuth(calls: Call[]) {
+  const gemini = calls.filter((c) => c.route === "gemini");
+  assert.ok(gemini.length > 0);
+  for (const call of gemini) {
+    assert.equal(call.url, GEMINI_URL);
+    assert.equal(call.url.includes(GEMINI_KEY), false);
+    assert.equal(call.headers["authorization"], `Bearer ${GEMINI_KEY}`);
+    assert.equal(call.headers["content-type"], "application/json");
+    for (const [key, value] of Object.entries(call.headers)) {
+      if (key === "authorization") continue;
+      assert.equal(key.includes("key"), false, `unexpected key header ${key}`);
+      assert.equal(value.includes(GEMINI_KEY), false, `key leaked in header ${key}`);
+    }
+    assert.equal(JSON.stringify(call.body).includes(GEMINI_KEY), false);
+  }
+}
+
+async function captureConsole<T>(fn: () => Promise<T>): Promise<{ result: T; lines: string[] }> {
+  const lines: string[] = [];
   const original = {
     log: console.log,
     error: console.error,
@@ -192,15 +221,29 @@ test("success rebuilds upstream request, reduces response, and leaks no secrets"
     info: console.info,
     debug: console.debug,
   };
-  console.log = (...a: unknown[]) => consoleLines.push(a.join(" "));
-  console.error = (...a: unknown[]) => consoleLines.push(a.join(" "));
-  console.warn = (...a: unknown[]) => consoleLines.push(a.join(" "));
-  console.info = (...a: unknown[]) => consoleLines.push(a.join(" "));
-  console.debug = (...a: unknown[]) => consoleLines.push(a.join(" "));
+  const push = (...args: unknown[]) => lines.push(args.map(String).join(" "));
+  console.log = push;
+  console.error = push;
+  console.warn = push;
+  console.info = push;
+  console.debug = push;
   try {
-    const { res, text, calls } = await invoke(validPayload(), {
+    return { result: await fn(), lines };
+  } finally {
+    console.log = original.log;
+    console.error = original.error;
+    console.warn = original.warn;
+    console.info = original.info;
+    console.debug = original.debug;
+  }
+}
+
+test("success rebuilds Gemini request from scratch, reduces response, no leaks", async () => {
+  const { result, lines } = await captureConsole(() =>
+    invoke(validPayload(), {
+      env: baseEnv({ FREE_AI_MODELS: undefined }),
       handlers: {
-        openrouter: () =>
+        gemini: () =>
           jsonResponse({
             id: "gen-1",
             usage: { total_tokens: 99 },
@@ -219,72 +262,68 @@ test("success rebuilds upstream request, reduces response, and leaks no secrets"
             ],
           }),
       },
-    });
-    assert.equal(res.status, 200);
-    assert.deepEqual(JSON.parse(text), {
-      choices: [
-        {
-          finish_reason: "stop",
-          message: { role: "assistant", content: '{"kcal":500}', refusal: null },
-        },
-      ],
-    });
-    assert.equal(Object.keys(JSON.parse(text)).length, 1);
-    assert.equal(res.headers.get("access-control-allow-origin"), null);
-    assertNoLeak(text);
+    }),
+  );
+  const { res, text, calls } = result;
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(text), {
+    choices: [
+      {
+        finish_reason: "stop",
+        message: { role: "assistant", content: '{"kcal":500}', refusal: null },
+      },
+    ],
+  });
+  assert.equal(Object.keys(JSON.parse(text)).length, 1);
+  assert.equal(res.headers.get("access-control-allow-origin"), null);
+  assertNoLeak(text);
 
-    assert.equal(calls.length, 3);
-    const [authCall, consumeCall, openrouterCall] = calls;
-    assert.equal(authCall.route, "auth");
-    assert.equal(authCall.method, "GET");
-    assert.equal(authCall.headers["apikey"], PUBLISHABLE_KEY);
-    assert.equal(authCall.headers["authorization"], `Bearer ${USER_TOKEN}`);
+  assert.equal(calls.length, 3);
+  const [authCall, consumeCall, geminiCall] = calls;
+  assert.equal(authCall.route, "auth");
+  assert.equal(authCall.method, "GET");
+  assert.equal(authCall.headers["apikey"], PUBLISHABLE_KEY);
+  assert.equal(authCall.headers["authorization"], `Bearer ${USER_TOKEN}`);
 
-    assert.equal(consumeCall.route, "consume");
-    assert.equal(consumeCall.headers["apikey"], SECRET_KEY);
-    assert.equal(consumeCall.headers["authorization"], undefined);
-    assert.deepEqual(consumeCall.body, {
-      p_user: USER_ID,
-      p_user_limit: 40,
-      p_global_limit: 1500,
-    });
+  assert.equal(consumeCall.route, "consume");
+  assert.equal(consumeCall.headers["apikey"], SECRET_KEY);
+  assert.equal(consumeCall.headers["authorization"], undefined);
+  assert.deepEqual(consumeCall.body, {
+    p_user: USER_ID,
+    p_user_limit: 40,
+    p_global_limit: 1500,
+  });
 
-    assert.equal(openrouterCall.route, "openrouter");
-    assert.equal(openrouterCall.headers["authorization"], `Bearer ${OPENROUTER_KEY}`);
-    assert.deepEqual(openrouterCall.body, {
-      model: MODEL,
-      messages: [{ role: "user", content: PROMPT_TEXT }],
-      max_tokens: 1234,
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "soma_response",
-          strict: false,
-          schema: {
-            type: "object",
-            properties: { kcal: { type: "number" } },
-            required: ["kcal"],
-            additionalProperties: false,
-          },
+  assert.equal(geminiCall.route, "gemini");
+  assertGeminiKeyOnlyInAuth(calls);
+  assert.deepEqual(geminiCall.body, {
+    model: DEFAULT_MODELS[0],
+    messages: [{ role: "user", content: PROMPT_TEXT }],
+    max_tokens: 1234,
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "soma_response",
+        strict: false,
+        schema: {
+          type: "object",
+          properties: { kcal: { type: "number" } },
+          required: ["kcal"],
+          additionalProperties: false,
         },
       },
-      provider: { zdr: true, data_collection: "deny", require_parameters: true },
-    });
-    assert.equal("tools" in openrouterCall.body, false);
-    assert.equal("temperature" in openrouterCall.body, false);
-    assert.equal(calls.filter((c) => c.route === "refund").length, 0);
-    assert.equal(consoleLines.length, 0);
-  } finally {
-    console.log = original.log;
-    console.error = original.error;
-    console.warn = original.warn;
-    console.info = original.info;
-    console.debug = original.debug;
-  }
+    },
+  });
+  assert.equal("tools" in geminiCall.body, false);
+  assert.equal("temperature" in geminiCall.body, false);
+  assert.equal("provider" in geminiCall.body, false);
+  assert.equal(calls.filter((c) => c.route === "refund").length, 0);
+  assert.equal(lines.length, 0);
 });
 
-test("accepts /free-ai path, legacy service key headers, anon fallback, and 6 images", async () => {
+test("accepts /free-ai path, legacy keys, and 6 images", async () => {
   const env = baseEnv({
+    FREE_AI_MODELS: "model-a",
     SUPABASE_SECRET_KEYS: undefined,
     SUPABASE_SERVICE_ROLE_KEY: "legacy-service-jwt-XYZ",
     SUPABASE_PUBLISHABLE_KEYS: undefined,
@@ -299,11 +338,11 @@ test("accepts /free-ai path, legacy service key headers, anon fallback, and 6 im
     request: makeRequest(payload, { path: "/free-ai/chat/completions" }),
   });
   assert.equal(res.status, 200);
-  const [authCall, consumeCall, openrouterCall] = calls;
+  const [authCall, consumeCall, geminiCall] = calls;
   assert.equal(authCall.headers["apikey"], "legacy-anon-key-XYZ");
   assert.equal(consumeCall.headers["apikey"], "legacy-service-jwt-XYZ");
   assert.equal(consumeCall.headers["authorization"], "Bearer legacy-service-jwt-XYZ");
-  const forwarded = openrouterCall.body.messages[0].content;
+  const forwarded = geminiCall.body.messages[0].content;
   assert.equal(forwarded.length, 7);
   assert.equal(forwarded[0].type, "text");
   assert.equal(forwarded.filter((p: any) => p.type === "image_url").length, 6);
@@ -327,7 +366,7 @@ test("405 for wrong method, 404 for wrong path, no CORS headers", async () => {
   assert.equal(pathRes.calls.length, 0);
 });
 
-test("validation rejects bad shapes without consuming quota or calling OpenRouter", async () => {
+test("validation rejects bad shapes without consuming quota or calling Gemini", async () => {
   const image = (url: string) => ({
     type: "image_url",
     image_url: { url },
@@ -433,32 +472,28 @@ test("bad JSON is 400 bad_request", async () => {
 });
 
 test("body over 12 MiB is 413 both with and without content-length", async () => {
-  const streamWithLength = () => {
-    const chunk = new Uint8Array(64 * 1024).fill(0x20);
-    const body = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        controller.enqueue(chunk);
-      },
-    });
-    const req = new Request(`http://local.test${PATH}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${USER_TOKEN}`,
-        "Content-Length": String(12 * 1024 * 1024 + 1),
-      },
-      body,
-      duplex: "half",
-    } as any);
-    return req;
-  };
-  const res1 = await invoke(validPayload(), { request: streamWithLength() });
+  const chunk = new Uint8Array(64 * 1024).fill(0x20);
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(chunk);
+    },
+  });
+  const req = new Request(`http://local.test${PATH}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${USER_TOKEN}`,
+      "Content-Length": String(12 * 1024 * 1024 + 1),
+    },
+    body,
+    duplex: "half",
+  } as any);
+  const res1 = await invoke(validPayload(), { request: req });
   assert.equal(res1.res.status, 413);
   assert.equal(res1.json.error.code, "too_large");
   assert.equal(res1.calls.length, 0);
 
   const total = 12 * 1024 * 1024 + 1;
   let sent = 0;
-  const chunk = new Uint8Array(64 * 1024).fill(0x20);
   const stream = new ReadableStream<Uint8Array>({
     pull(controller) {
       if (sent >= total) {
@@ -471,13 +506,13 @@ test("body over 12 MiB is 413 both with and without content-length", async () =>
       controller.enqueue(piece);
     },
   });
-  const req = new Request(`http://local.test${PATH}`, {
+  const req2 = new Request(`http://local.test${PATH}`, {
     method: "POST",
     headers: { Authorization: `Bearer ${USER_TOKEN}`, "Content-Type": "application/json" },
     body: stream,
     duplex: "half",
   } as any);
-  const res2 = await invoke(validPayload(), { request: req });
+  const res2 = await invoke(validPayload(), { request: req2 });
   assert.equal(res2.res.status, 413);
   assert.equal(res2.json.error.code, "too_large");
   assert.equal(res2.calls.length, 0);
@@ -525,97 +560,448 @@ test("consume result mapping: consent, daily limit, paused, and failure", async 
     });
     assert.equal(res.status, status, name);
     assert.equal(json.error.code, code, name);
-    assert.equal(calls.filter((c) => c.route === "openrouter").length, 0, name);
+    assert.equal(calls.filter((c) => c.route === "gemini").length, 0, name);
     assert.equal(calls.filter((c) => c.route === "refund").length, 0, name);
     assertNoLeak(JSON.stringify(json));
   }
 });
 
-test("missing OpenRouter key or model is 503 paused without consuming quota", async () => {
-  for (const env of [baseEnv({ OPENROUTER_API_KEY: undefined }), baseEnv({ FREE_AI_MODEL: undefined })]) {
+test("missing Gemini key or service key is 503 paused without consuming quota", async () => {
+  const envs = [
+    baseEnv({ GEMINI_API_KEY: undefined }),
+    baseEnv({ GEMINI_API_KEY: undefined, OTHER_PROVIDER_KEY: "ignored-key" }),
+    baseEnv({ SUPABASE_SECRET_KEYS: undefined, SUPABASE_SERVICE_ROLE_KEY: undefined }),
+  ];
+  for (const env of envs) {
     const { res, json, calls } = await invoke(validPayload(), { env });
     assert.equal(res.status, 503);
     assert.equal(json.error.code, "paused");
     assert.equal(calls.filter((c) => c.route === "consume").length, 0);
-    assert.equal(calls.filter((c) => c.route === "openrouter").length, 0);
+    assert.equal(calls.filter((c) => c.route === "gemini").length, 0);
     assert.equal(calls.filter((c) => c.route === "refund").length, 0);
   }
 });
 
-test("upstream failure mapping refunds exactly once per failure", async () => {
-  const cases: Array<[string, Handler, number, string, number?]> = [
-    ["http 400", () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 400), 502, "upstream"],
-    ["http 401", () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 401), 503, "paused"],
-    ["http 402", () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 402), 503, "paused"],
-    ["http 403", () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 403), 503, "paused"],
-    ["http 429", () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 429), 503, "paused"],
-    ["http 500", () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 500), 502, "upstream"],
-    ["http 503", () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 503), 502, "upstream"],
+test("model list defaults and rejects invalid names", async () => {
+  const invalidLists = [
+    undefined,
+    "",
+    "   ",
+    "good,UPPER",
+    "good,bad/name",
+    "good," + "a".repeat(65),
+    "good,,other",
+    "m1,m2,m3,m4,m5,m6,m7",
+  ];
+  for (const list of invalidLists) {
+    const { res, calls } = await invoke(validPayload(), {
+      env: baseEnv({ FREE_AI_MODELS: list }),
+      handlers: { gemini: () => jsonResponse({ error: "nope" }, 404) },
+    });
+    assert.equal(res.status, 502);
+    const models = calls.filter((c) => c.route === "gemini").map((c) => c.body.model);
+    assert.deepEqual(models, DEFAULT_MODELS, `list ${String(list)}`);
+  }
+
+  const deduped = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: " m1, m2,m1, m3 " }),
+    handlers: { gemini: () => jsonResponse({ error: "nope" }, 404) },
+  });
+  assert.deepEqual(
+    deduped.calls.filter((c) => c.route === "gemini").map((c) => c.body.model),
+    ["m1", "m2", "m3"],
+  );
+  assert.equal(deduped.res.status, 502);
+  assert.equal(deduped.calls.filter((c) => c.route === "refund").length, 1);
+});
+
+test("client cannot choose the model", async () => {
+  const { res, calls } = await invoke(validPayload({ model: "evil-client-model" }), {
+    env: baseEnv({ FREE_AI_MODELS: "safe-1" }),
+  });
+  assert.equal(res.status, 200);
+  const gemini = calls.filter((c) => c.route === "gemini");
+  assert.equal(gemini.length, 1);
+  assert.equal(gemini[0].body.model, "safe-1");
+});
+
+test("attempts try models in order and stop on success", async () => {
+  const seen: string[] = [];
+  const { res, calls } = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2,m3" }),
+    handlers: {
+      gemini: (_url, _init, body) => {
+        seen.push(body.model);
+        if (body.model === "m3") return chatSuccess('{"kcal":501}');
+        if (body.model === "m1") return jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 404);
+        return jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 503);
+      },
+    },
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(seen, ["m1", "m2", "m3"]);
+  assert.equal(calls.filter((c) => c.route === "consume").length, 1);
+  assert.equal(calls.filter((c) => c.route === "refund").length, 0);
+  assertNoLeak(JSON.stringify(res));
+});
+
+test("HTTP error mapping and model jumping", async () => {
+  const always = async (status: number) => {
+    const { res, json, calls, text } = await invoke(validPayload(), {
+      env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+      handlers: {
+        gemini: () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, status),
+      },
+    });
+    return { res, json, calls, text };
+  };
+
+  const badRequest = await always(400);
+  assert.equal(badRequest.res.status, 502);
+  assert.equal(badRequest.json.error.code, "upstream");
+  assert.equal(badRequest.calls.filter((c) => c.route === "gemini").length, 1);
+  assert.equal(badRequest.calls.filter((c) => c.route === "refund").length, 1);
+  assertNoLeak(badRequest.text);
+
+  for (const status of [401, 403]) {
+    const r = await always(status);
+    assert.equal(r.res.status, 503, `status ${status}`);
+    assert.equal(r.json.error.code, "paused");
+    assert.equal(r.calls.filter((c) => c.route === "gemini").length, 1);
+    assert.equal(r.calls.filter((c) => c.route === "consume").length, 1);
+    assert.equal(r.calls.filter((c) => c.route === "refund").length, 1);
+  }
+
+  for (const status of [404, 500, 503]) {
+    const r = await always(status);
+    assert.equal(r.res.status, 502, `status ${status}`);
+    assert.equal(r.json.error.code, "upstream");
+    assert.equal(r.calls.filter((c) => c.route === "gemini").length, 2);
+    assert.equal(r.calls.filter((c) => c.route === "refund").length, 1);
+  }
+
+  const all429 = await always(429);
+  assert.equal(all429.res.status, 503);
+  assert.equal(all429.json.error.code, "paused");
+  assert.equal(all429.calls.filter((c) => c.route === "gemini").length, 2);
+  assert.equal(all429.calls.filter((c) => c.route === "consume").length, 1);
+  assert.equal(all429.calls.filter((c) => c.route === "refund").length, 1);
+
+  let n = 0;
+  const mixed = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2,m3" }),
+    handlers: {
+      gemini: () => (n++ % 2 === 0
+        ? jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 429)
+        : jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 503)),
+    },
+  });
+  assert.equal(mixed.res.status, 502);
+  assert.equal(mixed.json.error.code, "upstream");
+  assert.equal(mixed.calls.filter((c) => c.route === "gemini").length, 3);
+  assert.equal(mixed.calls.filter((c) => c.route === "refund").length, 1);
+  assertNoLeak(mixed.text);
+});
+
+test("network failure jumps to next model; all network failures refund once", async () => {
+  let n = 0;
+  const recovered = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+    handlers: {
+      gemini: () => {
+        n += 1;
+        if (n === 1) throw new Error("socket " + UPSTREAM_ERROR_TEXT);
+        return chatSuccess();
+      },
+    },
+  });
+  assert.equal(recovered.res.status, 200);
+  assert.equal(recovered.calls.filter((c) => c.route === "gemini").length, 2);
+  assert.equal(recovered.calls.filter((c) => c.route === "refund").length, 0);
+
+  const allFail = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+    handlers: {
+      gemini: () => { throw new Error("socket " + UPSTREAM_ERROR_TEXT); },
+    },
+  });
+  assert.equal(allFail.res.status, 502);
+  assert.equal(allFail.json.error.code, "upstream");
+  assert.equal(allFail.calls.filter((c) => c.route === "gemini").length, 2);
+  assert.equal(allFail.calls.filter((c) => c.route === "consume").length, 1);
+  assert.equal(allFail.calls.filter((c) => c.route === "refund").length, 1);
+  assertNoLeak(allFail.text);
+});
+
+test("per-attempt timeout jumps to next model; all timeouts refund once", async () => {
+  const hang: Handler = (_url, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init.signal;
+      if (!signal) return reject(new Error("missing signal"));
+      if (signal.aborted) return reject(new Error("aborted"));
+      signal.addEventListener("abort", () => reject(new Error("aborted " + UPSTREAM_ERROR_TEXT)));
+    });
+
+  let n = 0;
+  let active = 0;
+  let maxActive = 0;
+  const recovered = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+    attemptTimeoutMs: 20,
+    handlers: {
+      gemini: (url, init) => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        n += 1;
+        if (n === 1) {
+          return hang(url, init, null).finally(() => { active -= 1; });
+        }
+        active -= 1;
+        return chatSuccess();
+      },
+    },
+  });
+  assert.equal(recovered.res.status, 200);
+  assert.equal(recovered.calls.filter((c) => c.route === "gemini").length, 2);
+  assert.equal(recovered.calls.filter((c) => c.route === "refund").length, 0);
+  assert.equal(maxActive, 1);
+
+  const allTimeout = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+    attemptTimeoutMs: 15,
+    handlers: { gemini: hang },
+  });
+  assert.equal(allTimeout.res.status, 502);
+  assert.equal(allTimeout.json.error.code, "upstream");
+  assert.equal(allTimeout.calls.filter((c) => c.route === "gemini").length, 2);
+  assert.equal(allTimeout.calls.filter((c) => c.route === "consume").length, 1);
+  assert.equal(allTimeout.calls.filter((c) => c.route === "refund").length, 1);
+  assertNoLeak(allTimeout.text);
+});
+
+test("total deadline stops further attempts with slow models", async () => {
+  const hang: Handler = (_url, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init.signal;
+      if (!signal) return reject(new Error("missing signal"));
+      if (signal.aborted) return reject(new Error("aborted"));
+      signal.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  const started = Date.now();
+  const { res, json, calls } = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2,m3,m4" }),
+    totalTimeoutMs: 1800,
+    attemptTimeoutMs: 700,
+    handlers: { gemini: hang },
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(res.status, 502);
+  assert.equal(json.error.code, "upstream");
+  const attempts = calls.filter((c) => c.route === "gemini").length;
+  assert.ok(attempts >= 1 && attempts <= 2, `attempts=${attempts}`);
+  assert.ok(elapsed < 2200, `elapsed=${elapsed}`);
+  assert.equal(calls.filter((c) => c.route === "consume").length, 1);
+  assert.equal(calls.filter((c) => c.route === "refund").length, 1);
+});
+
+test("invalid 200 bodies jump to next model", async () => {
+  const badBodies: Array<[string, Response]> = [
+    ["invalid json", new Response("{bad", { status: 200 })],
+    ["error object", jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } })],
+    ["error array", jsonResponse([{ error: { code: 503, message: UPSTREAM_ERROR_TEXT } }])],
+    ["empty choices", jsonResponse({ choices: [] })],
     [
-      "200 with error code 429",
-      () => jsonResponse({ error: { code: 429, message: UPSTREAM_ERROR_TEXT } }),
-      503,
-      "paused",
+      "length with null content",
+      jsonResponse({
+        choices: [{ finish_reason: "length", message: { role: "assistant", content: null, refusal: null } }],
+      }),
     ],
     [
-      "200 with error code 402",
-      () => jsonResponse({ error: { code: 402, message: UPSTREAM_ERROR_TEXT } }),
-      503,
-      "paused",
+      "length with empty content",
+      jsonResponse({
+        choices: [{ finish_reason: "length", message: { role: "assistant", content: "", refusal: null } }],
+      }),
     ],
     [
-      "200 with error code 400",
-      () => jsonResponse({ error: { code: 400, message: UPSTREAM_ERROR_TEXT } }),
-      502,
-      "upstream",
+      "stop with null content",
+      jsonResponse({
+        choices: [{ finish_reason: "stop", message: { role: "assistant", content: null, refusal: null } }],
+      }),
     ],
     [
-      "200 with error string code 429",
-      () => jsonResponse({ error: { code: "429", message: UPSTREAM_ERROR_TEXT } }),
-      503,
-      "paused",
-    ],
-    ["200 invalid json", () => new Response("{bad", { status: 200 }), 502, "upstream"],
-    ["200 empty choices", () => jsonResponse({ choices: [] }), 502, "upstream"],
-    ["network error", () => { throw new Error("socket " + UPSTREAM_ERROR_TEXT); }, 502, "upstream"],
-    [
-      "timeout",
-      (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          const signal = init.signal;
-          if (!signal) return reject(new Error("missing signal"));
-          if (signal.aborted) return reject(new Error("aborted"));
-          signal.addEventListener("abort", () => reject(new Error("aborted " + UPSTREAM_ERROR_TEXT)));
-        }),
-      502,
-      "upstream",
-      25,
+      "whitespace content",
+      jsonResponse({
+        choices: [{ finish_reason: "stop", message: { role: "assistant", content: "   ", refusal: null } }],
+      }),
     ],
   ];
-
-  for (const [name, handler, status, code, timeoutMs] of cases) {
-    const { res, json, text, calls } = await invoke(validPayload(), {
-      handlers: { openrouter: handler },
-      timeoutMs,
+  for (const [name, bad] of badBodies) {
+    const seen: string[] = [];
+    const { res, calls, text } = await invoke(validPayload(), {
+      env: baseEnv({ FREE_AI_MODELS: "badmodel,goodmodel" }),
+      handlers: {
+        gemini: (_url, _init, body) => {
+          seen.push(body.model);
+          return body.model === "badmodel" ? bad : chatSuccess();
+        },
+      },
     });
-    assert.equal(res.status, status, `${name}: status`);
-    assert.equal(json.error.code, code, `${name}: code`);
-    assert.deepEqual(Object.keys(json), ["error"], name);
-    assert.deepEqual(Object.keys(json.error).sort(), ["code", "message"], name);
+    assert.equal(res.status, 200, name);
+    assert.deepEqual(seen, ["badmodel", "goodmodel"], name);
+    assert.equal(calls.filter((c) => c.route === "gemini").length, 2, name);
+    assert.equal(calls.filter((c) => c.route === "refund").length, 0, name);
     assertNoLeak(text);
-    const consumeCalls = calls.filter((c) => c.route === "consume");
-    const refundCalls = calls.filter((c) => c.route === "refund");
-    assert.equal(consumeCalls.length, 1, `${name}: consume count`);
-    assert.equal(refundCalls.length, 1, `${name}: refund count`);
-    assert.deepEqual(refundCalls[0].body, { p_user: USER_ID, p_day: DAY }, name);
-    assert.equal(refundCalls[0].headers["apikey"], SECRET_KEY, name);
   }
+
+  const allBad = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+    handlers: { gemini: () => jsonResponse([{ error: { message: UPSTREAM_ERROR_TEXT } }]) },
+  });
+  assert.equal(allBad.res.status, 502);
+  assert.equal(allBad.json.error.code, "upstream");
+  assert.equal(allBad.calls.filter((c) => c.route === "gemini").length, 2);
+  assert.equal(allBad.calls.filter((c) => c.route === "refund").length, 1);
+  assertNoLeak(allBad.text);
+});
+
+test("refusal and content_filter are real answers and do not jump", async () => {
+  const answers: Array<[string, unknown, unknown]> = [
+    [
+      "refusal",
+      {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content: null, refusal: "No puedo ayudar con eso." },
+          },
+        ],
+      },
+      {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content: null, refusal: "No puedo ayudar con eso." },
+          },
+        ],
+      },
+    ],
+    [
+      "content_filter",
+      {
+        choices: [
+          { finish_reason: "content_filter", message: { role: "assistant", content: null, refusal: null } },
+        ],
+      },
+      {
+        choices: [
+          { finish_reason: "content_filter", message: { role: "assistant", content: null, refusal: null } },
+        ],
+      },
+    ],
+    [
+      "content_filter with empty content",
+      {
+        choices: [
+          { finish_reason: "content_filter", message: { role: "assistant", content: "", refusal: null } },
+        ],
+      },
+      {
+        choices: [
+          { finish_reason: "content_filter", message: { role: "assistant", content: "", refusal: null } },
+        ],
+      },
+    ],
+  ];
+  for (const [name, raw, expected] of answers) {
+    const { res, json, calls } = await invoke(validPayload(), {
+      env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+      handlers: { gemini: () => jsonResponse(raw) },
+    });
+    assert.equal(res.status, 200, name);
+    assert.deepEqual(json, expected, name);
+    assert.equal(calls.filter((c) => c.route === "gemini").length, 1, name);
+    assert.equal(calls.filter((c) => c.route === "refund").length, 0, name);
+  }
+});
+
+test("images and schema reach every attempt identical", async () => {
+  const payload = validPayload({
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: PROMPT_TEXT },
+          ...validImages(2),
+        ],
+      },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "soma_response",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: { kcal: { type: "number" } },
+          required: ["kcal"],
+        },
+      },
+    },
+  });
+  let n = 0;
+  const { res, calls } = await invoke(payload, {
+    env: baseEnv({ FREE_AI_MODELS: "m1,m2,m3" }),
+    handlers: {
+      gemini: () => {
+        n += 1;
+        if (n === 1) return jsonResponse({ error: "not found" }, 404);
+        if (n === 2) return jsonResponse({ error: "down" }, 500);
+        return chatSuccess();
+      },
+    },
+  });
+  assert.equal(res.status, 200);
+  const gemini = calls.filter((c) => c.route === "gemini");
+  assert.equal(gemini.length, 3);
+  for (let i = 0; i < gemini.length; i += 1) {
+    assert.equal(gemini[i].body.model, ["m1", "m2", "m3"][i]);
+    assert.deepEqual(gemini[i].body.messages, gemini[0].body.messages);
+    assert.deepEqual(gemini[i].body.response_format, gemini[0].body.response_format);
+    assert.equal(gemini[i].body.max_tokens, gemini[0].body.max_tokens);
+    assert.equal(gemini[i].body.messages[0].content.length, 3);
+  }
+  assert.equal(calls.filter((c) => c.route === "consume").length, 1);
+  assert.equal(calls.filter((c) => c.route === "refund").length, 0);
+});
+
+test("Gemini key only in Authorization header and never in responses or console", async () => {
+  const { result, lines } = await captureConsole(() =>
+    invoke(validPayload(), {
+      env: baseEnv({ FREE_AI_MODELS: "m1,m2" }),
+      handlers: {
+        gemini: (_url, _init, body) =>
+          body.model === "m1"
+            ? jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 503)
+            : jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 503),
+      },
+    }),
+  );
+  assert.equal(result.res.status, 502);
+  assertGeminiKeyOnlyInAuth(result.calls);
+  assertNoLeak(result.text);
+  assert.equal(lines.length, 0);
+
+  const success = await invoke(validPayload());
+  assert.equal(success.res.status, 200);
+  assertGeminiKeyOnlyInAuth(success.calls);
+  assertNoLeak(success.text);
 });
 
 test("refund failure does not change the mapped error", async () => {
   const { res, json, calls } = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1" }),
     handlers: {
-      openrouter: () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 500),
+      gemini: () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 500),
       refund: () => { throw new Error("refund network down"); },
     },
   });
@@ -632,8 +1018,9 @@ test("success does not refund and error responses never include upstream error t
   assertNoLeak(success.text);
 
   const failure = await invoke(validPayload(), {
+    env: baseEnv({ FREE_AI_MODELS: "m1" }),
     handlers: {
-      openrouter: () => jsonResponse({ error: { code: 400, message: UPSTREAM_ERROR_TEXT } }),
+      gemini: () => jsonResponse({ error: { message: UPSTREAM_ERROR_TEXT } }, 400),
     },
   });
   assert.equal(failure.res.status, 502);

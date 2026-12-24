@@ -12,6 +12,8 @@ pub enum RecognizeError {
     Api(String),
     #[error("could not understand the AI response: {0}")]
     BadResponse(String),
+    #[error("{message}")]
+    FreeAi { code: String, message: String },
 }
 
 /// Port: anything that can turn a food photo or a free-text meal description into estimated food items.
@@ -35,6 +37,7 @@ pub enum AiProvider {
     Gemini,
     OpenAi,
     Anthropic,
+    Soma,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,8 @@ pub struct ProviderCapabilities {
 }
 
 impl AiProvider {
+    /// Providers with a user-owned API key. `Soma` (free AI) is added to
+    /// settings only when the cloud build config is present.
     pub const ALL: [AiProvider; 3] = [AiProvider::Gemini, AiProvider::OpenAi, AiProvider::Anthropic];
 
     pub fn id(self) -> &'static str {
@@ -52,6 +57,7 @@ impl AiProvider {
             Self::Gemini => "gemini",
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
+            Self::Soma => "soma",
         }
     }
 
@@ -60,6 +66,7 @@ impl AiProvider {
             Self::Gemini => "Gemini",
             Self::OpenAi => "OpenAI",
             Self::Anthropic => "Anthropic",
+            Self::Soma => "IA gratis de sôma",
         }
     }
 
@@ -68,6 +75,7 @@ impl AiProvider {
             "gemini" => Some(Self::Gemini),
             "openai" | "open_ai" => Some(Self::OpenAi),
             "anthropic" => Some(Self::Anthropic),
+            "soma" => Some(Self::Soma),
             _ => None,
         }
     }
@@ -89,6 +97,11 @@ impl AiProvider {
                 structured_output: true,
                 web_research: false,
             },
+            Self::Soma => ProviderCapabilities {
+                vision: true,
+                structured_output: true,
+                web_research: false,
+            },
         }
     }
 
@@ -97,6 +110,7 @@ impl AiProvider {
             Self::Gemini => "gemini-3.5-flash-lite",
             Self::OpenAi => "gpt-6-luna",
             Self::Anthropic => "claude-sonnet-5-5",
+            Self::Soma => "soma",
         }
     }
 
@@ -117,6 +131,7 @@ impl AiProvider {
                 ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
                 ("claude-haiku-5-5", "Claude Haiku 5.5"),
             ],
+            Self::Soma => &[],
         };
         rows.iter()
             .map(|&(id, label)| AiModelOption {
@@ -200,6 +215,7 @@ pub fn is_compatible_model(provider: AiProvider, raw_id: &str) -> bool {
                 && !lower.starts_with("claude-instant")
                 && !lower.contains("embedding")
         }
+        AiProvider::Soma => false,
     }
 }
 
@@ -208,6 +224,11 @@ pub fn parse_models_response(
     provider: AiProvider,
     body: &str,
 ) -> Result<Vec<AiModelOption>, RecognizeError> {
+    if provider == AiProvider::Soma {
+        return Err(RecognizeError::BadResponse(
+            "La IA gratis de sôma no tiene lista de modelos.".into(),
+        ));
+    }
     let value: Value = serde_json::from_str(body)
         .map_err(|e| RecognizeError::BadResponse(e.to_string()))?;
     let items = match provider {
@@ -215,7 +236,7 @@ pub fn parse_models_response(
             .get("models")
             .and_then(Value::as_array)
             .ok_or_else(|| RecognizeError::BadResponse("models list missing".into()))?,
-        AiProvider::OpenAi | AiProvider::Anthropic => value
+        AiProvider::OpenAi | AiProvider::Anthropic | AiProvider::Soma => value
             .get("data")
             .and_then(Value::as_array)
             .ok_or_else(|| RecognizeError::BadResponse("models list missing".into()))?,
@@ -248,6 +269,7 @@ pub fn parse_models_response(
                 object.get("id").and_then(Value::as_str),
                 object.get("display_name").and_then(Value::as_str),
             ),
+            AiProvider::Soma => (None, None),
         };
         let Some(raw_id) = raw_id else {
             continue;
@@ -287,8 +309,12 @@ pub fn provider_api_error_message(provider: AiProvider, status: u16, body: &str)
             AiProvider::Anthropic => {
                 "Anthropic está saturado en este momento. Reintenta en unos minutos."
             }
+            AiProvider::Soma => "La IA no respondió. Intenta de nuevo.",
         };
         return format!("HTTP {status}: {copy}");
+    }
+    if provider == AiProvider::Soma {
+        return "La IA no respondió. Intenta de nuevo.".to_string();
     }
     if provider != AiProvider::Gemini && matches!(status, 400 | 401 | 403) {
         return format!(

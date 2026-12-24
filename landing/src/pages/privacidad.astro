@@ -2,9 +2,9 @@
 import Base from '../layouts/Base.astro';
 
 // Single source of the policy. When what is collected, why, or who receives it changes, update
-// `version` here and CONSENT_VERSION in src-tauri/src/cloud/worker.rs together.
-const version = '2026-12-cloud-v2';
-const vigencia = '23 de diciembre de 2026';
+// `version` here and the consent version constants in src-tauri/src together.
+const version = '2026-12-v3';
+const vigencia = '24 de diciembre de 2026';
 const responsable = {
   nombre: 'Santiago Aristizabal Henao',
   domicilio: 'Medellín, Colombia',
@@ -21,6 +21,7 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
     <h1>Privacidad</h1>
     <div class="resumen">
       <p>sôma funciona completa sin cuenta. Así, lo que registras se queda en tu teléfono y nosotros no lo recibimos.</p>
+      <p>Si activas la IA gratis, lo que pides analizar pasa por nuestro servidor, que no lo guarda, y llega a Google, que <strong>puede leerlo y usarlo</strong> para mejorar sus productos. Si usas tu propia clave, va directo del teléfono al proveedor que elegiste.</p>
       <p>Si activas la nube, tus comidas y medidas se cifran en el teléfono antes de subir. La llave es tu frase de 24 palabras, que no tenemos. No vendemos datos ni mostramos publicidad.</p>
       <p class="letra">Política de tratamiento de datos personales. Vigente desde el {vigencia}. Versión {version}.</p>
     </div>
@@ -48,7 +49,7 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
       </section>
 
       <section id="terceros">
-        <h2>Lo que envías a otros servicios</h2>
+        <h2>Lo que tu teléfono envía directo a otros servicios</h2>
         <div>
           <p>Tu teléfono se comunica directamente con estos servicios, sin pasar por nosotros. Cada uno aplica su propia política y puede estar fuera de Colombia.</p>
           <ul>
@@ -57,6 +58,21 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
             <li><strong>GitHub:</strong> la descarga de actualizaciones, voces para el dictado e imágenes de ejercicios.</li>
           </ul>
           <p>Todos ven tu dirección IP, como cualquier sitio que visitas.</p>
+        </div>
+      </section>
+
+      <section id="ia-gratis">
+        <h2>La IA gratis de sôma</h2>
+        <div>
+          <p>Es opcional y para personas de 18 años o más. La activas con tu cuenta de Google y la pagamos nosotros. No crea una cuenta de nube ni sube tu historial.</p>
+          <ul>
+            <li><strong>Lo que se envía:</strong> las fotos y los textos que pides analizar, incluidas las etiquetas y las máquinas de gimnasio. Si generas una rutina, también tu rango de edad, nivel de actividad, meta y preferencias, incluidas las limitaciones que escribas. No enviamos tu peso ni tus medidas.</li>
+            <li><strong>Por dónde pasa:</strong> por nuestro servidor en Supabase, que lo reenvía a Gemini, de Google. Puede procesarse en Estados Unidos u otros países. No le enviamos tu nombre ni tu correo.</li>
+            <li><strong>Lo que hace Google:</strong> usamos el plan gratis de Gemini. Según sus <a href="https://ai.google.dev/gemini-api/terms">condiciones</a>, Google puede guardar lo que envías y las respuestas, usarlos para mejorar sus productos y permitir que revisores humanos los lean. Si no quieres eso, no actives la IA gratis.</li>
+            <li><strong>Lo que no guardamos nosotros:</strong> tus fotos, tus textos y las respuestas.</li>
+            <li><strong>Lo que sí guardamos:</strong> tu correo, un identificador y, si Google los incluye, tu nombre y foto de perfil; tu autorización; y cuántos análisis haces al día, para repartir el límite diario.</li>
+          </ul>
+          <p>No envíes fotos con personas, documentos ni nada que no quieras compartir. Al desactivar la IA gratis borramos lo nuestro, pero no podemos borrar lo que Google ya recibió. Los resultados son estimaciones y no reemplazan a un profesional de la salud.</p>
         </div>
       </section>
 
@@ -79,6 +95,7 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
         <div>
           <ul>
             <li>Reconocer tu cuenta y sincronizar tus teléfonos.</li>
+            <li>Analizar lo que pides con la IA gratis y aplicar su límite diario.</li>
             <li>Mantener el servicio seguro y resolver fallas.</li>
             <li>Responder cuando nos escribes y cumplir la ley.</li>
           </ul>
@@ -89,14 +106,14 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
       <section id="sensibles">
         <h2>Datos de salud</h2>
         <div>
-          <p>Tus comidas, medidas y ejercicio pueden revelar información sobre tu salud, y la ley los trata como datos sensibles. No estás obligado a autorizar que se guarden en la nube. Si no lo haces, sôma sigue funcionando igual en tu teléfono.</p>
+          <p>Tus comidas, medidas y ejercicio pueden revelar información sobre tu salud, y la ley los trata como datos sensibles. No estás obligado a autorizar que se guarden en la nube ni que se envíen a la IA gratis. Sin la nube, sôma sigue funcionando igual en tu teléfono. Sin la IA gratis, puedes usar tu propia clave o anotar tus alimentos escaneando el código de barras.</p>
         </div>
       </section>
 
       <section id="lugar">
         <h2>Dónde están</h2>
         <div>
-          <p>En servidores de Supabase en Fráncfort, Alemania. Supabase aloja la base de datos y el acceso por encargo nuestro. Google confirma tu identidad cuando entras.</p>
+          <p>En servidores de Supabase en Fráncfort, Alemania. Supabase aloja la base de datos y el acceso por encargo nuestro. Google confirma tu identidad cuando entras. Lo que envías a la IA gratis puede procesarse fuera de Alemania, como se explica arriba.</p>
           <p>Esta página está alojada en Vercel, que recibe tu dirección IP al visitarla. No usa cookies de seguimiento ni analítica.</p>
         </div>
       </section>
@@ -106,10 +123,13 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
         <div>
           <dl>
             <div><dt>Cuenta y datos cifrados</dt><dd>Hasta que borres la cuenta</dd></div>
+            <div><dt>Autorización de la IA gratis</dt><dd>Hasta que la desactives</dd></div>
+            <div><dt>Conteo diario de análisis</dt><dd>30 días, o hasta que la desactives</dd></div>
+            <div><dt>Fotos y textos analizados</dt><dd>No los guardamos; Google aplica sus propios plazos</dd></div>
             <div><dt>Registros técnicos del servidor</dt><dd>1 día</dd></div>
             <div><dt>Mensajes que nos envías</dt><dd>1 año después de resolverlos</dd></div>
           </dl>
-          <p>La base de datos estará vigente mientras exista el servicio de nube. Si lo cerramos, te avisaremos antes para que conserves tus datos en el teléfono y luego la borraremos.</p>
+          <p>La base de datos estará vigente mientras exista la nube o la IA gratis. Si las cerramos, te avisaremos antes para que conserves tus datos en el teléfono y luego la borraremos.</p>
         </div>
       </section>
 
@@ -128,9 +148,10 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
       </section>
 
       <section id="borrar">
-        <h2>Borrar tu cuenta</h2>
+        <h2>Borrar tus datos</h2>
         <div>
-          <p>En sôma, abre Ajustes, Cuenta y nube, Borrar cuenta y nube. Se eliminan la cuenta, los datos cifrados y el registro de tu autorización, y con eso la retiras. Lo que hay en tu teléfono se conserva.</p>
+          <p>Para dejar la IA gratis, abre Ajustes, elígela como proveedor y toca Desactivar. Se borran tu autorización y el conteo y, si no usas la nube, también tu cuenta.</p>
+          <p>Para borrar la nube, abre Ajustes, Cuenta y nube, Borrar cuenta y nube. También se retira la IA gratis. Se eliminan la cuenta, los datos cifrados y el registro de tu autorización, y con eso la retiras. Lo que hay en tu teléfono se conserva.</p>
           <p>Cerrar sesión no borra nada de la nube. Si ya no tienes la app, pídelo por correo.</p>
         </div>
       </section>
@@ -144,7 +165,7 @@ const DECRETO = 'https://www.funcionpublica.gov.co/eva/gestornormativo/norma.php
             <li><strong>Reclamos:</strong> respondemos en máximo 15 días hábiles, que pueden extenderse 8 más si te explicamos el motivo.</li>
             <li><strong>Si falta información,</strong> te la pedimos en los 5 días siguientes. Si pasan 2 meses sin respuesta, se entiende que desististe.</li>
           </ul>
-          <p>Como tus datos van cifrados, no podemos leerlos ni corregirlos por ti. Los ves y los corriges desde la app. Nunca te pediremos tu frase de 24 palabras.</p>
+          <p>Como los datos de la nube van cifrados, no podemos leerlos ni corregirlos por ti. Los ves y los corriges desde la app. Nunca te pediremos tu frase de 24 palabras.</p>
         </div>
       </section>
 

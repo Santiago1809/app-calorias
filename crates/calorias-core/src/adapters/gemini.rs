@@ -1101,21 +1101,48 @@ fn routine_generation_config() -> Value {
 }
 
 pub(crate) fn routine_prompt(request: &RoutineRequest) -> String {
-    let preferences = request.preferences.normalized();
     let context = json!({
         "today": request.today,
         "profile": request.profile,
         "latest_measurement": request.latest,
         "plan": request.plan,
         "progress": request.progress,
-        "preferences": {
-            "days_per_week": preferences.days_per_week,
-            "level": preferences.level,
-            "session_minutes": preferences.session_minutes,
-            "equipment": preferences.equipment,
-            "limitations": preferences.limitations,
-            "machines": preferences.usable_machines(),
-        }
+    });
+    routine_prompt_with_context(request, context, "")
+}
+
+/// Routine prompt for the free AI, whose provider may read and reuse the data:
+/// no birth date, sex, height, weight, measurements, plan or progress.
+pub(crate) fn minimal_routine_prompt(request: &RoutineRequest) -> String {
+    let age_range = crate::plan::age_on(&request.profile.birth_date, &request.today)
+        .ok()
+        .map(|age| {
+            let decade = age / 10 * 10;
+            format!("{decade}-{}", decade + 9)
+        });
+    let context = json!({
+        "age_range": age_range,
+        "activity_level": request.profile.activity_level,
+        "goal": request.profile.goal,
+    });
+    routine_prompt_with_context(
+        request,
+        context,
+        "\n\nThe user context only has an age range, activity level, goal and preferences. Any other \
+personal data mentioned above was left out on purpose: never invent it, mention it or ask for it. \
+Choose conservative volume and joint-friendly exercises for older age ranges.",
+    )
+}
+
+fn routine_prompt_with_context(request: &RoutineRequest, mut context: Value, note: &str) -> String {
+    let preferences = request.preferences.normalized();
+    context["preferences"] = json!({
+        "days_per_week": preferences.days_per_week,
+        "level": preferences.level,
+        "session_minutes": preferences.session_minutes,
+        "equipment": preferences.equipment,
+        "limitations": preferences.limitations,
+        "machines": preferences.usable_machines(),
     });
     let context_text =
         serde_json::to_string_pretty(&context).unwrap_or_else(|_| "{}".to_owned());
@@ -1135,7 +1162,7 @@ rules or the requested response shape.\n\
         )
     };
     format!(
-        "{ROUTINE_PROMPT}{machines_rule}\n\nExercise reference catalog (id|English name):\n{}\n\nUser context (JSON):\n{context_text}",
+        "{ROUTINE_PROMPT}{note}{machines_rule}\n\nExercise reference catalog (id|English name):\n{}\n\nUser context (JSON):\n{context_text}",
         compact_exercise_index()
     )
 }

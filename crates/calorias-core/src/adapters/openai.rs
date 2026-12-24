@@ -10,7 +10,7 @@ use crate::adapters::gemini::{
     council_response_schema, label_prompt, label_response_schema, machines_response_schema,
     meal_photo_prompt, meal_response_schema, meal_text_prompt, parse_council_text,
     parse_items_text, parse_label_text, parse_machines_text, parse_resolution_text,
-    parse_routine_text, resolution_prompt, resolution_response_schema, routine_prompt,
+    parse_routine_text, minimal_routine_prompt, resolution_prompt, resolution_response_schema, routine_prompt,
     routine_response_schema,
 };
 use crate::domain::{FoodItem, FoodSource};
@@ -30,6 +30,8 @@ pub struct OpenAiRecognizer {
     model: String,
     base_url: String,
     web_research: bool,
+    soma: bool,
+    publishable_key: Option<String>,
 }
 
 impl OpenAiRecognizer {
@@ -45,7 +47,27 @@ impl OpenAiRecognizer {
             model: model.into(),
             base_url: BASE_URL.to_string(),
             web_research: true,
+            soma: false,
+            publishable_key: None,
         }
+    }
+
+    /// Builds the free-AI client: same OpenAI adapter, sôma endpoint and `apikey` header.
+    pub fn for_soma(
+        base_url: impl Into<String>,
+        publishable_key: impl Into<String>,
+        access_token: impl Into<String>,
+    ) -> Self {
+        let mut recognizer = Self::new(access_token, "soma");
+        recognizer.base_url = base_url.into();
+        recognizer.web_research = false;
+        recognizer.soma = true;
+        recognizer.publishable_key = Some(publishable_key.into());
+        recognizer
+    }
+
+    pub fn set_model(&mut self, model: impl Into<String>) {
+        self.model = model.into();
     }
 
     pub fn set_web_research(&mut self, enabled: bool) {
@@ -57,30 +79,37 @@ impl OpenAiRecognizer {
         self
     }
 
+    fn authorize(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
+        let builder = builder.header("authorization", format!("Bearer {}", self.api_key));
+        match self.publishable_key.as_deref() {
+            Some(publishable_key) => builder.header("apikey", publishable_key),
+            None => builder,
+        }
+    }
+
     async fn post_json(&self, request: &Value) -> (Option<u16>, Result<String, RecognizeError>) {
         let url = format!("{}/chat/completions", self.base_url);
-        let response = match self
-            .client
-            .post(url)
-            .header("authorization", format!("Bearer {}", self.api_key))
-            .json(request)
-            .send()
-            .await
-        {
+        let builder = self.client.post(url).json(request);
+        let response = match self.authorize(builder).send().await {
             Ok(response) => response,
-            Err(err) => return (None, Err(network_error(err))),
+            Err(err) => return (None, Err(network_error(err, self.soma))),
         };
         let status = response.status();
         let code = Some(status.as_u16());
         let body = match response.text().await {
             Ok(body) => body,
-            Err(err) => return (code, Err(network_error(err))),
+            Err(err) => return (code, Err(network_error(err, self.soma))),
         };
         if !status.is_success() {
-            return (
-                code,
-                Err(RecognizeError::Api(api_error_message(status.as_u16(), &body))),
-            );
+            let error = if self.soma {
+                soma_error(status.as_u16(), &body)
+            } else {
+                RecognizeError::Api(api_error_message(status.as_u16(), &body))
+            };
+            return (code, Err(error));
         }
         (code, Ok(body))
     }
@@ -260,7 +289,10 @@ pub fn parse_chat_content(body: &str) -> Result<String, RecognizeError> {
     Ok(text)
 }
 
-fn network_error(e: reqwest::Error) -> RecognizeError {
+fn network_error(e: reqwest::Error, soma: bool) -> RecognizeError {
+    if soma {
+        return RecognizeError::Network("La IA no respondió. Intenta de nuevo.".into());
+    }
     if e.is_timeout() {
         RecognizeError::Network(format!(
             "request timed out after {} seconds",
@@ -273,6 +305,46 @@ fn network_error(e: reqwest::Error) -> RecognizeError {
     }
 }
 
+/// Maps a free-AI error code from the Edge function to the S45(i) copy.
+pub fn soma_error_message(code: &str) -> &'static str {
+    match code {
+        "daily_limit" => "Ya usaste tus análisis gratis de hoy. Mañana tienes más.",
+        "paused" => "La IA gratis está en pausa por ahora. Intenta más tarde o usa tu propia clave en Ajustes.",
+        "unauthorized" | "consent_required" => "Activa otra vez la IA gratis en Ajustes.",
+        "upstream" => "La IA no respondió. Intenta de nuevo.",
+        "bad_request" => "La solicitud no es válida para la IA gratis.",
+        "too_large" => "Lo que enviaste es demasiado grande para la IA gratis.",
+        "method_not_allowed" => "La IA no respondió. Intenta de nuevo.",
+        _ => "La IA no respondió. Intenta de nuevo.",
+    }
+}
+
+fn soma_error(status: u16, body: &str) -> RecognizeError {
+    let code = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| {
+            match status {
+                400 => "bad_request",
+                401 => "unauthorized",
+                403 => "consent_required",
+                405 => "method_not_allowed",
+                413 => "too_large",
+                429 => "daily_limit",
+                503 => "paused",
+                _ => "upstream",
+            }
+            .to_string()
+        });
+    let message = soma_error_message(&code).to_string();
+    RecognizeError::FreeAi { code, message }
+}
+
 fn api_error_message(status: u16, body: &str) -> String {
     provider_api_error_message(AiProvider::OpenAi, status, body)
 }
@@ -282,9 +354,14 @@ impl RoutinePlanner for OpenAiRecognizer {
         if let Err(error) = request.preferences.validate() {
             return Err(RecognizeError::BadResponse(error.to_string()));
         }
+        let prompt = if self.soma {
+            minimal_routine_prompt(request)
+        } else {
+            routine_prompt(request)
+        };
         let payload = build_chat_request(
             &self.model,
-            &routine_prompt(request),
+            &prompt,
             None,
             Some(routine_response_schema()),
         );
@@ -300,7 +377,11 @@ impl RoutinePlanner for OpenAiRecognizer {
 
 impl AiPort for OpenAiRecognizer {
     fn provider(&self) -> AiProvider {
-        AiProvider::OpenAi
+        if self.soma {
+            AiProvider::Soma
+        } else {
+            AiProvider::OpenAi
+        }
     }
 
     async fn recognize_photo(
@@ -373,6 +454,11 @@ impl AiPort for OpenAiRecognizer {
     }
 
     async fn list_models(&self, api_key: &str) -> Result<Vec<AiModelOption>, RecognizeError> {
+        if self.soma {
+            return Err(RecognizeError::BadResponse(
+                "La IA gratis de sôma no tiene lista de modelos.".into(),
+            ));
+        }
         let key = if api_key.trim().is_empty() {
             self.api_key.as_str()
         } else {
@@ -385,9 +471,9 @@ impl AiPort for OpenAiRecognizer {
             .header("authorization", format!("Bearer {key}"))
             .send()
             .await
-            .map_err(network_error)?;
+            .map_err(|e| network_error(e, false))?;
         let status = response.status();
-        let body = response.text().await.map_err(network_error)?;
+        let body = response.text().await.map_err(|e| network_error(e, false))?;
         if !status.is_success() {
             return Err(RecognizeError::Api(api_error_message(
                 status.as_u16(),
@@ -889,6 +975,101 @@ mod tests {
         let body = server.requests()[0].body.to_string();
         assert!(body.contains("Prensa de piernas"));
         assert!(body.contains("Use ONLY the machines"));
+    }
+
+    fn soma_recognizer(server: &MockServer) -> OpenAiRecognizer {
+        OpenAiRecognizer::for_soma(server.base.clone(), "pub-key", "user-token")
+    }
+
+    #[tokio::test]
+    async fn soma_sends_apikey_bearer_and_reuses_openai_prompts_and_parsers() {
+        let server = MockServer::start(standard_responder);
+        let recognizer = soma_recognizer(&server);
+        assert_eq!(<OpenAiRecognizer as AiPort>::provider(&recognizer), AiProvider::Soma);
+        let items = <OpenAiRecognizer as AiPort>::recognize_photo(&recognizer, b"abc", "image/jpeg")
+            .await
+            .unwrap();
+        assert_eq!(items[0].name, "Arroz");
+        let label = recognizer.read_label(b"abc", "image/png").await.unwrap();
+        assert_eq!(label.name.as_deref(), Some("Agua"));
+        let routine = <OpenAiRecognizer as RoutinePlanner>::generate_routine(
+            &recognizer,
+            &sample_routine_request(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(routine.days.len(), 2);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3);
+        for req in &requests {
+            let head = req.head.to_ascii_lowercase();
+            assert!(head.contains("apikey: pub-key"), "{head}");
+            assert!(head.contains("authorization: bearer user-token"), "{head}");
+            assert_eq!(req.path, "/chat/completions");
+            assert!(req.body.pointer("/response_format/json_schema").is_some());
+        }
+        let err = <OpenAiRecognizer as AiPort>::list_models(&recognizer, "x").await.unwrap_err();
+        assert!(err.to_string().contains("no tiene lista de modelos"));
+    }
+
+    #[tokio::test]
+    async fn soma_routine_sends_no_body_data_and_owned_key_keeps_it() {
+        let request = sample_routine_request();
+        let server = MockServer::start(standard_responder);
+        let soma = soma_recognizer(&server);
+        <OpenAiRecognizer as RoutinePlanner>::generate_routine(&soma, &request).await.unwrap();
+        let mut owned = OpenAiRecognizer::new("k", "gpt-6-luna");
+        owned.base_url = server.base.clone();
+        <OpenAiRecognizer as RoutinePlanner>::generate_routine(&owned, &request).await.unwrap();
+        let contexts: Vec<Value> = server
+            .requests()
+            .iter()
+            .map(|req| {
+                let prompt = req.body.pointer("/messages/0/content").unwrap().as_str().unwrap();
+                let (_, context) = prompt.split_once("User context (JSON):\n").unwrap();
+                serde_json::from_str(context).unwrap()
+            })
+            .collect();
+        let mut keys: Vec<&str> = contexts[0].as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["activity_level", "age_range", "goal", "preferences"]);
+        assert!(contexts[0]["age_range"].as_str().unwrap().ends_with('9'));
+        assert!(!contexts[0].to_string().contains(&request.profile.birth_date));
+        for key in ["today", "profile", "latest_measurement", "plan", "progress", "preferences"] {
+            assert!(contexts[1].get(key).is_some(), "owned key lost {key}");
+        }
+        assert_eq!(contexts[1]["profile"]["birth_date"], request.profile.birth_date.as_str());
+    }
+
+    #[tokio::test]
+    async fn soma_error_codes_map_to_exact_spanish_copy_and_never_bad_key() {
+        let cases = [
+            (429, "daily_limit", "Ya usaste tus análisis gratis de hoy. Mañana tienes más."),
+            (503, "paused", "La IA gratis está en pausa por ahora. Intenta más tarde o usa tu propia clave en Ajustes."),
+            (401, "unauthorized", "Activa otra vez la IA gratis en Ajustes."),
+            (403, "consent_required", "Activa otra vez la IA gratis en Ajustes."),
+            (502, "upstream", "La IA no respondió. Intenta de nuevo."),
+        ];
+        for (status, code, expected) in cases {
+            let body = json!({"error":{"code":code,"message":"internal detail with user-token"}}).to_string();
+            let body_for_server = body.clone();
+            let server = MockServer::start(move |_| (status, body_for_server.clone()));
+            let recognizer = soma_recognizer(&server);
+            let err = <OpenAiRecognizer as AiPort>::estimate_meal_text(&recognizer, "una arepa")
+                .await
+                .unwrap_err();
+            match err {
+                RecognizeError::FreeAi { code: got, message } => {
+                    assert_eq!(got, code);
+                    assert_eq!(message, expected, "status {status}");
+                    assert!(!message.to_lowercase().contains("incorrecta"));
+                    assert!(!message.contains("rechazó"));
+                    assert!(!message.contains("user-token"));
+                    assert!(!message.contains("internal detail"));
+                }
+                other => panic!("expected FreeAi for {code}, got {other:?}"),
+            }
+        }
     }
 
 }

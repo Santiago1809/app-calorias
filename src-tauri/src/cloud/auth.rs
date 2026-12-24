@@ -238,6 +238,38 @@ impl AuthHttp {
         self.send_json(request, Some(access_token)).await?;
         Ok(())
     }
+
+    /// Records the free-AI consent on the server (S45(f)).
+    pub async fn accept_free_ai(
+        &self,
+        access_token: &str,
+        version: &str,
+        adult: bool,
+    ) -> Result<(), AuthError> {
+        if version.trim().is_empty() || version.len() > 64 {
+            return Err(AuthError::InvalidConfig);
+        }
+        let url = format!("{}/rest/v1/rpc/free_ai_accept", self.base_url);
+        let request = self
+            .client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({ "p_version": version, "p_adult": adult }));
+        self.send_json(request, Some(access_token)).await?;
+        Ok(())
+    }
+
+    /// Revokes the free-AI consent and usage on the server (S45(f)).
+    pub async fn forget_free_ai(&self, access_token: &str) -> Result<(), AuthError> {
+        let url = format!("{}/rest/v1/rpc/free_ai_forget", self.base_url);
+        let request = self
+            .client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({}));
+        self.send_json(request, Some(access_token)).await?;
+        Ok(())
+    }
 }
 
 /// Only definite credential answers count as a rejection, because a rejected

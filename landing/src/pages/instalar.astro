@@ -4,7 +4,7 @@ import Base from '../layouts/Base.astro';
 import chicharron from '../assets/comida/chicharron.webp';
 import { RELEASES } from '../release.mjs';
 ---
-<Base titulo="Cómo se instala sôma en Android" descripcion="Descarga el APK de sôma, permite la instalación en Android y agrega tu clave de IA.">
+<Base titulo="Cómo se instala sôma en Android" descripcion="Descarga el APK de sôma, permite la instalación en Android y activa la IA gratis.">
   <main id="contenido" class="guia">
     <div class="cabeza">
       <h1>Cuatro pasos y a comer.</h1>
@@ -27,9 +27,10 @@ import { RELEASES } from '../release.mjs';
         </div>
       </li>
       <li id="clave">
-        <h2>Agrega tu clave de IA</h2>
+        <h2>Activa la IA gratis</h2>
         <div>
-          <p>Es lo que permite reconocer las fotos. En sôma, abre Ajustes, elige el proveedor y pega la clave. Se guarda solo en tu teléfono.</p>
+          <p>Es lo que permite reconocer las fotos. Abre sôma, toca «Activar IA gratis» y entra con tu cuenta de Google. Es para mayores de 18 años y tiene un límite de análisis por día. Usa el plan gratis de Gemini, así que Google puede leer y usar lo que envías. <a href="/privacidad#ia-gratis">Más detalles</a></p>
+          <p>¿Prefieres tu propia clave? Abre Ajustes, elige el proveedor y pégala. Se guarda solo en tu teléfono.</p>
           <ul class="proveedores" role="list">
             <li><a href="https://aistudio.google.com/apikey">Gemini</a><span>Puedes empezar gratis en Google AI Studio</span></li>
             <li><a href="https://platform.openai.com/api-keys">OpenAI</a><span>Pagas a OpenAI por lo que uses</span></li>

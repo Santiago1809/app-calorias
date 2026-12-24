@@ -98,6 +98,7 @@ use logic::{
     backup_photo_note, backup_period_label, backup_preview_meta, export_password_values,
     export_result_message, import_preview_line, import_result_summary, safety_location,
     cloud_check_answers_payload, cloud_check_answers_valid, cloud_consent_error,
+    free_ai_consent_error,
     cloud_data_dialog_suffix, cloud_data_intro, cloud_finish_stack, cloud_is_linked,
     cloud_last_sync_label, cloud_leave_flow_stack, cloud_phrase_count_label,
     cloud_phrase_payload, cloud_phrase_ready, cloud_refresh_allowed, cloud_settings_subtitle,
@@ -159,6 +160,7 @@ enum Screen {
     NubeComprobar,
     NubeEscribir,
     NubeActiva,
+    IaGratis,
 }
 
 impl Screen {
@@ -190,6 +192,7 @@ impl Screen {
             Screen::NubeFrase => "Tu frase",
             Screen::NubeComprobar => "Comprueba tu frase",
             Screen::NubeEscribir => "Escribe tu frase",
+            Screen::IaGratis => "IA gratis de sôma",
         }
     }
 
@@ -225,6 +228,7 @@ impl Screen {
             Screen::NubeComprobar => "nube_comprobar",
             Screen::NubeEscribir => "nube_escribir",
             Screen::NubeActiva => "nube_activa",
+            Screen::IaGratis => "ia-gratis",
         }
     }
 
@@ -275,6 +279,7 @@ impl Screen {
             "nube_comprobar" => Screen::NubeComprobar,
             "nube_escribir" => Screen::NubeEscribir,
             "nube_activa" => Screen::NubeActiva,
+            "ia-gratis" | "ia_gratis" => Screen::IaGratis,
             _ => return None,
         })
     }
@@ -721,6 +726,27 @@ impl CloudUi {
 }
 
 #[derive(Clone, Copy)]
+struct FreeAiUi {
+    available: RwSignal<bool>,
+    active: RwSignal<bool>,
+    busy: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+    seq: RwSignal<u64>,
+}
+
+impl FreeAiUi {
+    fn new() -> Self {
+        Self {
+            available: RwSignal::new(false),
+            active: RwSignal::new(false),
+            busy: RwSignal::new(false),
+            error: RwSignal::new(None),
+            seq: RwSignal::new(0),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Ctx {
     screen: RwSignal<Screen>,
     nav_stack: RwSignal<NavStack<Screen>>,
@@ -731,6 +757,7 @@ struct Ctx {
     nav_resetting: RwSignal<bool>,
     nav_settle_replace: RwSignal<Option<NavStack<Screen>>>,
     cloud: CloudUi,
+    free_ai: FreeAiUi,
     confirm_copy: RwSignal<Option<ConfirmDialogCopy>>,
     confirm_meta: RwSignal<Option<ConfirmMeta>>,
     confirm_guard: RwSignal<bool>,
@@ -1198,6 +1225,7 @@ enum ConfirmAction {
     RemoveDraftItem(usize),
     CloudSignOut,
     CloudDeleteAccount,
+    FreeAiDeactivate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1738,7 +1766,8 @@ fn apply_leave_confirmation(ctx: Ctx, reason: ConfirmReason) {
         }
         ConfirmReason::CloudSignOut
         | ConfirmReason::CloudDeleteAccount
-        | ConfirmReason::CloudLostPhrase => {}
+        | ConfirmReason::CloudLostPhrase
+        | ConfirmReason::FreeAiDeactivate => {}
         ConfirmReason::DeleteMeal
         | ConfirmReason::DeleteSavedProduct
         | ConfirmReason::RemoveDraftItem => {}
@@ -1777,6 +1806,7 @@ fn confirm_danger(ctx: Ctx) {
         ConfirmAction::RemoveDraftItem(index) => remove_draft_item_at(ctx, index),
         ConfirmAction::CloudSignOut => cloud_sign_out_confirmed(ctx),
         ConfirmAction::CloudDeleteAccount => cloud_delete_account_confirmed(ctx),
+        ConfirmAction::FreeAiDeactivate => free_ai_deactivate_confirmed(ctx),
     }
 }
 
@@ -2070,6 +2100,7 @@ fn open_text_screen(ctx: Ctx) {
 }
 
 fn open_settings(ctx: Ctx) {
+    refresh_free_ai_status(ctx);
     spawn_local(async move {
         let date = bridge::today_local_ymd();
         if let Ok(overview) = bridge::load_plan_overview(&date).await {
@@ -2856,13 +2887,17 @@ fn save_settings_form(ctx: Ctx) {
         ctx.form.update(|f| f.model_error = Some("No pude leer los ajustes guardados.".into()));
         return;
     };
-    let model = validate_model(&current.model);
-    let Ok(model) = model else {
-        ctx.form.update(|f| f.model_error = Some("Elige un modelo.".into()));
-        return;
-    };
     let provider = current.provider.clone();
-    let api_key = current.api_key.trim().to_string();
+    let (model, api_key) = if provider == "soma" {
+        (String::new(), String::new())
+    } else {
+        let model = validate_model(&current.model);
+        let Ok(model) = model else {
+            ctx.form.update(|f| f.model_error = Some("Elige un modelo.".into()));
+            return;
+        };
+        (model, current.api_key.trim().to_string())
+    };
     let adaptive = form.adaptive;
     let web_research = form.web_research;
     ctx.saving.set(true);
@@ -3112,49 +3147,106 @@ fn today_body(
     let goal = fmt_number(t.goal_kcal);
     let consumed = fmt_number(t.consumed.kcal);
     let remaining = fmt_number(t.remaining_kcal);
+    let no_plan_over = t.remaining_kcal < 0.0;
+    let no_plan_label = if no_plan_over {
+        "Pasaste tu meta por"
+    } else {
+        "Te quedan hoy"
+    };
+    let no_plan_figure = if no_plan_over {
+        fmt_number(t.remaining_kcal.abs())
+    } else {
+        remaining.clone()
+    };
+    let no_plan_aria = if no_plan_over {
+        format!("Pasaste tu meta por {}", spoken_kcal(t.remaining_kcal.abs()))
+    } else {
+        format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))
+    };
 
     match variant {
-        TodayVariant::PrimeraVez => view! {
-            <section class="balance" aria-label="Balance del día">
-                <div class="label">"Te quedan hoy"</div>
-                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.goal_kcal))><span aria-hidden="true">{goal.clone()}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
-                <p class="of">{format!("Meta provisional: {goal} kcal")}</p>
-            </section>
-            <div class="notice" role="status">
-                <svg aria-hidden="true" focusable="false"><use href="#i-key"></use></svg>
-                <div>
-                    <h2>"Falta tu clave de Gemini"</h2>
-                    <p>"sôma usa tu propia clave para reconocer la comida. Pégala en Ajustes; solo se guarda en este teléfono."</p>
-                </div>
-            </div>
-            <nav class="dock">
-                <button type="button" class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Ir a Ajustes"</button>
-            </nav>
+        TodayVariant::PrimeraVez => {
+            let notice = if t.free_ai_available {
+                view! {
+                    <div class="notice" role="status">
+                        <svg aria-hidden="true" focusable="false"><use href="#i-key"></use></svg>
+                        <div>
+                            <h2>"Activa la IA gratis"</h2>
+                            <p>"Toma una foto y sôma calcula las calorías. Solo necesitas tu cuenta de Google."</p>
+                        </div>
+                    </div>
+                    <nav class="dock">
+                        <button type="button" class="btn btn-secondary" on:click=move |_| open_settings(ctx)>"Usar mi propia clave"</button>
+                        <button type="button" class="btn btn-primary" on:click=move |_| open_ia_gratis(ctx)>"Activar IA gratis"</button>
+                    </nav>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <div class="notice" role="status">
+                        <svg aria-hidden="true" focusable="false"><use href="#i-key"></use></svg>
+                        <div>
+                            <h2>"Falta tu clave de Gemini"</h2>
+                            <p>"sôma usa tu propia clave para reconocer la comida. Pégala en Ajustes; solo se guarda en este teléfono."</p>
+                        </div>
+                    </div>
+                    <nav class="dock">
+                        <button type="button" class="btn btn-primary" on:click=move |_| open_settings(ctx)>"Ir a Ajustes"</button>
+                    </nav>
+                }
+                .into_any()
+            };
+            view! {
+                <section class="balance" class:over=no_plan_over aria-label="Balance del día">
+                    <div class="label">{no_plan_label}</div>
+                    <div class="figure" role="img" aria-label=no_plan_aria><span aria-hidden="true">{no_plan_figure}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
+                    <p class="of">{if t.meals.is_empty() && !t.has_plan { format!("Meta provisional: {goal} kcal") } else { format!("Llevas {consumed} de {goal} kcal") }}</p>
+                </section>
+                {(!t.meals.is_empty()).then(|| view! {
+                    <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
+                    {ledger_view(ctx, &t)}
+                })}
+                {notice}
+            }
+            .into_any()
         }
-        .into_any(),
-        TodayVariant::SinPlan => view! {
-            <section class="balance" aria-label="Balance del día">
-                <div class="label">"Te quedan hoy"</div>
-                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{goal.clone()}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
-                <p class="of">{format!("Llevas {consumed} de {goal} kcal")}</p>
-                <p class="macros">
-                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
-                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
-                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
-                </p>
-            </section>
-            {update_slot(ctx)}
-            <div class="notice" role="status">
-                <svg aria-hidden="true" focusable="false"><use href="#i-target"></use></svg>
-                <div>
-                    <h2>"Crea tu plan personalizado"</h2>
-                    <p>{format!("sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de {goal} kcal.")}</p>
-                    <button type="button" class="btn btn-secondary" on:click=move |_| open_plan(ctx)>"Crear mi plan"</button>
+        TodayVariant::SinPlan => {
+            let meals = if t.meals.is_empty() {
+                None
+            } else {
+                Some(view! {
+                    <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
+                    {ledger_view(ctx, &t)}
+                    {(!no_plan_over).then(|| view! {
+                        <p class="ledger-foot">{next_meal_foot(t.remaining_kcal)}</p>
+                    })}
+                })
+            };
+            view! {
+                <section class="balance" class:over=no_plan_over aria-label="Balance del día">
+                    <div class="label">{no_plan_label}</div>
+                    <div class="figure" role="img" aria-label=no_plan_aria><span aria-hidden="true">{no_plan_figure}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
+                    <p class="of">"Llevas " <b>{consumed}</b> " de " {goal.clone()} " kcal"</p>
+                    <p class="macros">
+                        <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
+                        <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
+                        <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
+                    </p>
+                </section>
+                {update_slot(ctx)}
+                {meals}
+                <div class="notice" role="status">
+                    <svg aria-hidden="true" focusable="false"><use href="#i-target"></use></svg>
+                    <div>
+                        <h2>"Crea tu plan personalizado"</h2>
+                        <p>{format!("sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de {goal} kcal.")}</p>
+                        <button type="button" class="btn btn-secondary" on:click=move |_| open_plan(ctx)>"Crear mi plan"</button>
+                    </div>
                 </div>
-            </div>
-            {capture_dock(ctx, cam_click, gal_click)}
+                {capture_dock(ctx, cam_click, gal_click)}
+            }
+            .into_any()
         }
-        .into_any(),
         TodayVariant::Vacio => view! {
             <section class="balance" aria-label="Balance del día">
                 <div class="label">"Te quedan hoy"</div>
@@ -5764,15 +5856,6 @@ fn VoiceView(ctx: Ctx) -> impl IntoView {
 #[component]
 fn SettingsView(ctx: Ctx) -> impl IntoView {
     let back = move |_| request_back(ctx);
-    let key_input = move |ev: web_sys::Event| {
-        let text = event_value(&ev);
-        ctx.form.update(|f| {
-            let idx = current_provider_index(f);
-            if let Some(entry) = f.providers.get_mut(idx) {
-                entry.api_key = text;
-            }
-        });
-    };
     let provider_change = move |ev: web_sys::Event| {
         let value = event_select_value(&ev);
         ctx.form.update(|f| {
@@ -5783,86 +5866,12 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
         ctx.settings_models_msg.set(None);
         ctx.settings_models_error.set(None);
     };
-    let model_change = move |ev: web_sys::Event| {
-        let value = event_select_value(&ev);
-        ctx.form.update(|f| {
-            let idx = current_provider_index(f);
-            if let Some(entry) = f.providers.get_mut(idx) {
-                entry.model = value;
-            }
-            f.model_error = None;
-        });
-    };
-    let toggle_reveal = move |_| {
-        ctx.form.update(|f| f.reveal = !f.reveal);
-    };
-    let current_label = move || {
+    let is_soma = move || {
         ctx.form.with(|f| {
             let idx = current_provider_index(f);
             f.providers
                 .get(idx)
-                .map(|entry| entry.label.clone())
-                .unwrap_or_else(|| "Gemini".into())
-        })
-    };
-    let key_placeholder = move || {
-        ctx.form.with(|f| {
-            let idx = current_provider_index(f);
-            match f.providers.get(idx) {
-                Some(entry) if entry.has_api_key && entry.api_key.is_empty() => "Clave guardada",
-                _ => "",
-            }
-        })
-    };
-    let key_saved_visible = move || {
-        ctx.form.with(|f| {
-            let idx = current_provider_index(f);
-            f.providers
-                .get(idx)
-                .is_some_and(|entry| entry.has_api_key && entry.api_key.is_empty())
-        })
-    };
-    let key_help = move || {
-        let name = current_label();
-        let base = match name.as_str() {
-            "OpenAI" => "Créala en platform.openai.com. Se guarda solo en este teléfono.",
-            "Anthropic" => "Créala en console.anthropic.com. Se guarda solo en este teléfono.",
-            _ => "Créala en aistudio.google.com. Se guarda solo en este teléfono.",
-        };
-        if key_saved_visible() {
-            format!("Clave guardada en este teléfono. Déjala vacía para conservarla. {base}")
-        } else {
-            base.to_string()
-        }
-    };
-    let model_help = move || {
-        ctx.form.with(|f| {
-            if let Some(error) = f.model_error.clone() {
-                return error;
-            }
-            let idx = current_provider_index(f);
-            f.providers
-                .get(idx)
-                .and_then(|entry| entry.model_notice.clone())
-                .unwrap_or_else(|| {
-                    "Lista curada para este proveedor. Usa «Actualizar lista» para consultar los modelos disponibles."
-                        .into()
-                })
-        })
-    };
-    let web_research_note = move || {
-        ctx.form.with(|f| {
-            let idx = current_provider_index(f);
-            f.providers
-                .get(idx)
-                .is_some_and(|entry| !entry.web_research_supported)
-        })
-        .then_some("La búsqueda en la web solo está disponible con Gemini; con este proveedor los alimentos quedan como «Estimado».")
-    };
-    let has_saved_key = move || {
-        ctx.form.with(|f| {
-            let idx = current_provider_index(f);
-            f.providers.get(idx).is_some_and(|entry| entry.has_api_key)
+                .is_some_and(|entry| entry.provider == "soma")
         })
     };
     let on_key_safe = Callback::new(move |_| {
@@ -5930,132 +5939,41 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
                     </div>
                     <p class="help" id="provider-help">"Elige el servicio de IA. Cada proveedor guarda su propia clave en este teléfono."</p>
                 </div>
-                <div class="field">
-                    <label for="key">{move || format!("Clave de {}", current_label())}</label>
-                    <div class="input">
-                        <input
-                            id="key"
-                            type=move || if ctx.form.with(|f| f.reveal) { "text" } else { "password" }
-                            aria-describedby="key-help"
-                            placeholder=key_placeholder
-                            prop:value=move || {
-                                ctx.form.with(|f| {
-                                    let idx = current_provider_index(f);
-                                    f.providers
-                                        .get(idx)
-                                        .map(|entry| entry.api_key.clone())
-                                        .unwrap_or_default()
-                                })
+                {move || (!is_soma()).then(|| view! { <ProviderFields ctx=ctx /> })}
+                {move || is_soma().then(|| view! {
+                    <div class="field" aria-label="IA gratis de sôma">
+                        <span class="field-label">"IA gratis de sôma"</span>
+                        {if ctx.free_ai.active.get() {
+                            view! {
+                                <p class="help">"Activa en este teléfono"</p>
+                                <button
+                                    type="button"
+                                    class="btn btn-secondary"
+                                    class:loading=move || ctx.free_ai.busy.get()
+                                    disabled=move || ctx.free_ai.busy.get()
+                                    on:click=move |_| request_free_ai_deactivate(ctx)
+                                >
+                                    {move || if ctx.free_ai.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                                    {move || if ctx.free_ai.busy.get() { "Desactivando…" } else { "Desactivar" }}
+                                </button>
                             }
-                            autocomplete="off"
-                            autocapitalize="off"
-                            spellcheck="false"
-                            on:input=key_input
-                        />
-                        <button
-                            type="button"
-                            aria-label=move || if ctx.form.with(|f| f.reveal) { "Ocultar clave" } else { "Mostrar clave" }
-                            aria-controls="key"
-                            on:click=toggle_reveal
-                        >
-                            {move || ctx.form.with(|f| if f.reveal { "Ocultar" } else { "Mostrar" })}
-                        </button>
+                            .into_any()
+                        } else {
+                            view! {
+                                <p class="help">"La IA gratis no está activada en este teléfono."</p>
+                                <button
+                                    type="button"
+                                    class="btn btn-primary"
+                                    on:click=move |_| open_ia_gratis(ctx)
+                                >"Activar IA gratis"</button>
+                            }
+                            .into_any()
+                        }}
+                        {move || ctx.free_ai.error.get().map(|message| view! {
+                            <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                        })}
                     </div>
-                    {move || key_saved_visible().then(|| view! {
-                        <p class="help" id="key-saved" role="status">"Clave guardada en este teléfono."</p>
-                    })}
-                    {move || has_saved_key().then(|| view! {
-                        <button
-                            type="button"
-                            class="btn btn-secondary"
-                            on:click=move |_| request_delete_key_confirm(ctx)
-                        >
-                            "Quitar clave"
-                        </button>
-                    })}
-                    {move || ctx.settings_key_error.get().map(|message| view! {
-                        <p class="help" role="alert" style="color:var(--danger)">{message}</p>
-                    })}
-                    <p class="help" id="key-help">{key_help}</p>
-                </div>
-                <div class="field" class:invalid=move || ctx.form.with(|f| f.model_error.is_some())>
-                    <label for="model">"Modelo"</label>
-                    <div class="input">
-                        <select
-                            id="model"
-                            aria-describedby="model-help"
-                            aria-invalid=move || if ctx.form.with(|f| f.model_error.is_some()) { "true" } else { "false" }
-                            on:change=model_change
-                        >
-                            {move || {
-                                let form = ctx.form.get();
-                                let idx = current_provider_index(&form);
-                                let Some(entry) = form.providers.get(idx).cloned() else {
-                                    return Vec::new().collect_view();
-                                };
-                                let mut options: Vec<ModelOptionDto> = entry.models.clone();
-                                if !entry.model.is_empty()
-                                    && !options.iter().any(|option| option.id == entry.model)
-                                {
-                                    options.push(ModelOptionDto {
-                                        id: entry.model.clone(),
-                                        label: entry.model.clone(),
-                                    });
-                                }
-                                let current = entry.model.clone();
-                                options
-                                    .into_iter()
-                                    .map(|option| {
-                                        let selected = option.id == current;
-                                        view! {
-                                            <option value=option.id.clone() selected=selected>
-                                                {option.label}
-                                            </option>
-                                        }
-                                    })
-                                    .collect_view()
-                            }}
-                        </select>
-                    </div>
-                    <button
-                        type="button"
-                        class="btn btn-secondary"
-                        class:loading=move || ctx.settings_models_busy.get()
-                        disabled=move || ctx.settings_models_busy.get()
-                        on:click=move |_| refresh_ai_models_for_settings(ctx)
-                    >
-                        {move || if ctx.settings_models_busy.get() { "Actualizando…" } else { "Actualizar lista" }}
-                    </button>
-                    {move || ctx.settings_models_msg.get().map(|message| view! {
-                        <p class="help" role="status">{message}</p>
-                    })}
-                    {move || ctx.settings_models_error.get().map(|message| view! {
-                        <p class="help" role="alert" style="color:var(--danger)">{message}</p>
-                    })}
-                    <p class="help" id="model-help" role=move || if ctx.form.with(|f| f.model_error.is_some()) { "alert" } else { "" }>{model_help}</p>
-                </div>
-                <div class="field">
-                    <span class="field-label">"Investigar en la web"</span>
-                    <div class="toggle-row">
-                        <div>
-                            <h2 id="web-research-sw-l">"Investigar en la web"</h2>
-                            <p id="web-research-sw-d">"Busca calorías y macros en internet para cada alimento. Apágalo para usar solo la estimación del modelo."</p>
-                            {move || web_research_note().map(|note| view! {
-                                <p class="help" id="web-research-note">{note}</p>
-                            })}
-                        </div>
-                        <button
-                            type="button"
-                            class="switch"
-                            class:on=move || ctx.form.with(|f| f.web_research)
-                            role="switch"
-                            aria-checked=move || if ctx.form.with(|f| f.web_research) { "true" } else { "false" }
-                            aria-labelledby="web-research-sw-l"
-                            aria-describedby="web-research-sw-d"
-                            on:click=move |_| ctx.form.update(|f| f.web_research = !f.web_research)
-                        ><span></span></button>
-                    </div>
-                </div>
+                })}
                 <div class="field">
                     <span class="field-label">"Ajuste adaptativo"</span>
                     <div class="toggle-row">
@@ -6177,6 +6095,229 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
             </nav>
             <ConfirmDialog request=ctx.settings_key_confirm on_safe=on_key_safe on_danger=on_key_danger />
         </main>
+    }
+}
+
+#[component]
+fn ProviderFields(ctx: Ctx) -> impl IntoView {
+    let key_input = move |ev: web_sys::Event| {
+        let text = event_value(&ev);
+        ctx.form.update(|f| {
+            let idx = current_provider_index(f);
+            if let Some(entry) = f.providers.get_mut(idx) {
+                entry.api_key = text;
+            }
+        });
+    };
+    let model_change = move |ev: web_sys::Event| {
+        let value = event_select_value(&ev);
+        ctx.form.update(|f| {
+            let idx = current_provider_index(f);
+            if let Some(entry) = f.providers.get_mut(idx) {
+                entry.model = value;
+            }
+            f.model_error = None;
+        });
+    };
+    let toggle_reveal = move |_| {
+        ctx.form.update(|f| f.reveal = !f.reveal);
+    };
+    let current_label = move || {
+        ctx.form.with(|f| {
+            let idx = current_provider_index(f);
+            f.providers
+                .get(idx)
+                .map(|entry| entry.label.clone())
+                .unwrap_or_else(|| "Gemini".into())
+        })
+    };
+    let key_placeholder = move || {
+        ctx.form.with(|f| {
+            let idx = current_provider_index(f);
+            match f.providers.get(idx) {
+                Some(entry) if entry.has_api_key && entry.api_key.is_empty() => "Clave guardada",
+                _ => "",
+            }
+        })
+    };
+    let key_saved_visible = move || {
+        ctx.form.with(|f| {
+            let idx = current_provider_index(f);
+            f.providers
+                .get(idx)
+                .is_some_and(|entry| entry.has_api_key && entry.api_key.is_empty())
+        })
+    };
+    let key_help = move || {
+        let name = current_label();
+        let base = match name.as_str() {
+            "OpenAI" => "Créala en platform.openai.com. Se guarda solo en este teléfono.",
+            "Anthropic" => "Créala en console.anthropic.com. Se guarda solo en este teléfono.",
+            _ => "Créala en aistudio.google.com. Se guarda solo en este teléfono.",
+        };
+        if key_saved_visible() {
+            format!("Clave guardada en este teléfono. Déjala vacía para conservarla. {base}")
+        } else {
+            base.to_string()
+        }
+    };
+    let model_help = move || {
+        ctx.form.with(|f| {
+            if let Some(error) = f.model_error.clone() {
+                return error;
+            }
+            let idx = current_provider_index(f);
+            f.providers
+                .get(idx)
+                .and_then(|entry| entry.model_notice.clone())
+                .unwrap_or_else(|| {
+                    "Lista curada para este proveedor. Usa «Actualizar lista» para consultar los modelos disponibles."
+                        .into()
+                })
+        })
+    };
+    let web_research_note = move || {
+        ctx.form.with(|f| {
+            let idx = current_provider_index(f);
+            f.providers
+                .get(idx)
+                .is_some_and(|entry| !entry.web_research_supported)
+        })
+        .then_some("La búsqueda en la web solo está disponible con Gemini; con este proveedor los alimentos quedan como «Estimado».")
+    };
+    let has_saved_key = move || {
+        ctx.form.with(|f| {
+            let idx = current_provider_index(f);
+            f.providers.get(idx).is_some_and(|entry| entry.has_api_key)
+        })
+    };
+    view! {
+        <div class="field">
+            <label for="key">{move || format!("Clave de {}", current_label())}</label>
+            <div class="input">
+                <input
+                    id="key"
+                    type=move || if ctx.form.with(|f| f.reveal) { "text" } else { "password" }
+                    aria-describedby="key-help"
+                    placeholder=key_placeholder
+                    prop:value=move || {
+                        ctx.form.with(|f| {
+                            let idx = current_provider_index(f);
+                            f.providers
+                                .get(idx)
+                                .map(|entry| entry.api_key.clone())
+                                .unwrap_or_default()
+                        })
+                    }
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    on:input=key_input
+                />
+                <button
+                    type="button"
+                    aria-label=move || if ctx.form.with(|f| f.reveal) { "Ocultar clave" } else { "Mostrar clave" }
+                    aria-controls="key"
+                    on:click=toggle_reveal
+                >
+                    {move || ctx.form.with(|f| if f.reveal { "Ocultar" } else { "Mostrar" })}
+                </button>
+            </div>
+            {move || key_saved_visible().then(|| view! {
+                <p class="help" id="key-saved" role="status">"Clave guardada en este teléfono."</p>
+            })}
+            {move || has_saved_key().then(|| view! {
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    on:click=move |_| request_delete_key_confirm(ctx)
+                >
+                    "Quitar clave"
+                </button>
+            })}
+            {move || ctx.settings_key_error.get().map(|message| view! {
+                <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+            })}
+            <p class="help" id="key-help">{key_help}</p>
+        </div>
+        <div class="field" class:invalid=move || ctx.form.with(|f| f.model_error.is_some())>
+            <label for="model">"Modelo"</label>
+            <div class="input">
+                <select
+                    id="model"
+                    aria-describedby="model-help"
+                    aria-invalid=move || if ctx.form.with(|f| f.model_error.is_some()) { "true" } else { "false" }
+                    on:change=model_change
+                >
+                    {move || {
+                        let form = ctx.form.get();
+                        let idx = current_provider_index(&form);
+                        let Some(entry) = form.providers.get(idx).cloned() else {
+                            return Vec::new().collect_view();
+                        };
+                        let mut options: Vec<ModelOptionDto> = entry.models.clone();
+                        if !entry.model.is_empty()
+                            && !options.iter().any(|option| option.id == entry.model)
+                        {
+                            options.push(ModelOptionDto {
+                                id: entry.model.clone(),
+                                label: entry.model.clone(),
+                            });
+                        }
+                        let current = entry.model.clone();
+                        options
+                            .into_iter()
+                            .map(|option| {
+                                let selected = option.id == current;
+                                view! {
+                                    <option value=option.id.clone() selected=selected>
+                                        {option.label}
+                                    </option>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </select>
+            </div>
+            <button
+                type="button"
+                class="btn btn-secondary"
+                class:loading=move || ctx.settings_models_busy.get()
+                disabled=move || ctx.settings_models_busy.get()
+                on:click=move |_| refresh_ai_models_for_settings(ctx)
+            >
+                {move || if ctx.settings_models_busy.get() { "Actualizando…" } else { "Actualizar lista" }}
+            </button>
+            {move || ctx.settings_models_msg.get().map(|message| view! {
+                <p class="help" role="status">{message}</p>
+            })}
+            {move || ctx.settings_models_error.get().map(|message| view! {
+                <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+            })}
+            <p class="help" id="model-help" role=move || if ctx.form.with(|f| f.model_error.is_some()) { "alert" } else { "" }>{model_help}</p>
+        </div>
+        <div class="field">
+            <span class="field-label">"Investigar en la web"</span>
+            <div class="toggle-row">
+                <div>
+                    <h2 id="web-research-sw-l">"Investigar en la web"</h2>
+                    <p id="web-research-sw-d">"Busca calorías y macros en internet para cada alimento. Apágalo para usar solo la estimación del modelo."</p>
+                    {move || web_research_note().map(|note| view! {
+                        <p class="help" id="web-research-note">{note}</p>
+                    })}
+                </div>
+                <button
+                    type="button"
+                    class="switch"
+                    class:on=move || ctx.form.with(|f| f.web_research)
+                    role="switch"
+                    aria-checked=move || if ctx.form.with(|f| f.web_research) { "true" } else { "false" }
+                    aria-labelledby="web-research-sw-l"
+                    aria-describedby="web-research-sw-d"
+                    on:click=move |_| ctx.form.update(|f| f.web_research = !f.web_research)
+                ><span></span></button>
+            </div>
+        </div>
     }
 }
 
@@ -10624,6 +10765,7 @@ fn App() -> impl IntoView {
         nav_resetting: RwSignal::new(false),
         nav_settle_replace: RwSignal::new(None),
         cloud: CloudUi::new(),
+        free_ai: FreeAiUi::new(),
         confirm_copy: RwSignal::new(None),
         confirm_meta: RwSignal::new(None),
         confirm_guard: RwSignal::new(false),
@@ -10928,6 +11070,10 @@ fn App() -> impl IntoView {
         if let Ok(overview) = bridge::load_plan_overview(&date).await {
             ctx.overview.set(overview);
         }
+        if let Ok(status) = bridge::free_ai_status().await {
+            ctx.free_ai.available.set(status.available);
+            ctx.free_ai.active.set(status.active);
+        }
         fetch_routine_state(ctx).await;
         ctx.loaded.set(true);
         if let Ok(mut models) = bridge::stt_models_list().await {
@@ -10988,6 +11134,7 @@ fn App() -> impl IntoView {
                 Screen::NubeComprobar => view! { <CloudCheckView ctx=ctx /> }.into_any(),
                 Screen::NubeEscribir => view! { <CloudWriteView ctx=ctx /> }.into_any(),
                 Screen::NubeActiva => view! { <CloudActiveView ctx=ctx /> }.into_any(),
+                Screen::IaGratis => view! { <IaGratisView ctx=ctx /> }.into_any(),
             }
         }}
         <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
@@ -11066,6 +11213,68 @@ fn refresh_cloud_status(ctx: Ctx) {
             cloud.status.set(Some(status));
         }
     });
+}
+
+fn refresh_free_ai_status(ctx: Ctx) {
+    let free = ctx.free_ai;
+    let seq = free.seq.get_untracked().wrapping_add(1);
+    free.seq.set(seq);
+    spawn_local(async move {
+        if let Ok(status) = bridge::free_ai_status().await
+            && free.seq.get_untracked() == seq
+        {
+            free.available.set(status.available);
+            free.active.set(status.active);
+        }
+    });
+}
+
+fn open_ia_gratis(ctx: Ctx) {
+    ctx.free_ai.error.set(None);
+    ctx.free_ai.busy.set(false);
+    nav(ctx, NavOp::Push(Screen::IaGratis));
+}
+
+fn request_free_ai_deactivate(ctx: Ctx) {
+    open_confirm(
+        ctx,
+        ConfirmReason::FreeAiDeactivate,
+        ConfirmAction::FreeAiDeactivate,
+    );
+}
+
+fn free_ai_deactivate_confirmed(ctx: Ctx) {
+    let free = ctx.free_ai;
+    if free.busy.get_untracked() {
+        return;
+    }
+    free.error.set(None);
+    free.busy.set(true);
+    let seq = free.seq.get_untracked().wrapping_add(1);
+    free.seq.set(seq);
+    spawn_local(async move {
+        let result = bridge::free_ai_deactivate().await;
+        if free.seq.get_untracked() != seq {
+            return;
+        }
+        free.busy.set(false);
+        match result {
+            Ok(status) => {
+                free.available.set(status.available);
+                free.active.set(status.active);
+                free.error.set(None);
+                refresh_today(ctx);
+            }
+            Err(message) => free.error.set(Some(message)),
+        }
+    });
+}
+
+async fn reload_settings_form(ctx: Ctx) {
+    if let Ok(dto) = bridge::load_settings().await {
+        ctx.form.set(settings_form_from_dto(dto));
+        ctx.form_initial.set(ctx.form.get_untracked());
+    }
 }
 
 fn replace_stack_landing(ctx: Ctx, new_stack: NavStack<Screen>, current_depth: usize) {
@@ -12404,6 +12613,147 @@ fn CloudActiveView(ctx: Ctx) -> impl IntoView {
     }
 }
 
+#[component]
+fn IaGratisView(ctx: Ctx) -> impl IntoView {
+    let adult = RwSignal::new(false);
+    let health = RwSignal::new(false);
+    let back = move |_| request_back(ctx);
+    let skip = move |_| {
+        ctx.free_ai.error.set(None);
+        request_back(ctx);
+    };
+    let read_policy = move |_| {
+        ctx.free_ai.error.set(None);
+        spawn_local(async move {
+            match bridge::open_privacy_policy().await {
+                Ok(()) => ctx.free_ai.error.set(None),
+                Err(message) => ctx.free_ai.error.set(Some(message)),
+            }
+        });
+    };
+    let submit = move |_| {
+        let free = ctx.free_ai;
+        if free.busy.get_untracked() {
+            return;
+        }
+        let adult_checked = adult.get_untracked();
+        let health_checked = health.get_untracked();
+        if let Some(message) = free_ai_consent_error(adult_checked, health_checked) {
+            free.error.set(Some(message.to_string()));
+            return;
+        }
+        free.error.set(None);
+        free.busy.set(true);
+        let seq = free.seq.get_untracked().wrapping_add(1);
+        free.seq.set(seq);
+        let origin = ctx.screen.get_untracked();
+        spawn_local(async move {
+            let result = bridge::free_ai_activate(adult_checked, health_checked).await;
+            if free.seq.get_untracked() != seq {
+                return;
+            }
+            if ctx.screen.get_untracked() != origin {
+                free.busy.set(false);
+                refresh_free_ai_status(ctx);
+                return;
+            }
+            match result {
+                Ok(status) => {
+                    free.available.set(status.available);
+                    free.active.set(status.active);
+                    free.busy.set(false);
+                    free.error.set(None);
+                    let date = bridge::today_local_ymd();
+                    if let Ok(today) = bridge::load_today(&date).await {
+                        ctx.today.set(today);
+                    }
+                    if let Ok(overview) = bridge::load_plan_overview(&date).await {
+                        ctx.overview.set(overview);
+                    }
+                    reload_settings_form(ctx).await;
+                    request_back(ctx);
+                }
+                Err(message) => {
+                    free.busy.set(false);
+                    free.error.set(Some(message));
+                }
+            }
+        });
+    };
+    view! {
+        <main class="screen">
+            <header class="topbar sub">
+                <button type="button" class="icon-btn" aria-label="Volver" on:click=back>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
+                <h1 class="title" tabindex="-1">"IA gratis de sôma"</h1>
+            </header>
+            <p class="help data-intro">"Toma una foto o escribe lo que comiste y la IA calcula las calorías. Es gratis y no tienes que configurar nada."</p>
+            <h2 class="subhead">"Qué se envía"</h2>
+            <ul class="facts">
+                <li>"Las fotos y los textos que pides analizar. Si generas una rutina, también tu rango de edad, nivel de actividad, meta y preferencias."</li>
+                <li>"Pasan por nuestro servidor y van a Gemini, de Google. Pueden procesarse en Estados Unidos u otros países."</li>
+                <li>"Usamos el plan gratis de Gemini: Google puede guardar, leer y usar lo que envías para mejorar sus productos, también con revisores humanos. Nosotros no lo guardamos."</li>
+                <li>"No envíes fotos con personas, documentos ni nada que no quieras compartir."</li>
+            </ul>
+            <h2 class="subhead">"Qué guardamos"</h2>
+            <ul class="facts">
+                <li>"Tu correo de Google, este permiso y cuántos análisis haces al día. Google puede incluir tu nombre y tu foto de perfil."</li>
+                <li>"Hay un límite de análisis por día. Puedes desactivarla y borrar esto en Ajustes."</li>
+            </ul>
+            <h2 class="subhead">"Quién responde y tus derechos"</h2>
+            <ul class="facts">
+                <li>"Santiago Aristizabal Henao, Calle 91c #84-97, Medellín, Colombia. Correo aioniqsas@gmail.com, teléfono 301 525 3814."</li>
+                <li>"Puedes conocer, corregir y borrar tus datos, pedir prueba de este permiso, retirarlo cuando quieras y quejarte ante la Superintendencia de Industria y Comercio."</li>
+            </ul>
+            <button
+                type="button"
+                class="btn btn-secondary policy-link"
+                on:click=read_policy
+            >"Leer la política de privacidad"</button>
+            <h2 class="subhead">"Tu permiso"</h2>
+            <p class="help data-intro">"Lo que comes y tus medidas son datos sensibles: no estás obligado a autorizar su envío. También puedes usar tu propia clave de IA."</p>
+            <form class="form" on:submit=move |ev| ev.prevent_default()>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || adult.get()
+                        on:change=move |ev| adult.set(event_input(&ev).map(|i| i.checked()).unwrap_or(false))
+                    />
+                    <span>"Tengo 18 años o más."</span>
+                </label>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || health.get()
+                        on:change=move |ev| health.set(event_input(&ev).map(|i| i.checked()).unwrap_or(false))
+                    />
+                    <span>"Autorizo enviar a Google lo que pida analizar, que puede incluir datos de salud, y entiendo que Google puede leerlo y usarlo."</span>
+                </label>
+            </form>
+            {move || ctx.free_ai.error.get().map(|message| view! { <CloudError message/> })}
+            <nav class="dock">
+                <button
+                    type="button"
+                    class="btn btn-secondary"
+                    disabled=move || ctx.free_ai.busy.get()
+                    on:click=skip
+                >"Ahora no"</button>
+                <button
+                    type="button"
+                    class="btn btn-primary"
+                    class:loading=move || ctx.free_ai.busy.get()
+                    disabled=move || ctx.free_ai.busy.get()
+                    on:click=submit
+                >
+                    {move || if ctx.free_ai.busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                    {move || if ctx.free_ai.busy.get() { "Activando…" } else { "Activar con Google" }}
+                </button>
+            </nav>
+        </main>
+    }
+}
+
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
@@ -12443,6 +12793,7 @@ mod nav_ui_tests {
             Screen::NubeComprobar,
             Screen::NubeEscribir,
             Screen::NubeActiva,
+            Screen::IaGratis,
         ]
     }
 

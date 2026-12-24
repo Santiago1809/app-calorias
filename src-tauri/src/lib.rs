@@ -1,6 +1,7 @@
 mod backend;
 mod cloud;
 mod document;
+mod free_ai;
 mod installer;
 mod models;
 mod photo;
@@ -28,7 +29,8 @@ use calorias_core::barcode_decode::{DecodeError, decode_barcode_image as decode_
 use calorias_core::domain::{FoodItem, Meal, Nutrients};
 use calorias_core::history::{HistoryRange, HistoryReport, build_history, filter_measurements_range};
 use calorias_core::plan::{Measurement, Profile, summarize_progress};
-use calorias_core::recognition::{AiProvider, LabelReading};
+use calorias_core::adapters::AiRecognizer;
+use calorias_core::recognition::{AiProvider, LabelReading, RecognizeError};
 use calorias_core::routine::{RoutinePreferences, RoutineRecord};
 use calorias_core::routine_log::ExerciseLog;
 use calorias_core::secret_scrub::delete_secret_setting;
@@ -39,19 +41,21 @@ use tauri::{Manager, State};
 use backend::{
     AnalyzeError, BarcodeLookupDto, CustomProductInput, PlanOverviewDto, RoutineLogDto, WeightSeriesDto,
     RoutineRecordDto, attach_lookup_image, product_image_data_url,
-    apply_and_save_resolution, missing_reference_names,
+    apply_and_save_resolution_mapped, missing_reference_names,
     RoutineStateDto, SaveItemInput, barcode_dto_from_custom, barcode_dto_from_outcome,
     barcode_product_to_cache, build_custom_product, build_meal_items, build_plan_overview,
-    build_routine_generation, build_routine_log_state, build_routine_record, build_routine_state,
+    build_routine_log_state, build_routine_record, build_routine_state,
+    build_routine_request,
     PROVIDER_SETTING, default_adaptive, default_web_research,
     effective_goal_kcal, is_valid_date, map_recognize_error,
-    map_routine_error, missing_provider_key_message,
+    missing_provider_key_message,
     normalize_text_description, parse_barcode_input, parse_image_data_url, parse_machine_images,
     parse_stored_goal, provider_key_setting, provider_model_setting, provider_models_setting,
     provider_models_and_source,
-    resolve_failed_barcode_lookup, resolve_saved_model, resolve_stored_barcode_lookup,
+    resolve_effective_provider, resolve_failed_barcode_lookup, resolve_saved_model,
+    resolve_stored_barcode_lookup,
     sanitize_exercise_log_kg, serialize_models, should_store_manual_goal, stored_adaptive,
-    stored_provider, stored_web_research,
+    stored_web_research,
     validate_measurement_payload, validate_photo_data_url, validate_plan_payload, validate_settings,
 };
 
@@ -61,6 +65,7 @@ struct AppState {
     data_dir: PathBuf,
     vault: Arc<dyn SecretVault>,
     cloud: cloud::CloudService,
+    free_ai: free_ai::FreeAiService,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +220,9 @@ struct TodayDto {
     has_api_key: bool,
     has_plan: bool,
     model: String,
+    provider: String,
+    free_ai_available: bool,
+    free_ai_active: bool,
     meals: Vec<MealDto>,
 }
 
@@ -336,12 +344,132 @@ fn fetch_key_analyze_error(provider: AiProvider, err: FetchKeyError) -> AnalyzeE
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Debug)]
 struct RecognizerSettings {
     provider: AiProvider,
     api_key: SecretKey,
     model: String,
     web_research: bool,
+}
+
+enum PreparedAi {
+    Owned(AiRecognizer),
+    Soma,
+}
+
+async fn prepare_ai(app: &tauri::AppHandle) -> Result<PreparedAi, AnalyzeError> {
+    let app_state = app.clone();
+    let (provider, model, web_research, key) = tokio::task::spawn_blocking(move || {
+        let state = app_state.state::<AppState>();
+        let free_ai_available = state.free_ai.available();
+        let has_owned = owned_key_present(state.vault.as_ref());
+        let (provider, model, web_research) = {
+            let log = state
+                .log
+                .lock()
+                .map_err(|_| AnalyzeError::new("api", "No pude leer los ajustes guardados."))?;
+            let raw = log
+                .get_setting(PROVIDER_SETTING)
+                .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
+            let provider =
+                resolve_effective_provider(raw.as_deref(), has_owned, free_ai_available);
+            let web_research = stored_web_research(
+                log.get_setting("web_research")
+                    .map_err(|e| AnalyzeError::new("api", e.to_string()))?
+                    .as_deref(),
+            );
+            if provider == AiProvider::Soma {
+                (provider, "soma".to_string(), false)
+            } else {
+                let saved_model = log
+                    .get_setting(provider_model_setting(provider))
+                    .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
+                let stored_models = log
+                    .get_setting(provider_models_setting(provider))
+                    .map_err(|e| AnalyzeError::new("api", e.to_string()))?;
+                let (models, refreshed) =
+                    provider_models_and_source(provider, stored_models.as_deref());
+                let (model, _) =
+                    resolve_saved_model(provider, saved_model.as_deref(), &models, refreshed);
+                (provider, model, web_research)
+            }
+        };
+        let key = if provider == AiProvider::Soma {
+            None
+        } else {
+            Some(
+                fetch_key(state.vault.as_ref(), provider_key_setting(provider))
+                    .map_err(|err| fetch_key_analyze_error(provider, err))?,
+            )
+        };
+        Ok::<_, AnalyzeError>((provider, model, web_research, key))
+    })
+    .await
+    .map_err(|err| {
+        AnalyzeError::new(
+            "api",
+            format!("No pude leer los ajustes guardados: {err}"),
+        )
+    })??;
+    match provider {
+        AiProvider::Soma => Ok(PreparedAi::Soma),
+        _ => {
+            let key = key
+                .ok_or_else(|| AnalyzeError::new("api", "No pude leer los ajustes guardados."))?;
+            Ok(PreparedAi::Owned(build_recognizer(
+                provider,
+                key.as_str().to_owned(),
+                model,
+                web_research,
+            )))
+        }
+    }
+}
+
+macro_rules! call_ai {
+    ($app:expr, |$rec:ident| $call:expr) => {{
+        let app_ref = &$app;
+        let free_ai = app_ref.state::<AppState>().free_ai.clone();
+        async {
+            match prepare_ai(app_ref).await? {
+                PreparedAi::Owned($rec) => ($call).await.map_err(map_recognize_error),
+                PreparedAi::Soma => {
+                    let ($rec, token) = free_ai
+                        .soma_recognizer()
+                        .await
+                        .map_err(|err| AnalyzeError::new("api", err.message_es()))?;
+                    let first = ($call).await;
+                    match first {
+                        Err(RecognizeError::FreeAi { code, .. }) if code == "unauthorized" => {
+                            let ($rec, _) = free_ai
+                                .refreshed_recognizer(&token)
+                                .await
+                                .map_err(|err| AnalyzeError::new("api", err.message_es()))?;
+                            match ($call).await {
+                                Err(RecognizeError::FreeAi { code, message })
+                                    if code == "unauthorized" || code == "consent_required" =>
+                                {
+                                    let _ = free_ai.clear_session().await;
+                                    Err(AnalyzeError::new("api", message))
+                                }
+                                other => other.map_err(map_recognize_error),
+                            }
+                        }
+                        Err(RecognizeError::FreeAi { code, message })
+                            if code == "consent_required" =>
+                        {
+                            let _ = free_ai.clear_session().await;
+                            Err(AnalyzeError::new("api", message))
+                        }
+                        other => other.map_err(map_recognize_error),
+                    }
+                }
+            }
+        }
+        .await
+    }};
 }
 
 struct ProviderSettingsBase {
@@ -363,6 +491,14 @@ fn provider_settings_base_from_log(
     log: &MealLog,
     provider: AiProvider,
 ) -> Result<ProviderSettingsBase, String> {
+    if provider == AiProvider::Soma {
+        return Ok(ProviderSettingsBase {
+            provider,
+            model: String::new(),
+            models: Vec::new(),
+            model_notice: None,
+        });
+    }
     let saved_model = log
         .get_setting(provider_model_setting(provider))
         .map_err(store_err)?;
@@ -384,20 +520,22 @@ fn provider_settings_base_from_log(
     })
 }
 
-fn settings_snapshot_from_log(log: &MealLog) -> Result<SettingsSnapshot, String> {
+fn settings_snapshot_from_log(
+    log: &MealLog,
+    provider: AiProvider,
+    free_ai_available: bool,
+) -> Result<SettingsSnapshot, String> {
     let goal_kcal = parse_stored_goal(
         log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
-    );
-    let provider = stored_provider(
-        log.get_setting(PROVIDER_SETTING)
-            .map_err(store_err)?
-            .as_deref(),
     );
     let adaptive =
         stored_adaptive(log.get_setting("adaptive").map_err(store_err)?.as_deref());
     let web_research =
         stored_web_research(log.get_setting("web_research").map_err(store_err)?.as_deref());
     let mut providers = Vec::new();
+    if free_ai_available {
+        providers.push(provider_settings_base_from_log(log, AiProvider::Soma)?);
+    }
     for candidate in AiProvider::ALL {
         providers.push(provider_settings_base_from_log(log, candidate)?);
     }
@@ -462,15 +600,45 @@ fn settings_dto_from_snapshot(
     })
 }
 
+/// A key that cannot be read right now still counts: its owner must not be moved to the free AI.
+fn owned_key_present(vault: &dyn SecretVault) -> bool {
+    AiProvider::ALL
+        .iter()
+        .any(|candidate| key_state(vault, provider_key_setting(*candidate)) != KeyState::Missing)
+}
+
+#[cfg(test)]
 fn settings_dto_with_vault(
     log: &Mutex<MealLog>,
     vault: &dyn SecretVault,
 ) -> Result<SettingsDto, String> {
+    settings_dto_with_vault_options(log, vault, false, false)
+}
+
+fn settings_dto_with_vault_options(
+    log: &Mutex<MealLog>,
+    vault: &dyn SecretVault,
+    free_ai_available: bool,
+    free_ai_active: bool,
+) -> Result<SettingsDto, String> {
+    let has_owned = owned_key_present(vault);
     let snapshot = {
         let log = log.lock().map_err(|_| lock_err())?;
-        settings_snapshot_from_log(&log)?
+        let raw = log.get_setting(PROVIDER_SETTING).map_err(store_err)?;
+        let provider = resolve_effective_provider(raw.as_deref(), has_owned, free_ai_available);
+        settings_snapshot_from_log(&log, provider, free_ai_available)?
     };
     let mut states = Vec::new();
+    if free_ai_available {
+        states.push((
+            AiProvider::Soma,
+            if free_ai_active {
+                KeyState::Present
+            } else {
+                KeyState::Missing
+            },
+        ));
+    }
     for candidate in AiProvider::ALL {
         states.push((
             candidate,
@@ -539,7 +707,8 @@ async fn load_today(
     let app_state = app.clone();
     tokio::task::spawn_blocking(move || {
         let state = app_state.state::<AppState>();
-        let (mut dto, widget_summary, key_name) = {
+        let has_owned = owned_key_present(state.vault.as_ref());
+        let (mut dto, widget_summary, provider) = {
             let mut log = state.log.lock().map_err(|_| lock_err())?;
             let fallback_goal = parse_stored_goal(
                 log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
@@ -549,25 +718,33 @@ async fn load_today(
             let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
             record_daily_goal(&mut log, &payload.date, fallback_goal, &overview)?;
             let has_plan = overview.plan.is_some();
-            let provider = stored_provider(
-                log.get_setting(PROVIDER_SETTING)
-                    .map_err(store_err)?
-                    .as_deref(),
-            );
-            let saved_model = log
-                .get_setting(provider_model_setting(provider))
+            let raw_provider = log
+                .get_setting(PROVIDER_SETTING)
                 .map_err(store_err)?;
-            let stored_models = log
-                .get_setting(provider_models_setting(provider))
-                .map_err(store_err)?;
-            let (models, refreshed) =
-                provider_models_and_source(provider, stored_models.as_deref());
-            let (model, _) = resolve_saved_model(
-                provider,
-                saved_model.as_deref(),
-                &models,
-                refreshed,
+            let provider = resolve_effective_provider(
+                raw_provider.as_deref(),
+                has_owned,
+                state.free_ai.available(),
             );
+            let model = if provider == AiProvider::Soma {
+                "soma".to_string()
+            } else {
+                let saved_model = log
+                    .get_setting(provider_model_setting(provider))
+                    .map_err(store_err)?;
+                let stored_models = log
+                    .get_setting(provider_models_setting(provider))
+                    .map_err(store_err)?;
+                let (models, refreshed) =
+                    provider_models_and_source(provider, stored_models.as_deref());
+                let (model, _) = resolve_saved_model(
+                    provider,
+                    saved_model.as_deref(),
+                    &models,
+                    refreshed,
+                );
+                model
+            };
             let meals = log.meals_on(&payload.date).map_err(store_err)?;
             let summary = log
                 .daily_summary(&payload.date, goal_kcal)
@@ -599,6 +776,9 @@ async fn load_today(
                 has_api_key: false,
                 has_plan,
                 model,
+                provider: provider.id().to_string(),
+                free_ai_available: state.free_ai.available(),
+                free_ai_active: false,
                 meals,
             };
             let widget_summary = Some(widget::build_summary(
@@ -607,10 +787,16 @@ async fn load_today(
                 consumed_kcal,
                 widget::now_unix_secs(),
             ));
-            (dto, widget_summary, provider_key_setting(provider))
+            (dto, widget_summary, provider)
         };
         // Vault access happens with the database lock released.
-        dto.has_api_key = key_state(state.vault.as_ref(), key_name) == KeyState::Present;
+        let free_ai_active = state.free_ai.status().active;
+        dto.free_ai_active = free_ai_active;
+        dto.has_api_key = if provider == AiProvider::Soma {
+            free_ai_active
+        } else {
+            key_state(state.vault.as_ref(), provider_key_setting(provider)) == KeyState::Present
+        };
         persist_widget_summary(&state.data_dir, widget_summary);
         state.cloud.kick();
         Ok(dto)
@@ -625,7 +811,17 @@ fn save_settings_into_log(
 ) -> Result<(), String> {
     let provider = AiProvider::parse(&payload.provider)
         .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
-    let model = validate_settings(payload.goal_kcal, &payload.model)?;
+    let model = if provider == AiProvider::Soma {
+        String::new()
+    } else {
+        validate_settings(payload.goal_kcal, &payload.model)?
+    };
+    if provider == AiProvider::Soma
+        && let Some(goal_kcal) = payload.goal_kcal
+        && (!goal_kcal.is_finite() || goal_kcal <= 0.0 || goal_kcal > 100_000.0)
+    {
+        return Err("La meta diaria debe estar entre 1 y 100.000 kcal.".into());
+    }
     let profile = log.load_profile().ok().flatten();
     if should_store_manual_goal(profile.as_ref())
         && let Some(goal_kcal) = payload.goal_kcal
@@ -643,8 +839,10 @@ fn save_settings_into_log(
     }
     log.set_setting(PROVIDER_SETTING, provider.id())
         .map_err(store_err)?;
-    log.set_setting(provider_model_setting(provider), &model)
-        .map_err(store_err)?;
+    if provider != AiProvider::Soma {
+        log.set_setting(provider_model_setting(provider), &model)
+            .map_err(store_err)?;
+    }
     log.set_setting("adaptive", if payload.adaptive { "true" } else { "false" })
         .map_err(store_err)?;
     log.set_setting(
@@ -663,8 +861,14 @@ fn save_settings_with_vault(
     let provider = AiProvider::parse(&payload.provider)
         .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
     // Validate before touching the vault so a bad payload cannot store a key.
-    validate_settings(payload.goal_kcal, &payload.model)?;
-    let api_key = payload.api_key.trim().to_string();
+    if provider != AiProvider::Soma {
+        validate_settings(payload.goal_kcal, &payload.model)?;
+    }
+    let api_key = if provider == AiProvider::Soma {
+        String::new()
+    } else {
+        payload.api_key.trim().to_string()
+    };
     if !api_key.is_empty() {
         vault
             .set(provider_key_setting(provider), &api_key)
@@ -673,7 +877,7 @@ fn save_settings_with_vault(
     let removed_legacy = {
         let mut guard = log.lock().map_err(|_| lock_err())?;
         save_settings_into_log(&mut guard, payload)?;
-        if api_key.is_empty() {
+        if api_key.is_empty() || provider == AiProvider::Soma {
             0
         } else {
             delete_secret_setting(&mut guard, provider_key_setting(provider))
@@ -690,7 +894,13 @@ fn save_settings_with_vault(
 async fn load_settings(app: tauri::AppHandle) -> Result<SettingsDto, String> {
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        settings_dto_with_vault(&state.log, state.vault.as_ref())
+        let free_ai_status = state.free_ai.status();
+        settings_dto_with_vault_options(
+            &state.log,
+            state.vault.as_ref(),
+            free_ai_status.available,
+            free_ai_status.active,
+        )
     })
     .await
     .map_err(|err| format!("No pude leer los ajustes guardados: {err}"))?
@@ -726,6 +936,9 @@ fn delete_provider_key(
     vault: &dyn SecretVault,
     provider: AiProvider,
 ) -> Result<(), String> {
+    if provider == AiProvider::Soma {
+        return Err("La IA gratis de sôma no usa clave.".to_string());
+    }
     let name = provider_key_setting(provider);
     // Erase any legacy plaintext row first: if the vault delete then fails, the
     // key was not deleted (the user sees an error) and can never be resurrected
@@ -763,6 +976,9 @@ async fn refresh_ai_models(
 ) -> Result<ModelListDto, String> {
     let provider = AiProvider::parse(&payload.provider)
         .ok_or_else(|| "Proveedor de IA inválido.".to_string())?;
+    if provider == AiProvider::Soma {
+        return Err("La IA gratis de sôma no tiene lista de modelos.".to_string());
+    }
     let payload_key = payload.api_key.trim().to_string();
     let key = if payload_key.is_empty() {
         let app_state = app.clone();
@@ -946,20 +1162,26 @@ async fn load_routine(
     }
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let free_ai_available = state.free_ai.available();
+        let has_owned = owned_key_present(state.vault.as_ref());
         let (routine_result, provider, profile, measurements) = {
             let log = state.log.lock().map_err(|_| lock_err())?;
             let routine_result = log.load_routine();
-            let provider = stored_provider(
-                log.get_setting(PROVIDER_SETTING)
-                    .map_err(store_err)?
-                    .as_deref(),
+            let raw_provider = log.get_setting(PROVIDER_SETTING).map_err(store_err)?;
+            let provider = resolve_effective_provider(
+                raw_provider.as_deref(),
+                has_owned,
+                free_ai_available,
             );
             let profile = log.load_profile().ok().flatten();
             let measurements = log.list_measurements().map_err(store_err)?;
             (routine_result, provider, profile, measurements)
         };
-        let present = key_state(state.vault.as_ref(), provider_key_setting(provider))
-            == KeyState::Present;
+        let present = if provider == AiProvider::Soma {
+            state.free_ai.status().active
+        } else {
+            key_state(state.vault.as_ref(), provider_key_setting(provider)) == KeyState::Present
+        };
         build_routine_state(
             &payload.date,
             routine_result,
@@ -977,71 +1199,33 @@ async fn generate_routine(
     app: tauri::AppHandle,
     payload: GenerateRoutinePayload,
 ) -> Result<RoutineRecordDto, AnalyzeError> {
+    let app_state = app.clone();
     let generation = tokio::task::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let (provider, model, profile, measurements) = {
+        let state = app_state.state::<AppState>();
+        let (profile, measurements) = {
             let log = state
                 .log
                 .lock()
                 .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-            let provider = stored_provider(
-                log.get_setting(PROVIDER_SETTING)
-                    .map_err(|err| AnalyzeError::new("store", store_err(err)))?
-                    .as_deref(),
-            );
-            let stored_model = log
-                .get_setting(provider_model_setting(provider))
-                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
             let profile = log.load_profile().ok().flatten();
             let measurements = log
                 .list_measurements()
                 .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-            let stored_models = log
-                .get_setting(provider_models_setting(provider))
-                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-            let (models, refreshed) =
-                provider_models_and_source(provider, stored_models.as_deref());
-            let (model, _) = resolve_saved_model(
-                provider,
-                stored_model.as_deref(),
-                &models,
-                refreshed,
-            );
-            (provider, model, profile, measurements)
+            (profile, measurements)
         };
-        let key = fetch_key(state.vault.as_ref(), provider_key_setting(provider))
-            .map_err(|err| fetch_key_analyze_error(provider, err))?;
-        let generation = build_routine_generation(
+        let request = build_routine_request(
             &payload.today,
             profile,
             measurements,
-            Some(key.as_str()),
-            Some(&model),
             &payload.preferences,
-        )
-        .map_err(|err| {
-            if err.kind == "missingKey" {
-                AnalyzeError::new("missingKey", missing_provider_key_message(provider))
-            } else {
-                err
-            }
-        })?;
-        Ok::<_, AnalyzeError>((provider, generation))
+        )?;
+        Ok::<_, AnalyzeError>((request, payload.preferences))
     })
     .await
     .map_err(|err| AnalyzeError::new("store", format!("No pude preparar la rutina: {err}")))??;
-    let (provider, backend::RoutineGeneration {
-        request,
-        api_key,
-        model,
-    }) = generation;
-    let preferences = request.preferences.clone();
+    let (request, preferences) = generation;
     let today = request.today.clone();
-    let recognizer = build_recognizer(provider, api_key.as_str().to_owned(), model, false);
-    let routine = recognizer
-        .generate_routine(&request)
-        .await
-        .map_err(map_routine_error)?;
+    let routine = call_ai!(app, |rec| rec.generate_routine(&request))?;
     build_routine_record(routine, &preferences, &today).map(RoutineRecordDto::from)
 }
 
@@ -1078,37 +1262,15 @@ async fn resolve_routine_references(
     let app_state = app.clone();
     let prepared = tokio::task::spawn_blocking(move || {
         let state = app_state.state::<AppState>();
-        let (record, provider, model) = {
-            let log = state
-                .log
-                .lock()
-                .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-            let record = match log.load_routine() {
-                Ok(record) => record,
-                Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
-                | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
-                Err(err) => return Err(AnalyzeError::new("store", store_err(err))),
-            };
-            let provider = stored_provider(
-                log.get_setting(PROVIDER_SETTING)
-                    .map_err(|err| AnalyzeError::new("store", store_err(err)))?
-                    .as_deref(),
-            );
-            let saved_model = log
-                .get_setting(provider_model_setting(provider))
-                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-            let stored_models = log
-                .get_setting(provider_models_setting(provider))
-                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-            let (models, refreshed) =
-                provider_models_and_source(provider, stored_models.as_deref());
-            let (model, _) = resolve_saved_model(
-                provider,
-                saved_model.as_deref(),
-                &models,
-                refreshed,
-            );
-            (record, provider, model)
+        let log = state
+            .log
+            .lock()
+            .map_err(|_| AnalyzeError::new("store", lock_err()))?;
+        let record = match log.load_routine() {
+            Ok(record) => record,
+            Err(calorias_core::adapters::sqlite::StoreError::CorruptRoutine(_))
+            | Err(calorias_core::adapters::sqlite::StoreError::Routine(_)) => None,
+            Err(err) => return Err(AnalyzeError::new("store", store_err(err))),
         };
         let Some(record) = record else {
             return Err(AnalyzeError::new(
@@ -1118,32 +1280,29 @@ async fn resolve_routine_references(
         };
         let names = missing_reference_names(&record);
         if names.is_empty() {
-            return Ok((Some(RoutineRecordDto::from(record)), None));
+            return Ok((Some(RoutineRecordDto::from(record)), Vec::new()));
         }
-        let key = fetch_key(state.vault.as_ref(), provider_key_setting(provider))
-            .map_err(|err| fetch_key_analyze_error(provider, err))?;
-        Ok((None, Some((provider, key, model, names))))
+        Ok((None, names))
     })
     .await
     .map_err(|err| AnalyzeError::new("store", format!("No pude preparar la rutina: {err}")))??;
     if let Some(done) = prepared.0 {
         return Ok(done);
     }
-    let (provider, key, model, names) = prepared.1.expect("prepared reference request");
-    let recognizer = build_recognizer(provider, key.as_str().to_owned(), model, false);
-    let resolution = recognizer.resolve_exercise_references(&names).await;
+    let names = prepared.1;
+    let resolution = call_ai!(app, |rec| rec.resolve_exercise_references(&names));
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let mut log = state
             .log
             .lock()
             .map_err(|_| AnalyzeError::new("store", lock_err()))?;
-        let (updated, _changed) = apply_and_save_resolution(&mut log, resolution)?;
+        let (updated, _changed) = apply_and_save_resolution_mapped(&mut log, resolution)?;
         state.cloud.kick();
         Ok::<_, AnalyzeError>(RoutineRecordDto::from(updated))
     })
     .await
-    .map_err(|err| AnalyzeError::new("store", format!("No pude guardar la rutina: {err}"))) ?
+    .map_err(|err| AnalyzeError::new("store", format!("No pude guardar la rutina: {err}")))?
 }
 
 #[tauri::command]
@@ -1322,17 +1481,7 @@ async fn read_nutrition_label(
     payload: AnalyzePayload,
 ) -> Result<LabelReading, AnalyzeError> {
     let (image, mime) = parse_image_data_url(&payload.data_url)?;
-    let settings = recognizer_settings_async(&app).await?;
-    let recognizer = build_recognizer(
-        settings.provider,
-        settings.api_key.as_str().to_owned(),
-        settings.model,
-        false,
-    );
-    recognizer
-        .read_label(&image, &mime)
-        .await
-        .map_err(map_recognize_error)
+    call_ai!(app, |rec| rec.read_label(&image, &mime))
 }
 
 #[tauri::command]
@@ -1396,6 +1545,7 @@ fn save_exercise_log(
     result
 }
 
+#[cfg(test)]
 fn recognizer_settings_with(
     log: &Mutex<MealLog>,
     vault: &dyn SecretVault,
@@ -1404,7 +1554,7 @@ fn recognizer_settings_with(
         let log = log
             .lock()
             .map_err(|_| AnalyzeError::new("api", "No pude leer los ajustes guardados."))?;
-        let provider = stored_provider(
+        let provider = backend::stored_provider(
             log.get_setting(PROVIDER_SETTING)
                 .map_err(|e| AnalyzeError::new("api", e.to_string()))?
                 .as_deref(),
@@ -1425,12 +1575,7 @@ fn recognizer_settings_with(
     let key = fetch_key(vault, provider_key_setting(provider))
         .map_err(|err| fetch_key_analyze_error(provider, err))?;
     let (models, refreshed) = provider_models_and_source(provider, stored_models.as_deref());
-    let (model, _) = resolve_saved_model(
-        provider,
-        saved_model.as_deref(),
-        &models,
-        refreshed,
-    );
+    let (model, _) = resolve_saved_model(provider, saved_model.as_deref(), &models, refreshed);
     Ok(RecognizerSettings {
         provider,
         api_key: key,
@@ -1439,43 +1584,19 @@ fn recognizer_settings_with(
     })
 }
 
-async fn recognizer_settings_async(
-    app: &tauri::AppHandle,
-) -> Result<RecognizerSettings, AnalyzeError> {
-    let app = app.clone();
-    tokio::task::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        recognizer_settings_with(&state.log, state.vault.as_ref())
-    })
-    .await
-    .map_err(|err| {
-        AnalyzeError::new(
-            "api",
-            format!("No pude leer los ajustes guardados: {err}"),
-        )
-    })?
-}
-
 #[tauri::command]
 async fn analyze_photo(
     app: tauri::AppHandle,
     payload: AnalyzePayload,
 ) -> Result<Vec<FoodItem>, AnalyzeError> {
     let (image, mime) = parse_image_data_url(&payload.data_url)?;
-    let settings = recognizer_settings_async(&app).await?;
-    let recognizer = build_recognizer(
-        settings.provider,
-        settings.api_key.as_str().to_owned(),
-        settings.model,
-        settings.web_research,
-    );
-    match recognizer.recognize_photo(&image, &mime).await {
+    match call_ai!(app, |rec| rec.recognize_photo(&image, &mime)) {
         Ok(items) if items.is_empty() => Err(AnalyzeError::new(
             "badResponse",
             "Respuesta sin lista de alimentos",
         )),
         Ok(items) => Ok(items),
-        Err(err) => Err(map_recognize_error(err)),
+        Err(err) => Err(err),
     }
 }
 
@@ -1485,21 +1606,11 @@ async fn recognize_machines(
     payload: RecognizeMachinesPayload,
 ) -> Result<Vec<String>, AnalyzeError> {
     let images = parse_machine_images(&payload.images)?;
-    let settings = recognizer_settings_async(&app).await?;
-    let recognizer = build_recognizer(
-        settings.provider,
-        settings.api_key.as_str().to_owned(),
-        settings.model,
-        settings.web_research,
-    );
     let refs: Vec<(&[u8], &str)> = images
         .iter()
         .map(|(bytes, mime)| (bytes.as_slice(), mime.as_str()))
         .collect();
-    recognizer
-        .recognize_machines(&refs)
-        .await
-        .map_err(map_recognize_error)
+    call_ai!(app, |rec| rec.recognize_machines(&refs))
 }
 
 #[tauri::command]
@@ -1508,20 +1619,13 @@ async fn analyze_text(
     payload: AnalyzeTextPayload,
 ) -> Result<Vec<FoodItem>, AnalyzeError> {
     let description = normalize_text_description(&payload.description)?;
-    let settings = recognizer_settings_async(&app).await?;
-    let recognizer = build_recognizer(
-        settings.provider,
-        settings.api_key.as_str().to_owned(),
-        settings.model,
-        settings.web_research,
-    );
-    match recognizer.estimate_text(&description).await {
+    match call_ai!(app, |rec| rec.estimate_text(&description)) {
         Ok(items) if items.is_empty() => Err(AnalyzeError::new(
             "badResponse",
             "Respuesta sin lista de alimentos",
         )),
         Ok(items) => Ok(items),
-        Err(err) => Err(map_recognize_error(err)),
+        Err(err) => Err(err),
     }
 }
 
@@ -2163,12 +2267,14 @@ pub fn run() {
                 eprintln!("Cuenta y nube no disponibles: {err}");
                 cloud::CloudService::disabled()
             });
+            let free_ai = free_ai::production_for(&app.handle().clone(), vault.clone());
             app.manage(AppState {
                 log,
                 photos_dir,
                 data_dir: dir.clone(),
                 vault,
                 cloud,
+                free_ai,
             });
             Ok(())
         })
@@ -2232,7 +2338,10 @@ pub fn run() {
             cloud::cloud_cancel_setup,
             cloud::cloud_sync_now,
             cloud::cloud_sign_out,
-            cloud::cloud_delete_account
+            cloud::cloud_delete_account,
+            free_ai::free_ai_status,
+            free_ai::free_ai_activate,
+            free_ai::free_ai_deactivate
         ])
         .build(tauri::generate_context!())
         .expect("error while building sôma");

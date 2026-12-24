@@ -127,6 +127,7 @@ pub fn map_recognize_error(err: RecognizeError) -> AnalyzeError {
         RecognizeError::Network(message) => AnalyzeError::new("network", message),
         RecognizeError::Api(message) => AnalyzeError::new("api", message),
         RecognizeError::BadResponse(message) => AnalyzeError::new("badResponse", message),
+        RecognizeError::FreeAi { message, .. } => AnalyzeError::new("api", message),
     }
 }
 
@@ -187,8 +188,30 @@ pub fn stored_model(value: Option<&str>) -> String {
 }
 
 /// Parses the persisted "provider" setting; old installs default to Gemini.
+#[cfg(test)]
 pub fn stored_provider(value: Option<&str>) -> AiProvider {
     value.and_then(AiProvider::parse).unwrap_or(AiProvider::Gemini)
+}
+
+/// Effective provider for this install (S45(d)): explicit saved provider wins;
+/// free AI is the default only when the build has cloud config, no provider is
+/// saved and no owned key exists; otherwise legacy Gemini.
+pub fn resolve_effective_provider(
+    saved: Option<&str>,
+    has_owned_key: bool,
+    free_ai_available: bool,
+) -> AiProvider {
+    match saved.and_then(AiProvider::parse) {
+        Some(AiProvider::Soma) if !free_ai_available => AiProvider::Gemini,
+        Some(provider) => provider,
+        None => {
+            if free_ai_available && !has_owned_key {
+                AiProvider::Soma
+            } else {
+                AiProvider::Gemini
+            }
+        }
+    }
 }
 
 pub fn provider_key_setting(provider: AiProvider) -> &'static str {
@@ -196,6 +219,7 @@ pub fn provider_key_setting(provider: AiProvider) -> &'static str {
         AiProvider::Gemini => "api_key",
         AiProvider::OpenAi => "api_key_openai",
         AiProvider::Anthropic => "api_key_anthropic",
+        AiProvider::Soma => "",
     }
 }
 
@@ -204,6 +228,7 @@ pub fn provider_model_setting(provider: AiProvider) -> &'static str {
         AiProvider::Gemini => "model",
         AiProvider::OpenAi => "model_openai",
         AiProvider::Anthropic => "model_anthropic",
+        AiProvider::Soma => "",
     }
 }
 
@@ -212,6 +237,7 @@ pub fn provider_models_setting(provider: AiProvider) -> &'static str {
         AiProvider::Gemini => "models_gemini",
         AiProvider::OpenAi => "models_openai",
         AiProvider::Anthropic => "models_anthropic",
+        AiProvider::Soma => "",
     }
 }
 
@@ -224,6 +250,7 @@ pub fn stored_model_for_provider(provider: AiProvider, value: Option<&str>) -> S
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| provider.default_model())
             .to_string(),
+        AiProvider::Soma => String::new(),
     }
 }
 
@@ -306,6 +333,9 @@ pub fn resolve_saved_model(
 }
 
 pub fn missing_provider_key_message(provider: AiProvider) -> String {
+    if provider == AiProvider::Soma {
+        return "Activa otra vez la IA gratis en Ajustes.".to_string();
+    }
     format!("Falta tu clave de {}.", provider.display_name())
 }
 
@@ -772,6 +802,7 @@ pub fn validate_photo_data_url(photo: &str) -> bool {
 
 pub const ROUTINE_CORRUPT_MESSAGE: &str =
     "No pude leer tu rutina guardada; está dañada. Crea una nueva.";
+#[cfg(test)]
 pub const ROUTINE_MISSING_KEY_MESSAGE: &str = "Falta tu clave de Gemini.";
 pub const ROUTINE_MISSING_PLAN_MESSAGE: &str = "Completa tu plan y tu última medición.";
 
@@ -1040,6 +1071,7 @@ pub fn build_routine_state(
     })
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub struct RoutineGeneration {
     pub request: RoutineRequest,
@@ -1047,26 +1079,17 @@ pub struct RoutineGeneration {
     pub model: String,
 }
 
-/// Builds the planner request from the stored plan context and settings.
-pub fn build_routine_generation(
+/// Builds the planner request without asking for a provider key (free AI has none).
+pub fn build_routine_request(
     today: &str,
     profile: Option<Profile>,
     measurements: Vec<Measurement>,
-    api_key: Option<&str>,
-    model: Option<&str>,
     preferences: &RoutinePreferences,
-) -> Result<RoutineGeneration, AnalyzeError> {
+) -> Result<RoutineRequest, AnalyzeError> {
     if !is_valid_date(today) {
         return Err(AnalyzeError::new("validation", "Fecha inválida."));
     }
     let preferences = validate_routine_preferences(preferences)?;
-    if !is_configured_key(api_key) {
-        return Err(AnalyzeError::new(
-            "missingKey",
-            ROUTINE_MISSING_KEY_MESSAGE,
-        ));
-    }
-    let api_key = crate::secrets::SecretKey::new(api_key.map(str::trim).unwrap_or_default());
     let overview = build_plan_overview(profile, measurements, today, DEFAULT_GOAL_KCAL, &[], true);
     let (Some(profile), Some(latest), Some(plan)) = (
         overview.profile,
@@ -1078,15 +1101,40 @@ pub fn build_routine_generation(
             ROUTINE_MISSING_PLAN_MESSAGE,
         ));
     };
+    Ok(RoutineRequest {
+        today: today.to_string(),
+        profile,
+        latest,
+        plan,
+        progress: overview.progress,
+        preferences,
+    })
+}
+
+/// Builds the planner request from the stored plan context and settings.
+#[cfg(test)]
+pub fn build_routine_generation(
+    today: &str,
+    profile: Option<Profile>,
+    measurements: Vec<Measurement>,
+    api_key: Option<&str>,
+    model: Option<&str>,
+    preferences: &RoutinePreferences,
+) -> Result<RoutineGeneration, AnalyzeError> {
+    if !is_configured_key(api_key) {
+        if !is_valid_date(today) {
+            return Err(AnalyzeError::new("validation", "Fecha inválida."));
+        }
+        let _ = validate_routine_preferences(preferences)?;
+        return Err(AnalyzeError::new(
+            "missingKey",
+            ROUTINE_MISSING_KEY_MESSAGE,
+        ));
+    }
+    let api_key = crate::secrets::SecretKey::new(api_key.map(str::trim).unwrap_or_default());
+    let request = build_routine_request(today, profile, measurements, preferences)?;
     Ok(RoutineGeneration {
-        request: RoutineRequest {
-            today: today.to_string(),
-            profile,
-            latest,
-            plan,
-            progress: overview.progress,
-            preferences,
-        },
+        request,
         api_key,
         model: stored_model(model),
     })
@@ -1150,6 +1198,7 @@ pub fn validate_routine_apply(
 }
 
 /// Maps planner failures to the same kinds the meal analyzer exposes.
+#[cfg(test)]
 pub fn map_routine_error(err: RecognizeError) -> AnalyzeError {
     map_recognize_error(err)
 }
@@ -1207,11 +1256,20 @@ pub fn apply_resolved_reference_ids(
 }
 
 /// Persists a successful resolution; a failed resolution leaves the stored routine untouched.
+#[cfg(test)]
 pub fn apply_and_save_resolution(
     log: &mut MealLog,
     resolution: Result<Vec<(String, Option<String>)>, RecognizeError>,
 ) -> Result<(RoutineRecord, bool), AnalyzeError> {
-    let resolved = resolution.map_err(map_routine_error)?;
+    apply_and_save_resolution_mapped(log, resolution.map_err(map_routine_error))
+}
+
+/// Same as `apply_and_save_resolution` when the AI call already mapped its error.
+pub fn apply_and_save_resolution_mapped(
+    log: &mut MealLog,
+    resolution: Result<Vec<(String, Option<String>)>, AnalyzeError>,
+) -> Result<(RoutineRecord, bool), AnalyzeError> {
+    let resolved = resolution?;
     let current = log
         .load_routine()
         .map_err(|err| AnalyzeError::new("store", err.to_string()))?;
@@ -3141,6 +3199,24 @@ mod tests {
 #[cfg(test)]
 mod s31_tests {
     use super::*;
+
+    #[test]
+    fn effective_provider_keeps_owned_users_and_defaults_to_soma_only_when_available() {
+        assert_eq!(resolve_effective_provider(None, false, false), AiProvider::Gemini);
+        assert_eq!(resolve_effective_provider(None, true, false), AiProvider::Gemini);
+        assert_eq!(resolve_effective_provider(None, false, true), AiProvider::Soma);
+        for saved in [Some("gemini"), Some("openai"), Some("anthropic")] {
+            assert_eq!(
+                resolve_effective_provider(saved, true, true),
+                AiProvider::parse(saved.unwrap()).unwrap()
+            );
+        }
+        assert_eq!(resolve_effective_provider(Some("soma"), false, true), AiProvider::Soma);
+        assert_eq!(resolve_effective_provider(Some("soma"), false, false), AiProvider::Gemini);
+        assert_eq!(resolve_effective_provider(Some("otro"), false, true), AiProvider::Soma);
+        assert_eq!(resolve_effective_provider(Some("otro"), true, true), AiProvider::Gemini);
+        assert_eq!(missing_provider_key_message(AiProvider::Soma), "Activa otra vez la IA gratis en Ajustes.");
+    }
 
     #[test]
     fn provider_settings_default_migrate_and_keep_keys_separate() {

@@ -4159,9 +4159,25 @@ mod tests {
         assert_eq!(today_variant(false, true, 2, 500.0), TodayVariant::PrimeraVez);
         assert_eq!(today_variant(true, false, 0, 2000.0), TodayVariant::SinPlan);
         assert_eq!(today_variant(true, false, 2, 500.0), TodayVariant::SinPlan);
+        // S46: sin plan con comidas y excedido sigue siendo SinPlan.
+        assert_eq!(today_variant(true, false, 3, 1135.0), TodayVariant::SinPlan);
+        assert_eq!(today_variant(true, false, 3, -500.0), TodayVariant::SinPlan);
         assert_eq!(today_variant(true, true, 0, 2000.0), TodayVariant::Vacio);
         assert_eq!(today_variant(true, true, 1, 0.0), TodayVariant::Normal);
         assert_eq!(today_variant(true, true, 3, -120.0), TodayVariant::Excedido);
+    }
+
+    #[test]
+    fn free_ai_consent_requires_both_boxes_with_exact_copy() {
+        assert_eq!(
+            free_ai_consent_error(false, false),
+            Some("Marca que tienes 18 años o más.")
+        );
+        assert_eq!(
+            free_ai_consent_error(true, false),
+            Some("Marca que autorizas enviar a Google lo que pidas analizar.")
+        );
+        assert_eq!(free_ai_consent_error(true, true), None);
     }
 
     #[test]
@@ -6996,6 +7012,7 @@ pub enum ConfirmReason {
     CloudSignOut,
     CloudDeleteAccount,
     CloudLostPhrase,
+    FreeAiDeactivate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7141,6 +7158,12 @@ pub fn confirm_copy(reason: ConfirmReason) -> ConfirmCopy {
             "Se borra tu cuenta y todo lo que hay en la nube, y se empieza de nuevo con lo de este teléfono. Los datos de este teléfono no se tocan.",
             "Mejor no",
             "Sí, borrar cuenta y nube",
+        ),
+        ConfirmReason::FreeAiDeactivate => (
+            "¿Desactivar la IA gratis?",
+            "Se borra tu permiso y la sesión de la IA gratis en este teléfono. Puedes activarla otra vez cuando quieras.",
+            "Conservar",
+            "Sí, desactivar",
         ),
     };
     ConfirmCopy {
@@ -7563,6 +7586,7 @@ mod nav_tests {
             ConfirmReason::CloudSignOut,
             ConfirmReason::CloudDeleteAccount,
             ConfirmReason::CloudLostPhrase,
+            ConfirmReason::FreeAiDeactivate,
         ];
         for reason in reasons {
             let copy = confirm_copy(reason);
@@ -7603,6 +7627,9 @@ mod nav_tests {
                 ConfirmReason::CloudDeleteAccount
                 | ConfirmReason::CloudLostPhrase => {
                     assert_eq!(copy.danger_label, "Sí, borrar cuenta y nube", "{reason:?}")
+                }
+                ConfirmReason::FreeAiDeactivate => {
+                    assert_eq!(copy.danger_label, "Sí, desactivar", "{reason:?}")
                 }
                 _ => assert_eq!(copy.danger_label, "Sí, descartar", "{reason:?}"),
             }
@@ -8500,6 +8527,17 @@ pub fn cloud_consent_error(adult: bool, health: bool, phrase_loss: bool) -> Opti
         Some("Marca que autorizas guardar tus datos de salud en la nube.")
     } else if !phrase_loss {
         Some("Marca que entiendes que sin tu frase nadie podrá recuperar tus datos de la nube.")
+    } else {
+        None
+    }
+}
+
+/// Returns which free-AI consent checkbox is missing, if any (S45(g)).
+pub fn free_ai_consent_error(adult: bool, health: bool) -> Option<&'static str> {
+    if !adult {
+        Some("Marca que tienes 18 años o más.")
+    } else if !health {
+        Some("Marca que autorizas enviar a Google lo que pidas analizar.")
     } else {
         None
     }

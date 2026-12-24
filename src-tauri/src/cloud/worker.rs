@@ -37,7 +37,7 @@ pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(5);
 pub const DEFAULT_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 pub const DEFAULT_REFRESH_MARGIN_MS: i64 = 60_000;
 // Must match `version` in landing/src/pages/privacidad.astro.
-const CONSENT_VERSION: &str = "2026-12-cloud-v2";
+pub(crate) const CONSENT_VERSION: &str = "2026-12-v3";
 const CLOUD_SYNC_ERROR_FALLBACK: &str = "No pude sincronizar con la nube.";
 const VAULT_KEY_ERROR: &str =
     "No pude leer la clave de la cuenta en este teléfono. Se reintentará.";

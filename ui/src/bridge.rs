@@ -63,6 +63,14 @@ pub struct TodayDto {
     pub remaining_kcal: f64,
     pub has_api_key: bool,
     pub has_plan: bool,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub free_ai_available: bool,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub free_ai_active: bool,
     pub meals: Vec<MealDto>,
 }
 
@@ -1715,6 +1723,35 @@ pub async fn cloud_cancel_setup() -> Result<(), String> {
     invoke::<serde::de::IgnoredAny>("cloud_cancel_setup", None)
         .await
         .map(|_| ())
+}
+
+// ---------- IA gratis de sôma (S45) ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct FreeAiStatusDto {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Serialize)]
+struct FreeAiActivatePayload {
+    adult: bool,
+    health: bool,
+}
+
+pub async fn free_ai_status() -> Result<FreeAiStatusDto, String> {
+    invoke("free_ai_status", None).await
+}
+
+pub async fn free_ai_activate(adult: bool, health: bool) -> Result<FreeAiStatusDto, String> {
+    let payload = payload_of(&FreeAiActivatePayload { adult, health })?;
+    invoke("free_ai_activate", Some(payload)).await
+}
+
+pub async fn free_ai_deactivate() -> Result<FreeAiStatusDto, String> {
+    invoke("free_ai_deactivate", None).await
 }
 
 /// Keeps the `cloud-changed` Tauri listener alive until dropped.

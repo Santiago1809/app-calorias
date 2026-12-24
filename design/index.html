@@ -165,7 +165,7 @@ Arreglos: Cálculo del déficit corregido.
   </nav>
 </main>
 
-<!-- ============ HOY · sin plan personalizado ============ -->
+<!-- ============ HOY · sin plan personalizado (S46) ============ -->
 <main data-screen="sin-plan" class="screen">
   <header class="topbar">
     <div><img class="brand-logo" src="img/logo.svg" alt="sôma"><div class="date">Viernes 18 de diciembre</div></div>
@@ -174,19 +174,37 @@ Arreglos: Cálculo del déficit corregido.
       <a class="icon-btn" href="#ajustes" aria-label="Ajustes"><svg><use href="#i-settings"/></svg></a>
     </div>
   </header>
-  <section class="balance">
+  <section class="balance" aria-label="Balance del día">
     <div class="label">Te quedan hoy</div>
-    <div class="figure">2.000<span class="unit">kcal</span></div>
-    <p class="of">Llevas 0 de 2.000 kcal</p>
-    <p class="macros"><span>Proteína <b>0 g</b></span><span>Carbos <b>0 g</b></span><span>Grasa <b>0 g</b></span></p>
+    <div class="figure"><span>1.135</span><span class="unit">kcal</span></div>
+    <p class="of">Llevas <b>865</b> de 2.000 kcal</p>
+    <p class="macros"><span>Proteína <b>52 g</b></span><span>Carbos <b>98 g</b></span><span>Grasa <b>27 g</b></span></p>
   </section>
+  <div class="ledger-head" aria-hidden="true"><span>Comidas</span><span>Resta · saldo</span></div>
+  <ul class="ledger">
+    <li><a class="line" href="#detalle">
+      <img class="thumb" src="img/arepa.svg" alt="">
+      <div><div class="time">07:42</div><div class="foods">Arepa con huevo, café con leche</div></div>
+      <div class="amounts"><div class="debit">410</div><div class="after">1.590 <small>quedaban</small></div></div>
+    </a></li>
+    <li><a class="line" href="#detalle">
+      <img class="thumb" src="img/almuerzo.svg" alt="">
+      <div><div class="time">12:55</div><div class="foods">Arroz, pollo a la plancha, ensalada, jugo de mora</div></div>
+      <div class="amounts"><div class="debit">455</div><div class="after">1.135 <small>quedan</small></div></div>
+    </a></li>
+  </ul>
+  <p class="ledger-foot">La próxima comida saldrá de 1.135</p>
   <div class="notice" role="status">
     <svg><use href="#i-target"/></svg>
     <div><h2>Crea tu plan personalizado</h2>
-      <p>sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de 2.000 kcal.</p></div>
+      <p>sôma calcula tu meta con tu peso, estatura, cintura y nivel de actividad. Sin plan se usa la meta provisional de 2.000 kcal.</p>
+      <a class="btn btn-secondary" href="#plan">Crear mi plan</a></div>
   </div>
-  <nav class="dock">
-    <a class="btn btn-primary" href="#plan">Crear mi plan</a>
+  <nav class="dock dense">
+    <a class="btn btn-primary" href="#analizando"><svg><use href="#i-camera"/></svg>Tomar foto</a>
+    <a class="btn btn-secondary btn-square" href="#analizando" aria-label="Elegir de la galería"><svg><use href="#i-gallery"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#texto" aria-label="Escribir comida" title="Escribir comida"><svg><use href="#i-pencil"/></svg></a>
+    <a class="btn btn-secondary btn-square" href="#escanear" aria-label="Escanear código de barras" title="Escanear código de barras"><svg><use href="#i-barcode"/></svg></a>
   </nav>
 </main>
 
@@ -1351,6 +1369,73 @@ Arreglos: Cálculo del déficit corregido.
     <p class="help">Borra la cuenta y todo lo que hay en la nube. Lo de este teléfono no se toca.</p>
     <button class="btn btn-danger-outline" type="button">Borrar cuenta y nube</button>
   </section>
+</main>
+
+<!-- ============ IA GRATIS DE SÔMA (S45) ============ -->
+<main data-screen="ia-gratis" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#ajustes" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">IA gratis de sôma</h1>
+  </header>
+  <p class="help data-intro">Toma una foto o escribe lo que comiste y la IA calcula las calorías. Es gratis y no tienes que configurar nada.</p>
+  <h2 class="subhead">Qué se envía</h2>
+  <ul class="facts">
+    <li>Las fotos y los textos que pides analizar. Si generas una rutina, también tu rango de edad, nivel de actividad, meta y preferencias.</li>
+    <li>Pasan por nuestro servidor y van a Gemini, de Google. Pueden procesarse en Estados Unidos u otros países.</li>
+    <li>Usamos el plan gratis de Gemini: Google puede guardar, leer y usar lo que envías para mejorar sus productos, también con revisores humanos. Nosotros no lo guardamos.</li>
+    <li>No envíes fotos con personas, documentos ni nada que no quieras compartir.</li>
+  </ul>
+  <h2 class="subhead">Qué guardamos</h2>
+  <ul class="facts">
+    <li>Tu correo de Google, este permiso y cuántos análisis haces al día. Google puede incluir tu nombre y tu foto de perfil.</li>
+    <li>Hay un límite de análisis por día. Puedes desactivarla y borrar esto en Ajustes.</li>
+  </ul>
+  <h2 class="subhead">Quién responde y tus derechos</h2>
+  <ul class="facts">
+    <li>Santiago Aristizabal Henao, Calle 91c #84-97, Medellín, Colombia. Correo aioniqsas@gmail.com, teléfono 301 525 3814.</li>
+    <li>Puedes conocer, corregir y borrar tus datos, pedir prueba de este permiso, retirarlo cuando quieras y quejarte ante la Superintendencia de Industria y Comercio.</li>
+  </ul>
+  <button type="button" class="btn btn-secondary policy-link">Leer la política de privacidad</button>
+  <h2 class="subhead">Tu permiso</h2>
+  <p class="help data-intro">Lo que comes y tus medidas son datos sensibles: no estás obligado a autorizar su envío. También puedes usar tu propia clave de IA.</p>
+  <div class="form">
+    <label class="check"><input type="checkbox"><span>Tengo 18 años o más.</span></label>
+    <label class="check"><input type="checkbox"><span>Autorizo enviar a Google lo que pida analizar, que puede incluir datos de salud, y entiendo que Google puede leerlo y usarlo.</span></label>
+  </div>
+  <nav class="dock">
+    <a class="btn btn-secondary" href="#hoy">Ahora no</a>
+    <a class="btn btn-primary" href="#hoy">Activar con Google</a>
+  </nav>
+</main>
+
+<!-- ============ AJUSTES · IA gratis inactiva (S45) ============ -->
+<main data-screen="ajustes-ia-gratis" class="screen">
+  <header class="topbar sub">
+    <a class="icon-btn" href="#hoy" aria-label="Volver"><svg aria-hidden="true" focusable="false"><use href="#i-back"/></svg></a>
+    <h1 class="title">Ajustes</h1>
+  </header>
+  <form class="form" onsubmit="return false">
+    <div class="field">
+      <label for="provider-free">Proveedor de IA</label>
+      <div class="input"><select id="provider-free"><option value="soma" selected>IA gratis de sôma</option><option value="gemini">Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></div>
+      <p class="help">Elige el servicio de IA. Cada proveedor guarda su propia clave en este teléfono.</p>
+    </div>
+    <div class="field" aria-label="IA gratis de sôma">
+      <span class="field-label">IA gratis de sôma</span>
+      <p class="help">La IA gratis no está activada en este teléfono.</p>
+      <a class="btn btn-primary" href="#ia-gratis">Activar IA gratis</a>
+    </div>
+    <div class="field">
+      <span class="field-label">Ajuste adaptativo</span>
+      <div class="toggle-row">
+        <div><h2 id="ad2-sw-l">Ajuste adaptativo</h2><p id="ad2-sw-d">Ajusta tu gasto con tu peso e ingesta registrados. Apágalo para usar solo la fórmula.</p></div>
+        <button type="button" class="switch on" role="switch" aria-checked="true" aria-labelledby="ad2-sw-l" aria-describedby="ad2-sw-d"><span></span></button>
+      </div>
+    </div>
+  </form>
+  <nav class="dock">
+    <button class="btn btn-primary" data-action="settings-save">Guardar ajustes</button>
+  </nav>
 </main>
 
 <!-- ============ TUS DATOS (exportar e importar, S34) ============ -->

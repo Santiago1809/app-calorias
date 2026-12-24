@@ -203,6 +203,9 @@ function mockScript() {
         cloudData = { available: true, state: 'off', email: null, syncing: false, last_sync_ms: null, error: null, skipped: 0 };
       }
     }
+    const freeAiAvailable = scenario.startsWith('free-ai');
+    let freeAiActive = scenario === 'free-ai-active' || scenario === 'free-ai-deactivate-error';
+    window.__freeAiCalls = [];
     window.__cloudCalls = [];
     const realMediaDevices = navigator.mediaDevices;
     const realGetUserMedia =
@@ -352,11 +355,28 @@ function mockScript() {
       }
       if (scenario === 'primera') return { ...base, has_api_key: false };
       if (scenario === 'sin-plan') return { ...base, has_plan: false };
+      if (scenario === 'sin-plan-excedido') {
+        return {
+          ...base,
+          has_plan: false,
+          consumed: nut(2500, 130, 280, 90),
+          remaining_kcal: -500,
+        };
+      }
       if (scenario === 'excedido') {
         return {
           ...base,
           consumed: nut(2500, 130, 280, 90),
           remaining_kcal: -500,
+        };
+      }
+      if (scenario.startsWith('free-ai')) {
+        return {
+          ...base,
+          has_api_key: freeAiAvailable ? freeAiActive : base.has_api_key,
+          provider: freeAiAvailable ? 'soma' : base.provider,
+          free_ai_available: freeAiAvailable,
+          free_ai_active: freeAiAvailable && freeAiActive,
         };
       }
       if (scenario === 'rutina-nokey') {
@@ -438,7 +458,7 @@ function mockScript() {
       },
       fallback_goal_kcal: 2000,
     };
-    if (scenario === 'sin-plan') {
+    if (scenario === 'sin-plan' || scenario === 'sin-plan-excedido') {
       overview.profile = null;
       overview.plan = null;
       overview.latest_measurement = null;
@@ -809,6 +829,28 @@ function mockScript() {
             model_notice: null,
             web_research_supported: false,
           };
+          if (scenario.startsWith('free-ai')) {
+            const soma = {
+              provider: 'soma',
+              label: 'IA gratis de sôma',
+              has_api_key: freeAiActive,
+              model: '',
+              models: [],
+              model_notice: null,
+              web_research_supported: false,
+            };
+            return {
+              provider: 'soma',
+              has_api_key: freeAiActive,
+              model: '',
+              models: [],
+              model_notice: null,
+              adaptive: scenario !== 'adaptive-off',
+              web_research: scenario !== 'research-off',
+              web_research_supported: false,
+              providers: [soma, gemini, openai, anthropic],
+            };
+          }
           const current = openaiActive ? openai : gemini;
           return {
             provider: current.provider,
@@ -1319,6 +1361,19 @@ function mockScript() {
         case 'cloud_cancel_setup':
           window.__cloudCalls.push({ cmd: 'cloud_cancel_setup' });
           return null;
+        case 'free_ai_status':
+          return { available: freeAiAvailable, active: freeAiAvailable && freeAiActive };
+        case 'free_ai_activate':
+          window.__freeAiCalls.push({ cmd: 'free_ai_activate', adult: p.adult, health: p.health });
+          if (scenario === 'free-ai-activate-error') throw 'No pude activar la IA gratis. Inténtalo de nuevo.';
+          if (scenario === 'free-ai-slow') await delay(900);
+          freeAiActive = true;
+          return { available: true, active: true };
+        case 'free_ai_deactivate':
+          window.__freeAiCalls.push({ cmd: 'free_ai_deactivate' });
+          if (scenario === 'free-ai-deactivate-error') throw 'No pude desactivar la IA gratis. Revisa tu conexión.';
+          freeAiActive = false;
+          return { available: true, active: false };
         default:
           return null;
       }
@@ -5970,6 +6025,255 @@ async function main() {
         console.log(`FAIL S43 cuenta y nube\n     - ${issues.join('\n     - ')}`);
       } else {
         console.log('OK   S43 cuenta y nube  permiso, frase, comprobar, escribir, activa, estados, confirmaciones y nube');
+      }
+    }
+
+    // ---------- S45: IA gratis de sôma y S46 Hoy sin plan ----------
+    {
+      const issues = [];
+      const activeElementText = async () =>
+        evaluate(`document.activeElement?.textContent?.replace(/\\s+/g, ' ').trim() || ''`);
+      const pressEscape = async () => {
+        await evaluate(`document.querySelector('[role="alertdialog"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); true`);
+        await waitFor(`!document.querySelector('[role="alertdialog"]')`, 2000);
+      };
+      const overflowCheck = async (label) => {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 2, mobile: true });
+        await sleep(120);
+        const metrics = await evaluate(`(() => {
+          const doc = document.documentElement;
+          const buttons = Array.from(document.querySelectorAll('main button, main a[href]')).filter((b) => !b.closest('[aria-hidden="true"]')).map((b) => {
+            const r = b.getBoundingClientRect();
+            return { text: (b.getAttribute('aria-label') || b.textContent || '').replace(/\\s+/g, ' ').trim(), w: Math.round(r.width), h: Math.round(r.height), clipped: b.scrollWidth > b.clientWidth + 1 };
+          });
+          return {
+            scrollWidth: doc.scrollWidth,
+            innerWidth: window.innerWidth,
+            clientWidth: doc.clientWidth,
+            small: buttons.filter((b) => b.h < 44 || b.w < 44 || b.clipped),
+          };
+        })()`);
+        if (metrics.scrollWidth > metrics.innerWidth + 1 || metrics.scrollWidth > metrics.clientWidth + 1) {
+          issues.push(`desborde horizontal en ${label} a 320px: ${JSON.stringify(metrics)}`);
+        }
+        if (metrics.small.length) issues.push(`objetivos pequeños/cortados en ${label} a 320px: ${JSON.stringify(metrics.small)}`);
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+        await sleep(80);
+      };
+      const checkAllFreeConsent = async () => {
+        await evaluate(`(() => {
+          for (const c of document.querySelectorAll('main input[type="checkbox"]')) {
+            if (!c.checked) c.click();
+          }
+          return true;
+        })()`);
+        await sleep(60);
+      };
+
+      // Hoy sin IA configurada y con IA gratis disponible.
+      await load('free-ai-inactive');
+      await waitH1('Hoy');
+      await check('Hoy inactive');
+      const inactiveToday = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const buttons = Array.from(document.querySelectorAll('main button')).map((b) => b.textContent.replace(/\\s+/g, ' ').trim());
+        return { text, buttons };
+      })()`);
+      for (const expected of [
+        'Activa la IA gratis',
+        'Toma una foto y sôma calcula las calorías. Solo necesitas tu cuenta de Google.',
+        'Activar IA gratis',
+        'Usar mi propia clave',
+      ]) {
+        if (!inactiveToday.text.includes(expected)) issues.push(`falta en Hoy inactive: ${expected}`);
+      }
+      if (!inactiveToday.buttons.includes('Activar IA gratis') || !inactiveToday.buttons.includes('Usar mi propia clave')) {
+        issues.push(`botones de Hoy inactive: ${JSON.stringify(inactiveToday.buttons)}`);
+      }
+
+      await clickText('Activar IA gratis');
+      await waitH1('IA gratis de sôma');
+      await check('ia-gratis');
+      const iaConsent = await evaluate(`(() => {
+        const boxes = Array.from(document.querySelectorAll('main input[type="checkbox"]')).map((c) => ({ checked: c.checked, label: c.closest('label')?.textContent.trim() || '' }));
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const buttons = Array.from(document.querySelectorAll('main button')).map((b) => b.textContent.replace(/\\s+/g, ' ').trim());
+        return { boxes, text, buttons };
+      })()`);
+      if (iaConsent.boxes.length !== 2 || iaConsent.boxes.some((b) => b.checked)) {
+        issues.push(`casillas de IA gratis inesperadas: ${JSON.stringify(iaConsent.boxes)}`);
+      }
+      for (const expected of [
+        'IA gratis de sôma',
+        'Toma una foto o escribe lo que comiste y la IA calcula las calorías. Es gratis y no tienes que configurar nada.',
+        'Qué se envía',
+        'Las fotos y los textos que pides analizar. Si generas una rutina, también tu rango de edad, nivel de actividad, meta y preferencias.',
+        'Pasan por nuestro servidor y van a Gemini, de Google. Pueden procesarse en Estados Unidos u otros países.',
+        'Usamos el plan gratis de Gemini: Google puede guardar, leer y usar lo que envías para mejorar sus productos, también con revisores humanos. Nosotros no lo guardamos.',
+        'No envíes fotos con personas, documentos ni nada que no quieras compartir.',
+        'Qué guardamos',
+        'Tu correo de Google, este permiso y cuántos análisis haces al día. Google puede incluir tu nombre y tu foto de perfil.',
+        'Hay un límite de análisis por día. Puedes desactivarla y borrar esto en Ajustes.',
+        'Quién responde y tus derechos',
+        'Santiago Aristizabal Henao, Calle 91c #84-97, Medellín, Colombia. Correo aioniqsas@gmail.com, teléfono 301 525 3814.',
+        'Puedes conocer, corregir y borrar tus datos, pedir prueba de este permiso, retirarlo cuando quieras y quejarte ante la Superintendencia de Industria y Comercio.',
+        'Leer la política de privacidad',
+        'Tu permiso',
+        'Lo que comes y tus medidas son datos sensibles: no estás obligado a autorizar su envío. También puedes usar tu propia clave de IA.',
+        'Tengo 18 años o más.',
+        'Autorizo enviar a Google lo que pida analizar, que puede incluir datos de salud, y entiendo que Google puede leerlo y usarlo.',
+      ]) {
+        if (!iaConsent.text.includes(expected)) issues.push(`falta texto de IA gratis: ${expected}`);
+      }
+      if (!iaConsent.buttons.includes('Ahora no') || !iaConsent.buttons.includes('Activar con Google')) {
+        issues.push(`botones de ia-gratis: ${JSON.stringify(iaConsent.buttons)}`);
+      }
+      await overflowCheck('ia-gratis');
+
+      await clickText('Activar con Google');
+      await sleep(100);
+      const missingFirstFree = await evaluate(`({ alert: document.querySelector('main [role="alert"]')?.textContent || '', calls: (window.__freeAiCalls || []).filter((c) => c.cmd === 'free_ai_activate').length })`);
+      if (!missingFirstFree.alert.includes('18 años') || missingFirstFree.calls !== 0) {
+        issues.push(`validación casillas IA gratis: ${JSON.stringify(missingFirstFree)}`);
+      }
+      await evaluate(`document.querySelectorAll('main input[type="checkbox"]')[0].click()`);
+      await sleep(60);
+      await clickText('Activar con Google');
+      await sleep(80);
+      const missingSecondFree = await evaluate(`document.querySelector('main [role="alert"]')?.textContent || ''`);
+      if (!missingSecondFree.includes('autorizas enviar a Google')) issues.push(`falta aviso segunda casilla IA gratis: ${missingSecondFree}`);
+      if ((await evaluate(`(window.__freeAiCalls || []).filter((c) => c.cmd === 'free_ai_activate').length`)) !== 0) {
+        issues.push('free_ai_activate se llamó con casillas incompletas');
+      }
+      await clickText('Leer la política de privacidad');
+      await sleep(100);
+      const freePolicy = await evaluate(`({ calls: (window.__cloudCalls || []).filter((c) => c.cmd === 'open_privacy_policy').length, boxes: Array.from(document.querySelectorAll('main input[type="checkbox"]')).map((c) => c.checked) })`);
+      if (freePolicy.calls !== 1 || JSON.stringify(freePolicy.boxes) !== JSON.stringify([true, false])) {
+        issues.push(`política en ia-gratis: ${JSON.stringify(freePolicy)}`);
+      }
+      await clickText('Ahora no');
+      await waitH1('Hoy');
+      if (!(await evaluate(`document.querySelector('main')?.textContent.includes('Activa la IA gratis')`))) {
+        issues.push('Ahora no salió de ia-gratis o activó algo');
+      }
+
+      // Activar desde Hoy y volver actualizado sin reiniciar.
+      await clickText('Activar IA gratis');
+      await waitH1('IA gratis de sôma');
+      await checkAllFreeConsent();
+      await clickText('Activar con Google');
+      await waitH1('Hoy', 4000);
+      await waitFor(`!document.querySelector('main')?.textContent.includes('Activa la IA gratis')`, 3000);
+      const activatedCalls = await evaluate(`(window.__freeAiCalls || []).filter((c) => c.cmd === 'free_ai_activate')`);
+      if (!activatedCalls.length || !activatedCalls[0].adult || !activatedCalls[0].health) {
+        issues.push(`free_ai_activate flags: ${JSON.stringify(activatedCalls)}`);
+      }
+      await check('Hoy activada');
+
+      // Ajustes inactiva -> activar -> activa -> desactivar con S17.
+      await load('free-ai-inactive');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`document.querySelector('#provider')?.value === 'soma'`, 3000);
+      await check('Ajustes inactive');
+      const settingsInactive = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        return {
+          provider: document.querySelector('#provider')?.value || '',
+          options: Array.from(document.querySelector('#provider')?.options || []).map((o) => o.textContent.trim()),
+          key: !!document.querySelector('#key'),
+          model: !!document.querySelector('#model'),
+          webResearch: !!document.querySelector('button[role="switch"][aria-labelledby="web-research-sw-l"]'),
+          text,
+        };
+      })()`);
+      if (settingsInactive.provider !== 'soma' || !settingsInactive.options.includes('IA gratis de sôma')) {
+        issues.push(`proveedor IA gratis en Ajustes: ${JSON.stringify(settingsInactive)}`);
+      }
+      if (settingsInactive.key || settingsInactive.model || settingsInactive.webResearch) {
+        issues.push(`Ajustes IA gratis mostró campo de clave/modelo/búsqueda: ${JSON.stringify(settingsInactive)}`);
+      }
+      if (!settingsInactive.text.includes('Activar IA gratis') || !settingsInactive.text.includes('La IA gratis no está activada en este teléfono.')) {
+        issues.push(`texto Ajustes inactiva: ${settingsInactive.text}`);
+      }
+      await clickText('Activar IA gratis');
+      await waitH1('IA gratis de sôma');
+      await checkAllFreeConsent();
+      await clickText('Activar con Google');
+      await waitH1('Ajustes', 4000);
+      await waitFor(`document.querySelector('main')?.textContent.includes('Activa en este teléfono')`, 3000);
+      await check('Ajustes active');
+      const settingsActive = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        return { text, key: !!document.querySelector('#key'), model: !!document.querySelector('#model'), desactivar: Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.trim() === 'Desactivar') };
+      })()`);
+      if (!settingsActive.text.includes('Activa en este teléfono') || !settingsActive.desactivar) {
+        issues.push(`Ajustes activa: ${JSON.stringify(settingsActive)}`);
+      }
+      if (settingsActive.key || settingsActive.model) issues.push('Ajustes activa mostró clave o modelo');
+      await clickText('Desactivar');
+      const deactivateDialog = await expectDialog('S45 desactivar IA gratis', '¿Desactivar la IA gratis?', 'Conservar', 'Sí, desactivar');
+      if (!deactivateDialog.text.includes('Se borra tu permiso')) issues.push(`texto desactivar: ${deactivateDialog.text}`);
+      if ((await activeElementText()) !== 'Conservar') issues.push(`foco desactivar: ${await activeElementText()}`);
+      await pressEscape();
+      await waitFor(`document.querySelector('main')?.textContent.includes('Activa en este teléfono')`, 2000);
+      await clickText('Desactivar');
+      await expectDialog('S45 desactivar IA gratis 2', '¿Desactivar la IA gratis?', 'Conservar', 'Sí, desactivar');
+      await clickText('Sí, desactivar');
+      await waitFor(`document.querySelector('main')?.textContent.includes('La IA gratis no está activada')`, 3000);
+      if (!(await evaluate(`Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.trim() === 'Activar IA gratis')`))) {
+        issues.push('no volvió a inactiva tras desactivar');
+      }
+
+      // Error al desactivar: se avisa y no se finge.
+      await load('free-ai-deactivate-error');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`document.querySelector('main')?.textContent.includes('Activa en este teléfono')`, 3000);
+      await clickText('Desactivar');
+      await expectDialog('S45 desactivar IA gratis error', '¿Desactivar la IA gratis?', 'Conservar', 'Sí, desactivar');
+      await clickText('Sí, desactivar');
+      await waitFor(`(document.querySelector('main [role="alert"]')?.textContent || '').includes('No pude desactivar')`, 3000);
+      const deactivateErr = await evaluate(`({ active: document.querySelector('main')?.textContent.includes('Activa en este teléfono'), alert: document.querySelector('main [role="alert"]')?.textContent || '' })`);
+      if (!deactivateErr.active || !deactivateErr.alert.includes('No pude desactivar')) {
+        issues.push(`error al desactivar conservó estado activo: ${JSON.stringify(deactivateErr)}`);
+      }
+
+      // S46: Hoy sin plan con comidas (normal y excedido).
+      await load('sin-plan');
+      await waitH1('Hoy');
+      await check('Hoy sin plan con comidas');
+      const noPlan = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const figure = document.querySelector('main .balance .figure')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        return { text, figure, rows: document.querySelectorAll('main .ledger .line').length };
+      })()`);
+      if (noPlan.figure !== '1.135kcal' || noPlan.rows !== 2) {
+        issues.push(`Hoy sin plan normal: ${JSON.stringify(noPlan)}`);
+      }
+      for (const expected of ['Te quedan hoy', 'Llevas 865 de 2.000 kcal', 'Crea tu plan personalizado', 'Crear mi plan']) {
+        if (!noPlan.text.includes(expected)) issues.push(`falta en Hoy sin plan: ${expected}`);
+      }
+      await load('sin-plan-excedido');
+      await waitH1('Hoy');
+      await check('Hoy sin plan excedido');
+      const noPlanOver = await evaluate(`(() => {
+        const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const figure = document.querySelector('main .balance .figure')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        return { text, figure, rows: document.querySelectorAll('main .ledger .line').length };
+      })()`);
+      if (noPlanOver.figure !== '500kcal' || noPlanOver.rows !== 2) {
+        issues.push(`Hoy sin plan excedido: ${JSON.stringify(noPlanOver)}`);
+      }
+      for (const expected of ['Pasaste tu meta por', 'Llevas 2.500 de 2.000 kcal', 'Crea tu plan personalizado', 'Crear mi plan']) {
+        if (!noPlanOver.text.includes(expected)) issues.push(`falta en Hoy sin plan excedido: ${expected}`);
+      }
+
+      if (issues.length) {
+        failures.push({ name: 'S45 IA gratis y S46 sin plan', issues });
+        console.log(`FAIL S45 IA gratis y S46 sin plan\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   S45 IA gratis y S46 sin plan  ia-gratis, Hoy/Ajustes activa e inactiva, desactivar y Hoy sin plan con comidas');
       }
     }
 

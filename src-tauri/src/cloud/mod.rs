@@ -21,6 +21,7 @@ use tauri::Manager;
 
 use crate::AppState;
 pub use worker::{CloudNotifier, CloudService, CloudStatusDto, SignInDto, WorkerConfig};
+pub(crate) use worker::CONSENT_VERSION;
 
 #[derive(Clone)]
 pub struct CloudConfig {

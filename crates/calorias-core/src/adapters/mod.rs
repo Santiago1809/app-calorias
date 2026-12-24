@@ -18,6 +18,7 @@ pub enum AiRecognizer {
     Gemini(Box<GeminiRecognizer>),
     OpenAi(Box<OpenAiRecognizer>),
     Anthropic(Box<AnthropicRecognizer>),
+    Soma(Box<OpenAiRecognizer>),
 }
 
 /// Builds the provider client with the web-research flag.
@@ -43,7 +44,22 @@ pub fn build_recognizer(
             recognizer.set_web_research(web_research);
             AiRecognizer::Anthropic(Box::new(recognizer))
         }
+        AiProvider::Soma => {
+            panic!("free AI recognizer requires build_soma_recognizer")
+        }
     }
+}
+
+/// Builds the free-AI recognizer using the sôma endpoint and `apikey` header.
+pub fn build_soma_recognizer(
+    base_url: impl Into<String>,
+    publishable_key: impl Into<String>,
+    access_token: impl Into<String>,
+    model: impl Into<String>,
+) -> AiRecognizer {
+    let mut recognizer = OpenAiRecognizer::for_soma(base_url, publishable_key, access_token);
+    recognizer.set_model(model.into());
+    AiRecognizer::Soma(Box::new(recognizer))
 }
 
 impl AiRecognizer {
@@ -52,6 +68,7 @@ impl AiRecognizer {
             Self::Gemini(_) => AiProvider::Gemini,
             Self::OpenAi(_) => AiProvider::OpenAi,
             Self::Anthropic(_) => AiProvider::Anthropic,
+            Self::Soma(_) => AiProvider::Soma,
         }
     }
 
@@ -70,6 +87,9 @@ impl AiRecognizer {
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::recognize_photo(client, image, mime_type).await
             }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::recognize_photo(client, image, mime_type).await
+            }
         }
     }
 
@@ -83,6 +103,9 @@ impl AiRecognizer {
             }
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::estimate_meal_text(client, description).await
+            }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::estimate_meal_text(client, description).await
             }
         }
     }
@@ -100,6 +123,9 @@ impl AiRecognizer {
             }
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::recognize_machines(client, images).await
+            }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::recognize_machines(client, images).await
             }
         }
     }
@@ -119,6 +145,9 @@ impl AiRecognizer {
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::read_label_photo(client, image, mime_type).await
             }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::read_label_photo(client, image, mime_type).await
+            }
         }
     }
 
@@ -135,6 +164,9 @@ impl AiRecognizer {
             }
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::generate_routine_plan(client, request).await
+            }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::generate_routine_plan(client, request).await
             }
         }
     }
@@ -154,6 +186,9 @@ impl AiRecognizer {
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::council_vote(client, item_name, persona).await
             }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::council_vote(client, item_name, persona).await
+            }
         }
     }
 
@@ -171,6 +206,9 @@ impl AiRecognizer {
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::resolve_reference_names(client, names).await
             }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::resolve_reference_names(client, names).await
+            }
         }
     }
 
@@ -187,6 +225,9 @@ impl AiRecognizer {
             }
             Self::Anthropic(client) => {
                 <AnthropicRecognizer as AiPort>::list_models(client, api_key).await
+            }
+            Self::Soma(client) => {
+                <OpenAiRecognizer as AiPort>::list_models(client, api_key).await
             }
         }
     }

@@ -21,16 +21,23 @@ class MainActivity : TauriActivity() {
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
       val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-      view.setPadding(0, maxOf(bars.top, cutout.top), 0, 0)
+      // Edge-to-edge windows are not resized for the keyboard: shrink the page
+      // ourselves so the focused field is never hidden behind it.
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+      val keyboardOpen = ime.bottom > bars.bottom
+      view.setPadding(0, maxOf(bars.top, cutout.top), 0, if (keyboardOpen) ime.bottom else 0)
+      val bottomBar = if (keyboardOpen) 0 else bars.bottom
+      val bottomCutout = if (keyboardOpen) 0 else cutout.bottom
       WindowInsetsCompat.Builder(insets)
         .setInsets(
           WindowInsetsCompat.Type.systemBars(),
-          Insets.of(bars.left, 0, bars.right, bars.bottom),
+          Insets.of(bars.left, 0, bars.right, bottomBar),
         )
         .setInsets(
           WindowInsetsCompat.Type.displayCutout(),
-          Insets.of(cutout.left, 0, cutout.right, cutout.bottom),
+          Insets.of(cutout.left, 0, cutout.right, bottomCutout),
         )
+        .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
         .build()
     }
   }

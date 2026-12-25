@@ -161,6 +161,10 @@ enum Screen {
     NubeEscribir,
     NubeActiva,
     IaGratis,
+    Tutorial1,
+    Tutorial2,
+    Tutorial3,
+    Tutorial4,
 }
 
 impl Screen {
@@ -193,6 +197,7 @@ impl Screen {
             Screen::NubeComprobar => "Comprueba tu frase",
             Screen::NubeEscribir => "Escribe tu frase",
             Screen::IaGratis => "IA gratis de sôma",
+            Screen::Tutorial1 | Screen::Tutorial2 | Screen::Tutorial3 | Screen::Tutorial4 => "Tutorial",
         }
     }
 
@@ -229,6 +234,10 @@ impl Screen {
             Screen::NubeEscribir => "nube_escribir",
             Screen::NubeActiva => "nube_activa",
             Screen::IaGratis => "ia-gratis",
+            Screen::Tutorial1 => "tutorial-1",
+            Screen::Tutorial2 => "tutorial-2",
+            Screen::Tutorial3 => "tutorial-3",
+            Screen::Tutorial4 => "tutorial-4",
         }
     }
 
@@ -280,6 +289,10 @@ impl Screen {
             "nube_escribir" => Screen::NubeEscribir,
             "nube_activa" => Screen::NubeActiva,
             "ia-gratis" | "ia_gratis" => Screen::IaGratis,
+            "tutorial-1" | "tutorial_1" => Screen::Tutorial1,
+            "tutorial-2" | "tutorial_2" => Screen::Tutorial2,
+            "tutorial-3" | "tutorial_3" => Screen::Tutorial3,
+            "tutorial-4" | "tutorial_4" => Screen::Tutorial4,
             _ => return None,
         })
     }
@@ -758,6 +771,12 @@ struct Ctx {
     nav_settle_replace: RwSignal<Option<NavStack<Screen>>>,
     cloud: CloudUi,
     free_ai: FreeAiUi,
+    tutorial_ready: RwSignal<bool>,
+    tutorial_key: RwSignal<String>,
+    tutorial_reveal: RwSignal<bool>,
+    tutorial_busy: RwSignal<bool>,
+    tutorial_error: RwSignal<Option<String>>,
+    tutorial_seq: RwSignal<u64>,
     confirm_copy: RwSignal<Option<ConfirmDialogCopy>>,
     confirm_meta: RwSignal<Option<ConfirmMeta>>,
     confirm_guard: RwSignal<bool>,
@@ -1148,6 +1167,9 @@ fn update_card_view(ctx: Ctx) -> AnyView {
 fn update_slot(ctx: Ctx) -> AnyView {
     view! {
         {move || {
+            if tutorial_step_of(ctx.screen.get()).is_some() {
+                return None;
+            }
             let available = ctx
                 .update_check
                 .with(|c| c.as_ref().is_some_and(|i| i.available));
@@ -5853,6 +5875,359 @@ fn VoiceView(ctx: Ctx) -> impl IntoView {
     }
 }
 
+
+const TUTORIAL_KEY_EMPTY: &str = "Pega tu clave para continuar.";
+const TUTORIAL_KEY_OTHER: &str = "No pude comprobar la clave. Vuelve a intentar.";
+
+fn tutorial_step_of(screen: Screen) -> Option<u8> {
+    match screen {
+        Screen::Tutorial1 => Some(1),
+        Screen::Tutorial2 => Some(2),
+        Screen::Tutorial3 => Some(3),
+        Screen::Tutorial4 => Some(4),
+        _ => None,
+    }
+}
+
+fn tutorial_screen_for_step(step: u8) -> Option<Screen> {
+    match step {
+        1 => Some(Screen::Tutorial1),
+        2 => Some(Screen::Tutorial2),
+        3 => Some(Screen::Tutorial3),
+        4 => Some(Screen::Tutorial4),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TutorialFinish {
+    Home,
+    Plan,
+    Settings,
+}
+
+fn finish_tutorial(ctx: Ctx, target: TutorialFinish) {
+    let origin = ctx.screen.get_untracked();
+    if tutorial_step_of(origin).is_none() {
+        return;
+    }
+    spawn_local(async move {
+        let _ = bridge::tutorial_set_state("done").await;
+        if ctx.screen.get_untracked() != origin {
+            return;
+        }
+        nav(ctx, NavOp::ResetToHome);
+        match target {
+            TutorialFinish::Home => {}
+            TutorialFinish::Plan => open_plan(ctx),
+            TutorialFinish::Settings => open_settings(ctx),
+        }
+    });
+}
+
+fn go_tutorial_step(ctx: Ctx, from: Screen, step: u8, target: Screen) {
+    spawn_local(async move {
+        let _ = bridge::tutorial_set_state(&step.to_string()).await;
+        if ctx.screen.get_untracked() != from {
+            return;
+        }
+        nav(ctx, NavOp::Push(target));
+    });
+}
+
+fn tutorial_check_key_clicked(ctx: Ctx) {
+    if ctx.tutorial_busy.get_untracked() {
+        return;
+    }
+    let key = logic::normalize_tutorial_key(&ctx.tutorial_key.get_untracked());
+    if key.is_empty() {
+        ctx.tutorial_error.set(Some(TUTORIAL_KEY_EMPTY.to_string()));
+        return;
+    }
+    ctx.tutorial_error.set(None);
+    ctx.tutorial_busy.set(true);
+    let seq = ctx.tutorial_seq.get_untracked().wrapping_add(1);
+    ctx.tutorial_seq.set(seq);
+    spawn_local(async move {
+        // Persist step 3 first so the backend can verify where the person is.
+        let _ = bridge::tutorial_set_state("3").await;
+        if ctx.tutorial_seq.get_untracked() != seq
+            || ctx.screen.get_untracked() != Screen::Tutorial3
+        {
+            return;
+        }
+        match bridge::tutorial_check_key(&key).await {
+            Ok(()) => {
+                if ctx.tutorial_seq.get_untracked() != seq
+                    || ctx.screen.get_untracked() != Screen::Tutorial3
+                {
+                    return;
+                }
+                match bridge::tutorial_save_key(&key).await {
+                    Ok(result) if result.saved => {
+                        if ctx.tutorial_seq.get_untracked() != seq
+                            || ctx.screen.get_untracked() != Screen::Tutorial3
+                        {
+                            return;
+                        }
+                        ctx.tutorial_busy.set(false);
+                        ctx.tutorial_key.set(String::new());
+                        ctx.tutorial_reveal.set(false);
+                        ctx.tutorial_ready.set(true);
+                        nav(ctx, NavOp::Push(Screen::Tutorial4));
+                    }
+                    Ok(_) | Err(_) => {
+                        if ctx.tutorial_seq.get_untracked() == seq
+                            && ctx.screen.get_untracked() == Screen::Tutorial3
+                        {
+                            ctx.tutorial_busy.set(false);
+                            ctx.tutorial_error.set(Some(TUTORIAL_KEY_OTHER.to_string()));
+                        }
+                    }
+                }
+            }
+            Err(message) => {
+                if ctx.tutorial_seq.get_untracked() != seq
+                    || ctx.screen.get_untracked() != Screen::Tutorial3
+                {
+                    return;
+                }
+                ctx.tutorial_busy.set(false);
+                ctx.tutorial_error.set(Some(message));
+            }
+        }
+    });
+}
+
+fn start_tutorial_from_settings(ctx: Ctx) {
+    ctx.tutorial_key.set(String::new());
+    ctx.tutorial_reveal.set(false);
+    ctx.tutorial_busy.set(false);
+    ctx.tutorial_error.set(None);
+    let seq = ctx.tutorial_seq.get_untracked().wrapping_add(1);
+    ctx.tutorial_seq.set(seq);
+    spawn_local(async move {
+        let ready = match bridge::tutorial_begin().await {
+            Ok(dto) => dto.has_ai_ready,
+            Err(_) => {
+                ctx.form.with(|f| f.providers.iter().any(|p| p.has_api_key))
+                    || ctx.free_ai.active.get_untracked()
+            }
+        };
+        if ctx.screen.get_untracked() != Screen::Ajustes {
+            return;
+        }
+        ctx.tutorial_ready.set(ready);
+        nav(ctx, NavOp::Push(Screen::Tutorial1));
+    });
+}
+
+fn tutorial_topbar(ctx: Ctx, step: u8, with_back: bool) -> AnyView {
+    let skip = move |_| finish_tutorial(ctx, TutorialFinish::Home);
+    view! {
+        <header class="topbar tutorial-bar">
+            {if with_back {
+                view! {
+                    <button type="button" class="icon-btn" aria-label="Paso anterior" on:click=move |_| request_back(ctx)>
+                        <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                    </button>
+                }.into_any()
+            } else {
+                view! { <img class="brand-logo" src="img/logo.svg" alt="sôma" /> }.into_any()
+            }}
+            <span class="tutorial-count">{format!("Paso {step} de 4")}</span>
+            <button type="button" class="btn-text" on:click=skip>"Saltar"</button>
+        </header>
+    }
+    .into_any()
+}
+
+fn tutorial_open_ai_studio(ctx: Ctx) {
+    spawn_local(async move {
+        if let Err(message) = bridge::open_ai_studio().await {
+            ctx.tutorial_error.set(Some(message));
+        }
+    });
+}
+
+#[component]
+fn Tutorial1View(ctx: Ctx) -> impl IntoView {
+    let next = move |_| go_tutorial_step(ctx, Screen::Tutorial1, 2, Screen::Tutorial2);
+    view! {
+        <main class="screen tutorial">
+            {tutorial_topbar(ctx, 1, false)}
+            <h1 class="title tutorial-title" tabindex="-1">"Tómale foto a tu plato"</h1>
+            <p class="tutorial-lead">"sôma reconoce lo que hay y calcula las calorías. Tú revisas, corriges si hace falta y guardas."</p>
+            <figure class="tutorial-example">
+                <img src="img/almuerzo.svg" alt="" />
+                <figcaption>"Ejemplo"</figcaption>
+                <ul>
+                    <li><span>"Arroz blanco, 150 g"</span><b>"195 kcal"</b></li>
+                    <li><span>"Pollo a la plancha, 120 g"</span><b>"198 kcal"</b></li>
+                    <li><span>"Ensalada, 80 g"</span><b>"20 kcal"</b></li>
+                    <li><span>"Jugo de mora, 200 ml"</span><b>"90 kcal"</b></li>
+                </ul>
+            </figure>
+            <nav class="dock">
+                <button type="button" class="btn btn-primary" on:click=next>"Siguiente"</button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn Tutorial2View(ctx: Ctx) -> impl IntoView {
+    let next = move |_| go_tutorial_step(ctx, Screen::Tutorial2, 3, Screen::Tutorial3);
+    view! {
+        <main class="screen tutorial">
+            {tutorial_topbar(ctx, 2, true)}
+            <h1 class="title tutorial-title" tabindex="-1">"Cuatro formas de anotar"</h1>
+            <p class="tutorial-lead">"Están siempre abajo, en la pantalla de inicio."</p>
+            <ul class="tutorial-ways">
+                <li>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-camera"></use></svg>
+                    <div><b>"Tomar foto"</b><p>"Con el plato servido, desde arriba."</p></div>
+                </li>
+                <li>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-gallery"></use></svg>
+                    <div><b>"Elegir de la galería"</b><p>"Si ya tomaste la foto antes."</p></div>
+                </li>
+                <li>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-pencil"></use></svg>
+                    <div><b>"Escribir o dictar"</b><p>"Por ejemplo: «dos arepas con queso»."</p></div>
+                </li>
+                <li>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-barcode"></use></svg>
+                    <div><b>"Escanear el código de barras"</b><p>"Para productos empacados, incluso sin clave de IA."</p></div>
+                </li>
+            </ul>
+            <nav class="dock">
+                <button type="button" class="btn btn-primary" on:click=next>"Siguiente"</button>
+            </nav>
+        </main>
+    }
+}
+
+#[component]
+fn Tutorial3View(ctx: Ctx) -> impl IntoView {
+    let open_ai = move |_| tutorial_open_ai_studio(ctx);
+    let key_input = move |ev: web_sys::Event| {
+        ctx.tutorial_key.set(event_value(&ev));
+        ctx.tutorial_error.set(None);
+    };
+    let toggle_reveal = move |_| ctx.tutorial_reveal.update(|v| *v = !*v);
+    let check = move |_| tutorial_check_key_clicked(ctx);
+    let now_later = move |_| go_tutorial_step(ctx, Screen::Tutorial3, 4, Screen::Tutorial4);
+    let already_ready_next = move |_| {
+        if ctx.screen.get_untracked() == Screen::Tutorial3 {
+            go_tutorial_step(ctx, Screen::Tutorial3, 4, Screen::Tutorial4);
+        }
+    };
+    let other_keys = move |_| finish_tutorial(ctx, TutorialFinish::Settings);
+    view! {
+        <main class="screen tutorial">
+            {tutorial_topbar(ctx, 3, true)}
+            <h1 class="title tutorial-title" tabindex="-1">"Consigue tu clave gratis"</h1>
+            {move || if ctx.tutorial_ready.get() {
+                view! {
+                    <p class="tutorial-lead" role="status">"Ya tienes la IA lista."</p>
+                    <nav class="dock">
+                        <button type="button" class="btn btn-primary wide" on:click=already_ready_next>"Siguiente"</button>
+                    </nav>
+                }.into_any()
+            } else {
+                view! {
+                    <p class="tutorial-lead">"Es como una contraseña que le permite a sôma usar la IA de Google. Se hace una sola vez."</p>
+                    <ol class="tutorial-steps">
+                        <li>
+                            <div>
+                                <b>"Abre la página de Google"</b>
+                                <p>"Entra con tu cuenta de Google y acepta las condiciones. Debes tener 18 años o más."</p>
+                                <button type="button" class="btn btn-secondary" on:click=open_ai>"Abrir Google AI Studio"</button>
+                            </div>
+                        </li>
+                        <li>
+                            <div>
+                                <b>"Copia la clave"</b>
+                                <p>"Si ya aparece una, cópiala. Si no, toca «Crear clave de API» (o «Create API key») y cópiala."</p>
+                            </div>
+                        </li>
+                        <li>
+                            <div>
+                                <b>"Vuelve a sôma y pégala"</b>
+                                <div class="field">
+                                    <label for="tutorial-key">"Tu clave de Gemini"</label>
+                                    <div class="input">
+                                        <input
+                                            id="tutorial-key"
+                                            type=move || if ctx.tutorial_reveal.get() { "text" } else { "password" }
+                                            autocomplete="off"
+                                            autocapitalize="off"
+                                            spellcheck="false"
+                                            placeholder="Pega aquí la clave"
+                                            prop:value=move || ctx.tutorial_key.get()
+                                            on:input=key_input
+                                        />
+                                        <button
+                                            type="button"
+                                            aria-label=move || if ctx.tutorial_reveal.get() { "Ocultar clave" } else { "Mostrar clave" }
+                                            aria-controls="tutorial-key"
+                                            on:click=toggle_reveal
+                                        >
+                                            {move || if ctx.tutorial_reveal.get() { "Ocultar" } else { "Mostrar" }}
+                                        </button>
+                                    </div>
+                                    <p class="help">"Se guarda cifrada solo en este teléfono."</p>
+                                </div>
+                            </div>
+                        </li>
+                    </ol>
+                    <p class="help tutorial-note">"Con la clave gratuita, Google puede leer y usar lo que envías para mejorar sus productos, así que evita las fotos con personas o documentos."</p>
+                    {move || ctx.tutorial_error.get().map(|message| view! {
+                        <p class="help" role="alert" style="color:var(--danger)">{message}</p>
+                    })}
+                    <button type="button" class="btn-text tutorial-other" on:click=other_keys>"Tengo clave de OpenAI o Anthropic"</button>
+                    <nav class="dock">
+                        <button type="button" class="btn btn-secondary" on:click=now_later>"Ahora no"</button>
+                        <button
+                            type="button"
+                            class="btn btn-primary wide"
+                            class:loading=move || ctx.tutorial_busy.get()
+                            disabled=move || ctx.tutorial_busy.get()
+                            on:click=check
+                        >
+                            {move || if ctx.tutorial_busy.get() { Some(view! { <span class="spinner" aria-hidden="true"></span> }) } else { None }}
+                            "Comprobar clave"
+                        </button>
+                    </nav>
+                }.into_any()
+            }}
+        </main>
+    }
+}
+
+#[component]
+fn Tutorial4View(ctx: Ctx) -> impl IntoView {
+    let later = move |_| finish_tutorial(ctx, TutorialFinish::Home);
+    let create_plan = move |_| finish_tutorial(ctx, TutorialFinish::Plan);
+    view! {
+        <main class="screen tutorial">
+            {tutorial_topbar(ctx, 4, true)}
+            <h1 class="title tutorial-title" tabindex="-1">"Tu meta del día"</h1>
+            <p class="tutorial-lead">"Con tu peso, estatura y actividad, sôma calcula cuántas calorías te convienen. Sin plan, usa una meta provisional de 2.000 kcal."</p>
+            <ul class="facts">
+                <li>"El número grande del inicio es lo que te queda por comer hoy."</li>
+                <li>"Las cantidades son estimaciones y no reemplazan a un profesional de la salud."</li>
+                <li>"Puedes volver a ver este tutorial en Ajustes."</li>
+            </ul>
+            <nav class="dock">
+                <button type="button" class="btn btn-secondary" on:click=later>"Más tarde"</button>
+                <button type="button" class="btn btn-primary wide" on:click=create_plan>"Crear mi plan"</button>
+            </nav>
+        </main>
+    }
+}
+
 #[component]
 fn SettingsView(ctx: Ctx) -> impl IntoView {
     let back = move |_| request_back(ctx);
@@ -6074,6 +6449,13 @@ fn SettingsView(ctx: Ctx) -> impl IntoView {
                         }
                     })
                 }}
+                <button type="button" class="nav-row" on:click=move |_| start_tutorial_from_settings(ctx)>
+                    <span>
+                        <strong>"Ver el tutorial"</strong>
+                        <small>"Vuelve a ver cómo funciona sôma"</small>
+                    </span>
+                    <svg aria-hidden="true" focusable="false"><use href="#i-back"></use></svg>
+                </button>
                 <button type="button" class="nav-row" on:click=move |_| open_datos(ctx)>
                     <span>
                         <strong>"Tus datos"</strong>
@@ -10766,6 +11148,12 @@ fn App() -> impl IntoView {
         nav_settle_replace: RwSignal::new(None),
         cloud: CloudUi::new(),
         free_ai: FreeAiUi::new(),
+        tutorial_ready: RwSignal::new(false),
+        tutorial_key: RwSignal::new(String::new()),
+        tutorial_reveal: RwSignal::new(false),
+        tutorial_busy: RwSignal::new(false),
+        tutorial_error: RwSignal::new(None),
+        tutorial_seq: RwSignal::new(0),
         confirm_copy: RwSignal::new(None),
         confirm_meta: RwSignal::new(None),
         confirm_guard: RwSignal::new(false),
@@ -10930,6 +11318,34 @@ fn App() -> impl IntoView {
         }
     });
 
+    // Saves the step the person is on. An effect sees only the final screen, so
+    // rebuilding the stack on resume never stores an intermediate step.
+    Effect::new(move |_| {
+        if let Some(step) = tutorial_step_of(ctx.screen.get()) {
+            spawn_local(async move {
+                let _ = bridge::tutorial_set_state(&step.to_string()).await;
+            });
+        }
+    });
+
+    // Leaving step 3 cancels a running key check and wipes the typed key.
+    Effect::new(move |_| {
+        let screen = ctx.screen.get();
+        if screen != Screen::Tutorial3
+            && (ctx.tutorial_busy.get_untracked()
+                || !ctx.tutorial_key.get_untracked().is_empty()
+                || ctx.tutorial_reveal.get_untracked()
+                || ctx.tutorial_error.get_untracked().is_some())
+        {
+            let seq = ctx.tutorial_seq.get_untracked().wrapping_add(1);
+            ctx.tutorial_seq.set(seq);
+            ctx.tutorial_busy.set(false);
+            ctx.tutorial_key.set(String::new());
+            ctx.tutorial_reveal.set(false);
+            ctx.tutorial_error.set(None);
+        }
+    });
+
     // popstate keeps the S16 stack aligned with browser/Android back.
     Effect::new(move |_| {
         let Some(window) = web_sys::window() else {
@@ -11058,6 +11474,16 @@ fn App() -> impl IntoView {
     });
 
     spawn_local(async move {
+        if let Ok(status) = bridge::tutorial_status().await {
+            ctx.tutorial_ready.set(status.has_ai_ready);
+            if status.show && (1..=4).contains(&status.step) {
+                for step in 1..=status.step {
+                    if let Some(target) = tutorial_screen_for_step(step) {
+                        nav(ctx, NavOp::Push(target));
+                    }
+                }
+            }
+        }
         let date = bridge::today_local_ymd();
         match bridge::load_today(&date).await {
             Ok(today) => ctx.today.set(today),
@@ -11135,6 +11561,10 @@ fn App() -> impl IntoView {
                 Screen::NubeEscribir => view! { <CloudWriteView ctx=ctx /> }.into_any(),
                 Screen::NubeActiva => view! { <CloudActiveView ctx=ctx /> }.into_any(),
                 Screen::IaGratis => view! { <IaGratisView ctx=ctx /> }.into_any(),
+                Screen::Tutorial1 => view! { <Tutorial1View ctx=ctx /> }.into_any(),
+                Screen::Tutorial2 => view! { <Tutorial2View ctx=ctx /> }.into_any(),
+                Screen::Tutorial3 => view! { <Tutorial3View ctx=ctx /> }.into_any(),
+                Screen::Tutorial4 => view! { <Tutorial4View ctx=ctx /> }.into_any(),
             }
         }}
         <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">

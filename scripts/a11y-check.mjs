@@ -207,6 +207,39 @@ function mockScript() {
     let freeAiActive = scenario === 'free-ai-active' || scenario === 'free-ai-deactivate-error';
     window.__freeAiCalls = [];
     window.__cloudCalls = [];
+    window.__tutorialCalls = [];
+    window.__settingsCalls = [];
+    window.__sawHoyBeforeTutorial = false;
+    window.__tutorialSeen = false;
+    try {
+      const tutorialObserver = new MutationObserver(() => {
+        const h = document.querySelector('main h1');
+        if (!h) return;
+        const text = (h.textContent || '').trim();
+        if (
+          text.includes('Tómale foto') ||
+          text.includes('Cuatro formas') ||
+          text.includes('Consigue tu clave') ||
+          text.includes('Tu meta del día')
+        ) {
+          window.__tutorialSeen = true;
+        } else if (text === 'Hoy' && !window.__tutorialSeen) {
+          window.__sawHoyBeforeTutorial = true;
+        }
+      });
+      tutorialObserver.observe(document, { childList: true, subtree: true, characterData: true });
+    } catch (_) {}
+    const tutorialStatusFor = () => {
+      if (scenario === 'tutorial-resume') return { show: true, step: 2, has_ai_ready: false };
+      if (scenario === 'tutorial-step4') return { show: true, step: 4, has_ai_ready: false };
+      if (scenario === 'tutorial-other' || scenario.startsWith('tutorial-key-')) {
+        return { show: true, step: 3, has_ai_ready: false };
+      }
+      if (scenario === 'tutorial' || scenario === 'tutorial-update') {
+        return { show: true, step: 1, has_ai_ready: false };
+      }
+      return { show: false, step: 0, has_ai_ready: false };
+    };
     const realMediaDevices = navigator.mediaDevices;
     const realGetUserMedia =
       realMediaDevices && realMediaDevices.getUserMedia
@@ -874,6 +907,7 @@ function mockScript() {
           };
         }
         case 'save_settings':
+          window.__settingsCalls.push({ provider: p.provider, api_key: p.api_key, model: p.model });
           return null;
         case 'delete_ai_key': {
           window.__deletedAiKeys = window.__deletedAiKeys || [];
@@ -936,7 +970,7 @@ function mockScript() {
         case 'app_version':
           return '0.4.2';
         case 'check_update':
-          if (scenario === 'update' || scenario === 'update-slow') {
+          if (scenario === 'update' || scenario === 'update-slow' || scenario === 'tutorial-update') {
             return {
               current_version: '0.4.2',
               latest_version: '0.4.3',
@@ -1233,6 +1267,41 @@ function mockScript() {
           return { needs_permission: false };
         case 'open_update_url':
           return null;
+        case 'open_ai_studio':
+          window.__tutorialCalls.push({ cmd: 'open_ai_studio' });
+          if (scenario === 'tutorial-open-error') throw 'No pude abrir el navegador.';
+          return null;
+        case 'tutorial_status':
+          return tutorialStatusFor();
+        case 'tutorial_begin':
+          window.__tutorialCalls.push({ cmd: 'tutorial_begin' });
+          return { has_ai_ready: scenario === 'tutorial-from-settings' };
+        case 'tutorial_set_state':
+          window.__tutorialCalls.push({ cmd: 'tutorial_set_state', step: p.step });
+          return null;
+        case 'tutorial_check_key':
+          window.__tutorialCalls.push({ cmd: 'tutorial_check_key', key: p.key });
+          if (scenario === 'tutorial-key-rejected') {
+            throw 'Google no aceptó la clave. Si la acabas de crear, espera un minuto y vuelve a intentar.';
+          }
+          if (scenario === 'tutorial-key-network') {
+            throw 'No hay conexión. Revisa tu internet y vuelve a intentar.';
+          }
+          if (scenario === 'tutorial-key-other') {
+            throw 'No pude comprobar la clave. Vuelve a intentar.';
+          }
+          if (scenario === 'tutorial-key-slow-leave') {
+            await delay(700);
+            return null;
+          }
+          if (scenario === 'tutorial') {
+            await delay(250);
+            return null;
+          }
+          return null;
+        case 'tutorial_save_key':
+          window.__tutorialCalls.push({ cmd: 'tutorial_save_key', key: p.key });
+          return { saved: true };
         case 'open_privacy_policy':
           window.__cloudCalls.push({ cmd: 'open_privacy_policy' });
           if (scenario === 'cloud-policy-error') throw 'No pude abrir el navegador.';
@@ -6315,6 +6384,382 @@ async function main() {
         console.log(`FAIL S48 IA gratis cerrada\n     - ${issues.join('\n     - ')}`);
       } else {
         console.log('OK   S48 IA gratis cerrada  Hoy con aviso de clave propia y Ajustes sin IA gratis');
+      }
+    }
+
+    // ---------- S49: tutorial de primera vez ----------
+    {
+      const issues = [];
+      const tutorialCalls = () => evaluate(`window.__tutorialCalls || []`);
+      const assertTargets = async (label) => {
+        const small = await evaluate(`(() => {
+          const els = Array.from(document.querySelectorAll('main button, main a[href], main [role="button"]'));
+          return els.filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && (r.width < 47.5 || r.height < 47.5);
+          }).map((el) => ({
+            text: (el.getAttribute('aria-label') || el.textContent || '').replace(/\\s+/g, ' ').trim(),
+            w: Math.round(el.getBoundingClientRect().width),
+            h: Math.round(el.getBoundingClientRect().height),
+          }));
+        })()`);
+        if (small.length) issues.push(`${label}: objetivos táctiles <48px ${JSON.stringify(small)}`);
+        const field = await evaluate(`(() => {
+          const input = document.querySelector('#tutorial-key');
+          if (!input) return null;
+          const r = input.closest('.input')?.getBoundingClientRect();
+          return r ? { w: Math.round(r.width), h: Math.round(r.height) } : null;
+        })()`);
+        if (field && (field.w < 47.5 || field.h < 47.5)) {
+          issues.push(`${label}: campo clave <48px ${JSON.stringify(field)}`);
+        }
+      };
+      const assertHeadingFocus = async (label, expected) => {
+        const state = await evaluate(`(() => {
+          const h = document.querySelector('main h1');
+          return { text: h?.textContent?.trim() || '', focused: document.activeElement === h };
+        })()`);
+        if (!state.text.includes(expected) || !state.focused) {
+          issues.push(`${label}: título/foco ${JSON.stringify(state)}`);
+        }
+      };
+      const assertNoSettingsWrite = async (label) => {
+        const state = await evaluate(`({
+          saves: (window.__settingsCalls || []).length,
+          deleted: (window.__deletedAiKeys || []).length,
+          check: (window.__tutorialCalls || []).filter((c) => c.cmd === 'tutorial_check_key').length,
+          saveKey: (window.__tutorialCalls || []).filter((c) => c.cmd === 'tutorial_save_key').length,
+        })`);
+        if (state.saves || state.deleted || state.check || state.saveKey) {
+          issues.push(`${label}: tocó clave/proveedor ${JSON.stringify(state)}`);
+        }
+      };
+
+      // Fresh open: never shows Hoy first, all four steps, exact copy, one request on double tap.
+      await load('tutorial');
+      await waitH1('Tómale foto a tu plato');
+      await check('S49 Tutorial 1');
+      await assertHeadingFocus('Tutorial 1', 'Tómale foto a tu plato');
+      await assertTargets('Tutorial 1');
+      const t1 = await evaluate(`({
+        count: document.querySelector('.tutorial-count')?.textContent.trim() || '',
+        text: document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        img: document.querySelector('.tutorial-example img')?.getAttribute('src') || '',
+        alt: document.querySelector('.tutorial-example img')?.getAttribute('alt'),
+        rows: document.querySelectorAll('.tutorial-example li').length,
+        sawHoy: window.__sawHoyBeforeTutorial === true,
+        state: history.state === null ? '' : String(history.state),
+      })`);
+      for (const expected of [
+        'Paso 1 de 4',
+        'Tómale foto a tu plato',
+        'sôma reconoce lo que hay y calcula las calorías. Tú revisas, corriges si hace falta y guardas.',
+        'Ejemplo',
+        'Arroz blanco, 150 g', '195 kcal',
+        'Pollo a la plancha, 120 g', '198 kcal',
+        'Ensalada, 80 g', '20 kcal',
+        'Jugo de mora, 200 ml', '90 kcal',
+        'Siguiente', 'Saltar',
+      ]) {
+        if (!t1.text.includes(expected)) issues.push(`Tutorial 1 falta: ${expected}`);
+      }
+      if (t1.count !== 'Paso 1 de 4') issues.push(`Tutorial 1 contador: ${t1.count}`);
+      if (t1.img !== 'img/almuerzo.svg' || t1.alt !== '' || t1.rows !== 4) {
+        issues.push(`Tutorial 1 ejemplo: ${JSON.stringify(t1)}`);
+      }
+      if (t1.sawHoy) issues.push('Tutorial: Hoy apareció antes del tutorial en primera apertura');
+      if (!t1.state.includes('tutorial-1')) issues.push(`Tutorial 1 historial: ${t1.state}`);
+
+      await clickText('Siguiente');
+      await waitH1('Cuatro formas de anotar');
+      await check('S49 Tutorial 2');
+      await assertHeadingFocus('Tutorial 2', 'Cuatro formas de anotar');
+      await assertTargets('Tutorial 2');
+      const t2 = await evaluate(`({
+        count: document.querySelector('.tutorial-count')?.textContent.trim() || '',
+        text: document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        ways: document.querySelectorAll('.tutorial-ways li').length,
+      })`);
+      for (const expected of [
+        'Paso 2 de 4',
+        'Cuatro formas de anotar',
+        'Están siempre abajo, en la pantalla de inicio.',
+        'Tomar foto', 'Con el plato servido, desde arriba.',
+        'Elegir de la galería', 'Si ya tomaste la foto antes.',
+        'Escribir o dictar', 'Por ejemplo: «dos arepas con queso».',
+        'Escanear el código de barras', 'Para productos empacados, incluso sin clave de IA.',
+      ]) {
+        if (!t2.text.includes(expected)) issues.push(`Tutorial 2 falta: ${expected}`);
+      }
+      if (t2.count !== 'Paso 2 de 4' || t2.ways !== 4) issues.push(`Tutorial 2: ${JSON.stringify(t2)}`);
+
+      await clickText('Siguiente');
+      await waitH1('Consigue tu clave gratis');
+      await check('S49 Tutorial 3');
+      await assertHeadingFocus('Tutorial 3', 'Consigue tu clave gratis');
+      await assertTargets('Tutorial 3');
+      const t3 = await evaluate(`({
+        count: document.querySelector('.tutorial-count')?.textContent.trim() || '',
+        text: document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        steps: document.querySelectorAll('.tutorial-steps li').length,
+        label: document.querySelector('label[for="tutorial-key"]')?.textContent.trim() || '',
+        placeholder: document.querySelector('#tutorial-key')?.getAttribute('placeholder') || '',
+        type: document.querySelector('#tutorial-key')?.getAttribute('type') || '',
+      })`);
+      for (const expected of [
+        'Paso 3 de 4',
+        'Consigue tu clave gratis',
+        'Es como una contraseña que le permite a sôma usar la IA de Google. Se hace una sola vez.',
+        'Abre la página de Google',
+        'Entra con tu cuenta de Google y acepta las condiciones. Debes tener 18 años o más.',
+        'Abrir Google AI Studio',
+        'Copia la clave',
+        'Si ya aparece una, cópiala. Si no, toca «Crear clave de API» (o «Create API key») y cópiala.',
+        'Vuelve a sôma y pégala',
+        'Tu clave de Gemini',
+        'Se guarda cifrada solo en este teléfono.',
+        'Con la clave gratuita, Google puede leer y usar lo que envías para mejorar sus productos, así que evita las fotos con personas o documentos.',
+        'Tengo clave de OpenAI o Anthropic',
+        'Ahora no', 'Comprobar clave',
+      ]) {
+        if (!t3.text.includes(expected)) issues.push(`Tutorial 3 falta: ${expected}`);
+      }
+      if (t3.count !== 'Paso 3 de 4' || t3.steps !== 3 || t3.label !== 'Tu clave de Gemini' || t3.placeholder !== 'Pega aquí la clave' || t3.type !== 'password') {
+        issues.push(`Tutorial 3 estructura: ${JSON.stringify(t3)}`);
+      }
+
+      await clickText('Abrir Google AI Studio');
+      await waitFor(`(window.__tutorialCalls || []).filter((c) => c.cmd === 'open_ai_studio').length === 1`, 2000);
+
+      // Empty key: no request, exact message.
+      await clickText('Comprobar clave');
+      await waitFor(`(document.querySelector('main [role="alert"]')?.textContent || '').includes('Pega tu clave para continuar.')`, 2000);
+      const emptyErr = await evaluate(`({ alert: document.querySelector('main [role="alert"]')?.textContent || '', checks: (window.__tutorialCalls || []).filter((c) => c.cmd === 'tutorial_check_key').length })`);
+      if (emptyErr.alert.trim() !== 'Pega tu clave para continuar.' || emptyErr.checks !== 0) {
+        issues.push(`Tutorial 3 clave vacía: ${JSON.stringify(emptyErr)}`);
+      }
+
+      // Spaces and line breaks are removed; double tap sends one check; success advances to step 4.
+      await fill('#tutorial-key', '  clave \n con espacios \t 123  ');
+      await evaluate(`(() => {
+        const b = Array.from(document.querySelectorAll('main button')).find((el) => el.textContent.includes('Comprobar clave'));
+        if (!b) return false;
+        b.click();
+        b.click();
+        return true;
+      })()`);
+      await waitH1('Tu meta del día', 5000);
+      await check('S49 Tutorial 4');
+      await assertHeadingFocus('Tutorial 4', 'Tu meta del día');
+      await assertTargets('Tutorial 4');
+      await waitFor(`(window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_set_state' && c.step === '4')`, 2000);
+      const keyCalls = await tutorialCalls();
+      const checks = keyCalls.filter((c) => c.cmd === 'tutorial_check_key');
+      const saves = keyCalls.filter((c) => c.cmd === 'tutorial_save_key');
+      if (checks.length !== 1) issues.push(`Tutorial doble toque envió ${checks.length} comprobaciones`);
+      if (checks[0]?.key !== 'claveconespacios123') issues.push(`Tutorial clave sin espacios: ${JSON.stringify(checks[0])}`);
+      if (saves.length !== 1 || saves[0]?.key !== 'claveconespacios123') issues.push(`Tutorial guardado: ${JSON.stringify(saves)}`);
+
+      const t4 = await evaluate(`({
+        count: document.querySelector('.tutorial-count')?.textContent.trim() || '',
+        text: document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        facts: document.querySelectorAll('.facts li').length,
+      })`);
+      for (const expected of [
+        'Paso 4 de 4',
+        'Tu meta del día',
+        'Con tu peso, estatura y actividad, sôma calcula cuántas calorías te convienen. Sin plan, usa una meta provisional de 2.000 kcal.',
+        'El número grande del inicio es lo que te queda por comer hoy.',
+        'Las cantidades son estimaciones y no reemplazan a un profesional de la salud.',
+        'Puedes volver a ver este tutorial en Ajustes.',
+        'Más tarde', 'Crear mi plan',
+      ]) {
+        if (!t4.text.includes(expected)) issues.push(`Tutorial 4 falta: ${expected}`);
+      }
+      if (t4.count !== 'Paso 4 de 4' || t4.facts !== 3) issues.push(`Tutorial 4: ${JSON.stringify(t4)}`);
+
+      await clickText('Más tarde');
+      await waitH1('Hoy');
+      await waitFor(`(window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_set_state' && c.step === 'done')`, 2000);
+
+      // Skip works on every step without confirm and finishes the tutorial.
+      await load('tutorial');
+      await waitH1('Tómale foto a tu plato');
+      await clickText('Saltar');
+      await waitH1('Hoy');
+      await waitFor(`(window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_set_state' && c.step === 'done')`, 2000);
+      const skipState = await evaluate(`({ dialog: !!document.querySelector('[role="alertdialog"]'), done: (window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_set_state' && c.step === 'done') })`);
+      if (!skipState.done || skipState.dialog) issues.push(`Tutorial saltar: ${JSON.stringify(skipState)}`);
+
+      // Restart resumes the same step; back goes one step; back on step 1 behaves like Hoy.
+      await load('tutorial-resume');
+      await waitH1('Cuatro formas de anotar');
+      await check('S49 Tutorial reanuda paso 2');
+      await assertHeadingFocus('Tutorial reanuda', 'Cuatro formas de anotar');
+      const resume = await evaluate(`document.querySelector('.tutorial-count')?.textContent.trim() || ''`);
+      if (resume !== 'Paso 2 de 4') issues.push(`Tutorial reanudó: ${resume}`);
+      await clickSelector('main button[aria-label="Paso anterior"]');
+      await waitH1('Tómale foto a tu plato');
+      await assertHeadingFocus('Tutorial atrás a paso 1', 'Tómale foto a tu plato');
+      await evaluate(`window.history.back(); true`);
+      await waitH1('Hoy');
+      const afterBack = await tutorialCalls();
+      if (!afterBack.some((c) => c.cmd === 'tutorial_set_state' && c.step === '1')) {
+        issues.push('Tutorial al volver al paso 1 no guardó el paso');
+      }
+      if (afterBack.some((c) => c.cmd === 'tutorial_set_state' && c.step === 'done')) {
+        issues.push('Tutorial atrás en paso 1 lo marcó terminado');
+      }
+
+      // Step 4 "Crear mi plan" finishes and opens Mi plan.
+      await load('tutorial-step4');
+      await waitH1('Tu meta del día');
+      await clickText('Crear mi plan');
+      await waitH1('Mi plan', 5000);
+      await waitFor(`(window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_set_state' && c.step === 'done')`, 2000);
+      await check('S49 Tutorial abre Mi plan');
+
+      // "Tengo clave de OpenAI o Anthropic" finishes and opens Ajustes without touching data.
+      await load('tutorial-other');
+      await waitH1('Consigue tu clave gratis');
+      await clickText('Tengo clave de OpenAI o Anthropic');
+      await waitH1('Ajustes', 5000);
+      await waitFor(`(window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_set_state' && c.step === 'done')`, 2000);
+      await assertNoSettingsWrite('Tutorial otros proveedores');
+
+      // Error copies keep the typed key and never save.
+      for (const [scenario, expected] of [
+        ['tutorial-key-rejected', 'Google no aceptó la clave. Si la acabas de crear, espera un minuto y vuelve a intentar.'],
+        ['tutorial-key-network', 'No hay conexión. Revisa tu internet y vuelve a intentar.'],
+        ['tutorial-key-other', 'No pude comprobar la clave. Vuelve a intentar.'],
+      ]) {
+        await load(scenario);
+        await waitH1('Consigue tu clave gratis');
+        await fill('#tutorial-key', 'clave-mala-visible');
+        await clickText('Comprobar clave');
+        await waitFor(`(document.querySelector('main [role="alert"]')?.textContent || '').length > 0`, 2500);
+        const state = await evaluate(`({
+          h1: document.querySelector('main h1')?.textContent || '',
+          alert: (document.querySelector('main [role="alert"]')?.textContent || '').trim(),
+          value: document.querySelector('#tutorial-key')?.value || '',
+          calls: window.__tutorialCalls || [],
+        })`);
+        if (!state.h1.includes('Consigue tu clave gratis')) issues.push(`${scenario}: cambió de pantalla`);
+        if (state.alert !== expected) issues.push(`${scenario}: mensaje ${JSON.stringify(state.alert)}`);
+        if (state.alert.includes('clave-mala-visible')) issues.push(`${scenario}: la clave apareció en el error`);
+        if (state.value !== 'clave-mala-visible') issues.push(`${scenario}: borró lo escrito`);
+        if (state.calls.some((c) => c.cmd === 'tutorial_save_key')) issues.push(`${scenario}: guardó clave tras error`);
+        await check(`S49 error ${scenario}`);
+      }
+
+      // Whitespace-only key: no request.
+      await load('tutorial-key-empty');
+      await waitH1('Consigue tu clave gratis');
+      await fill('#tutorial-key', '  \n\t  ');
+      await clickText('Comprobar clave');
+      await waitFor(`(document.querySelector('main [role="alert"]')?.textContent || '').includes('Pega tu clave para continuar.')`, 2000);
+      const whitespace = await evaluate(`({
+        alert: (document.querySelector('main [role="alert"]')?.textContent || '').trim(),
+        checks: (window.__tutorialCalls || []).filter((c) => c.cmd === 'tutorial_check_key').length,
+      })`);
+      if (whitespace.alert !== 'Pega tu clave para continuar.' || whitespace.checks !== 0) {
+        issues.push(`Tutorial clave con espacios vacía: ${JSON.stringify(whitespace)}`);
+      }
+
+      // Leaving step 3 while a check is running never moves the user later.
+      await load('tutorial-key-slow-leave');
+      await waitH1('Consigue tu clave gratis');
+      await fill('#tutorial-key', 'clave-lenta');
+      await clickText('Comprobar clave');
+      await waitFor(`(window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_check_key')`, 2000);
+      await clickSelector('main button[aria-label="Paso anterior"]');
+      await waitH1('Cuatro formas de anotar');
+      await sleep(1000);
+      const left = await evaluate(`({
+        h1: document.querySelector('main h1')?.textContent || '',
+        calls: window.__tutorialCalls || [],
+      })`);
+      if (!left.h1.includes('Cuatro formas de anotar')) issues.push(`Tutorial salió del paso 3 y luego cambió: ${left.h1}`);
+      if (left.calls.some((c) => c.cmd === 'tutorial_save_key')) issues.push('Tutorial guardó clave al salir del paso 3');
+      if (left.calls.filter((c) => c.cmd === 'tutorial_check_key').length !== 1) issues.push('Tutorial salida comprobaciones inesperadas');
+      if (left.calls.some((c) => c.cmd === 'tutorial_set_state' && c.step === '4')) issues.push('Tutorial avanzó al paso 4 tras salir');
+
+      // Opened from Ajustes with a key already stored: step 3 shows listo and never touches the key.
+      await load('tutorial-from-settings');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`Array.from(document.querySelectorAll('main button.nav-row')).some((b) => b.textContent.includes('Ver el tutorial'))`, 3000);
+      const clickedTutorial = await evaluate(`(() => {
+        const b = Array.from(document.querySelectorAll('main button.nav-row')).find((el) => el.textContent.includes('Ver el tutorial'));
+        if (!b) return false;
+        b.click();
+        return true;
+      })()`);
+      if (!clickedTutorial) issues.push('Ajustes: no encontré el botón Ver el tutorial');
+      await waitH1('Tómale foto a tu plato', 4000);
+      await waitFor(`(window.__tutorialCalls || []).some((c) => c.cmd === 'tutorial_begin')`, 2000);
+      await clickText('Siguiente');
+      await waitH1('Cuatro formas de anotar');
+      await clickText('Siguiente');
+      await waitH1('Consigue tu clave gratis');
+      await waitFor(`(document.querySelector('main')?.textContent || '').includes('Ya tienes la IA lista.')`, 2500);
+      await check('S49 Tutorial ya tiene IA lista');
+      await assertHeadingFocus('Tutorial ya lista', 'Consigue tu clave gratis');
+      const ready = await evaluate(`({
+        text: document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '',
+        input: !!document.querySelector('#tutorial-key'),
+        check: Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.includes('Comprobar clave')),
+        next: Array.from(document.querySelectorAll('main button')).some((b) => b.textContent.trim() === 'Siguiente'),
+        calls: window.__tutorialCalls || [],
+        saves: (window.__settingsCalls || []).length,
+        deleted: (window.__deletedAiKeys || []).length,
+      })`);
+      if (!ready.text.includes('Ya tienes la IA lista.') || !ready.next) issues.push(`Tutorial ya lista: ${JSON.stringify(ready)}`);
+      if (ready.input || ready.check) issues.push(`Tutorial ya lista mostró campo o comprobar: ${JSON.stringify(ready)}`);
+      if (ready.saves || ready.deleted) issues.push(`Tutorial ya lista tocó ajustes/clave: ${JSON.stringify(ready)}`);
+      if (ready.calls.some((c) => c.cmd === 'tutorial_check_key' || c.cmd === 'tutorial_save_key')) {
+        issues.push('Tutorial ya lista comprobó o guardó clave');
+      }
+      await clickText('Siguiente');
+      await waitH1('Tu meta del día');
+      await clickText('Más tarde');
+      await waitH1('Hoy');
+      await openSettings();
+      await waitFor(`(document.querySelector('#key-saved')?.textContent || '').includes('Clave guardada')`, 3000);
+      const keyKept = await evaluate(`({ saved: (document.querySelector('#key-saved')?.textContent || '').trim(), saves: (window.__settingsCalls || []).length, deleted: (window.__deletedAiKeys || []).length })`);
+      if (!keyKept.saved.includes('Clave guardada') || keyKept.saves || keyKept.deleted) {
+        issues.push(`Tutorial desde Ajustes tocó la clave existente: ${JSON.stringify(keyKept)}`);
+      }
+
+      // While the tutorial is open, an available update notice is not shown over it.
+      await load('tutorial-update');
+      await waitH1('Tómale foto a tu plato');
+      await sleep(300);
+      const updateWhileTutorial = await evaluate(`({
+        card: !!document.querySelector('.update-card'),
+        text: document.querySelector('main')?.textContent || '',
+      })`);
+      if (updateWhileTutorial.card || updateWhileTutorial.text.includes('Nueva versión')) {
+        issues.push(`Tutorial mostró aviso de actualización encima: ${JSON.stringify(updateWhileTutorial)}`);
+      }
+      await check('S49 Tutorial sin aviso de actualización');
+
+      // Existing users are never hijacked by the tutorial.
+      await load('default');
+      await waitH1('Hoy');
+      const defaultView = await evaluate(`({
+        h1: document.querySelector('main h1')?.textContent || '',
+        tutorial: (document.querySelector('main')?.textContent || '').includes('Tómale foto a tu plato'),
+      })`);
+      if (!defaultView.h1.includes('Hoy') || defaultView.tutorial) {
+        issues.push(`Tutorial secuestró escenario existente: ${JSON.stringify(defaultView)}`);
+      }
+
+      if (issues.length) {
+        failures.push({ name: 'S49 Tutorial', issues });
+        console.log(`FAIL S49 Tutorial\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log('OK   S49 Tutorial  primera vez, pasos, clave, errores, reanudar, Ajustes y actualización');
       }
     }
 

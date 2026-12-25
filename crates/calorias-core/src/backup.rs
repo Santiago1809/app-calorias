@@ -2982,6 +2982,7 @@ mod tests {
         log.set_setting("api_key", "planted-gemini-key-1").unwrap();
         log.set_setting("api_key_openai", "planted-openai-key-2").unwrap();
         log.set_setting("api_key_anthropic", "planted-anthropic-key-3").unwrap();
+        log.set_setting("tutorial", "planted-tutorial-step").unwrap();
         log.set_setting("local.unknown_setting", "planted-local-value-4")
             .unwrap();
         log.set_setting("local.unknown_flag", "true").unwrap();
@@ -3219,8 +3220,10 @@ mod tests {
             b"planted-anthropic-key-3",
             b"planted-local-value-4",
             b"planted-unknown-value",
+            b"planted-tutorial-step",
             b"local.unknown_setting",
             b"api_key",
+            b"\"tutorial\"",
         ] {
             assert!(
                 !bytes.windows(secret.len()).any(|w| w == secret),
@@ -3247,6 +3250,7 @@ mod tests {
         let barcode = crate::barcode::Barcode::parse("4006381333931").unwrap();
         assert!(target.custom_product(&barcode).unwrap().is_some());
         assert_eq!(target.get_setting("api_key").unwrap(), None);
+        assert_eq!(target.get_setting("tutorial").unwrap(), None);
         let meals = target.meals_on("2026-12-18").unwrap();
         assert_eq!(meals.len(), 1);
         assert_eq!(meals[0].items[0].name, "Arroz");

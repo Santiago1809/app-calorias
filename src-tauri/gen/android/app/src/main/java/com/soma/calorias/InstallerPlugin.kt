@@ -13,8 +13,9 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 
-// The only non-release page the app may open; compared exactly, never by prefix.
+// The only non-release pages the app may open; compared exactly, never by prefix.
 private const val PRIVACY_POLICY_URL = "https://aioniq-soma.vercel.app/privacidad"
+private const val AI_STUDIO_URL = "https://aistudio.google.com/apikey"
 
 @TauriPlugin
 class InstallerPlugin(private val activity: Activity) : Plugin(activity) {
@@ -76,7 +77,7 @@ class InstallerPlugin(private val activity: Activity) : Plugin(activity) {
       val isRelease = uri.scheme == "https" &&
         uri.host == "github.com" &&
         path.startsWith("/Santiago1809/app-calorias/releases/")
-      if (!isRelease && rawUrl != PRIVACY_POLICY_URL) {
+      if (!isRelease && rawUrl != PRIVACY_POLICY_URL && rawUrl != AI_STUDIO_URL) {
         invoke.reject("El enlace no es válido.")
         return
       }

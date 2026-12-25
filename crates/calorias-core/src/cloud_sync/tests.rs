@@ -1349,6 +1349,7 @@ async fn ai_keys_never_leave_and_remote_cannot_write_disallowed_settings() {
     log_a.set_setting("api_key", secrets[0]).unwrap();
     log_a.set_setting("api_key_openai", secrets[1]).unwrap();
     log_a.set_setting("api_key_anthropic", secrets[2]).unwrap();
+    log_a.set_setting("tutorial", "3").unwrap();
     log_a.set_setting("goal_kcal", "1900").unwrap();
     add_meal(&mut log_a, "2026-12-18", 100, 300.0);
     link(&mut log_a, photos_a.path(), &transport, &master, "user-a", "token-a", c.clone())
@@ -1384,6 +1385,7 @@ async fn ai_keys_never_leave_and_remote_cannot_write_disallowed_settings() {
                 assert!(!text.contains(secret));
             }
             assert!(!text.contains("api_key"));
+            assert!(!text.contains("\"tutorial\""));
         }
     }
 
@@ -1441,6 +1443,7 @@ async fn ai_keys_never_leave_and_remote_cannot_write_disallowed_settings() {
     );
     // Only allowlisted setting keys are synced.
     assert!(!SETTINGS_ALLOWLIST.contains(&"api_key"));
+    assert!(!SETTINGS_ALLOWLIST.contains(&"tutorial"));
 }
 
 #[tokio::test]

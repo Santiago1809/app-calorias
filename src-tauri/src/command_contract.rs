@@ -73,6 +73,7 @@ fn commands_with_user_args_name_them_payload() {
         ("models.rs", include_str!("models.rs")),
         ("stt.rs", include_str!("stt.rs")),
         ("cloud/mod.rs", include_str!("cloud/mod.rs")),
+        ("tutorial.rs", include_str!("tutorial.rs")),
     ];
     let mut checked = 0usize;
     let mut violations = Vec::new();

@@ -1727,6 +1727,38 @@ pub async fn cloud_cancel_setup() -> Result<(), String> {
 
 // ---------- IA gratis de sôma (S45) ----------
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct TutorialStatusDto {
+    #[serde(default)]
+    pub show: bool,
+    #[serde(default)]
+    pub step: u8,
+    #[serde(default)]
+    pub has_ai_ready: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct TutorialBeginDto {
+    #[serde(default)]
+    pub has_ai_ready: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct TutorialSaveResultDto {
+    #[serde(default)]
+    pub saved: bool,
+}
+
+#[derive(Serialize)]
+struct TutorialSetStatePayload<'a> {
+    step: &'a str,
+}
+
+#[derive(Serialize)]
+struct TutorialKeyPayload<'a> {
+    key: &'a str,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct FreeAiStatusDto {
     #[serde(default)]
@@ -1752,6 +1784,39 @@ pub async fn free_ai_activate(adult: bool, health: bool) -> Result<FreeAiStatusD
 
 pub async fn free_ai_deactivate() -> Result<FreeAiStatusDto, String> {
     invoke("free_ai_deactivate", None).await
+}
+
+pub async fn open_ai_studio() -> Result<(), String> {
+    invoke::<serde::de::IgnoredAny>("open_ai_studio", None)
+        .await
+        .map(|_| ())
+}
+
+pub async fn tutorial_status() -> Result<TutorialStatusDto, String> {
+    invoke("tutorial_status", None).await
+}
+
+pub async fn tutorial_begin() -> Result<TutorialBeginDto, String> {
+    invoke("tutorial_begin", None).await
+}
+
+pub async fn tutorial_set_state(step: &str) -> Result<(), String> {
+    let payload = payload_of(&TutorialSetStatePayload { step })?;
+    invoke::<serde::de::IgnoredAny>("tutorial_set_state", Some(payload))
+        .await
+        .map(|_| ())
+}
+
+pub async fn tutorial_check_key(key: &str) -> Result<(), String> {
+    let payload = payload_of(&TutorialKeyPayload { key })?;
+    invoke::<serde::de::IgnoredAny>("tutorial_check_key", Some(payload))
+        .await
+        .map(|_| ())
+}
+
+pub async fn tutorial_save_key(key: &str) -> Result<TutorialSaveResultDto, String> {
+    let payload = payload_of(&TutorialKeyPayload { key })?;
+    invoke("tutorial_save_key", Some(payload)).await
 }
 
 /// Keeps the `cloud-changed` Tauri listener alive until dropped.

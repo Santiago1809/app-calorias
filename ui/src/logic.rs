@@ -1579,6 +1579,11 @@ pub fn export_result_message(share: bool, skipped_photos: u64, skipped_rows: u64
     message
 }
 
+/// S49(d): pasted keys lose spaces and line breaks before being checked.
+pub fn normalize_tutorial_key(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 /// Number of set checkboxes: first number in the dose line, capped at 10.
 #[cfg(test)]
 pub fn exercise_set_count(dose: &str) -> usize {
@@ -4098,6 +4103,12 @@ pub fn history_chart_layout(days: &[HistoryChartDay], days_over: u32) -> History
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tutorial_key_normalization_strips_spaces_and_line_breaks() {
+        assert_eq!(normalize_tutorial_key("  clave \n\t 123\r\n"), "clave123");
+        assert_eq!(normalize_tutorial_key(" \n\t "), "");
+    }
+
     use super::*;
     use super::dictation::*;
 

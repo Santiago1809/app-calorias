@@ -7,6 +7,7 @@ mod models;
 mod photo;
 mod secrets;
 mod stt;
+mod tutorial;
 mod updater;
 
 #[cfg(test)]
@@ -2361,7 +2362,13 @@ pub fn run() {
             cloud::cloud_delete_account,
             free_ai::free_ai_status,
             free_ai::free_ai_activate,
-            free_ai::free_ai_deactivate
+            free_ai::free_ai_deactivate,
+            updater::open_ai_studio,
+            tutorial::tutorial_status,
+            tutorial::tutorial_begin,
+            tutorial::tutorial_set_state,
+            tutorial::tutorial_check_key,
+            tutorial::tutorial_save_key
         ])
         .build(tauri::generate_context!())
         .expect("error while building sôma");

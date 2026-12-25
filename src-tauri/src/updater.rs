@@ -16,6 +16,7 @@ const RELEASES_PAGE_URL: &str =
     "https://github.com/Santiago1809/app-calorias/releases/latest";
 const ALLOWED_APK_PREFIX: &str = "https://github.com/Santiago1809/app-calorias/releases/";
 pub const PRIVACY_POLICY_URL: &str = "https://aioniq-soma.vercel.app/privacidad";
+pub const AI_STUDIO_URL: &str = "https://aistudio.google.com/apikey";
 const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_NOTES_CHARS: usize = 300;
@@ -618,6 +619,12 @@ pub async fn open_update_url(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_privacy_policy(app: AppHandle) -> Result<(), String> {
     open_external_url(&app, PRIVACY_POLICY_URL).await
+}
+
+/// S49(d): fixed browser destination; the UI can never pass a free URL.
+#[tauri::command]
+pub async fn open_ai_studio(app: AppHandle) -> Result<(), String> {
+    open_external_url(&app, AI_STUDIO_URL).await
 }
 
 #[cfg(test)]
@@ -1492,13 +1499,21 @@ mod tests {
     }
 
     #[test]
-    fn privacy_policy_url_matches_android_plugin() {
+    fn ai_studio_url_is_fixed_https_destination() {
+        assert_eq!(AI_STUDIO_URL, "https://aistudio.google.com/apikey");
+        assert!(AI_STUDIO_URL.starts_with("https://"));
+    }
+
+    #[test]
+    fn fixed_urls_match_android_plugin() {
         let plugin = include_str!(
             "../gen/android/app/src/main/java/com/soma/calorias/InstallerPlugin.kt"
         );
         assert!(plugin.contains(&format!(
             "PRIVACY_POLICY_URL = \"{PRIVACY_POLICY_URL}\""
         )));
+        assert!(plugin.contains(&format!("AI_STUDIO_URL = \"{AI_STUDIO_URL}\"")));
+        assert!(plugin.contains("rawUrl != AI_STUDIO_URL"));
     }
 
     #[test]

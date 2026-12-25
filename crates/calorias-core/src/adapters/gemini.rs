@@ -84,6 +84,13 @@ impl GeminiRecognizer {
         self
     }
 
+    /// Overrides the API base URL (used by local tests with a mock server).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
     async fn send_request(
         &self,
         request: &Value,

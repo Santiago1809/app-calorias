@@ -186,6 +186,38 @@ impl MealLog {
         Ok(())
     }
 
+    /// Whether this install already holds any user data (S49 first-run).
+    /// The tutorial setting itself is ignored so a saved step never hides data.
+    pub fn has_user_data(&self) -> Result<bool, StoreError> {
+        for table in [
+            "meals",
+            "meal_items",
+            "measurements",
+            "exercise_logs",
+            "goal_history",
+            "barcode_cache",
+            "custom_products",
+            "product_images",
+            "sync_state",
+            "sync_meta",
+        ] {
+            let exists: i64 = self.conn.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                [],
+                |row| row.get(0),
+            )?;
+            if exists != 0 {
+                return Ok(true);
+            }
+        }
+        let setting: i64 = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key <> 'tutorial')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(setting != 0)
+    }
+
     pub fn meals_on(&self, date: &str) -> Result<Vec<Meal>, StoreError> {
         let mut meals_stmt = self.conn.prepare(
             "SELECT id, eaten_at_unix FROM meals WHERE date = ?1 ORDER BY eaten_at_unix, id",
